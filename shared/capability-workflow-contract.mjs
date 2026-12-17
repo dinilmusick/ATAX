@@ -7,6 +7,7 @@
 
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from './capability-workflow-identity-contract.mjs';
 import { STORAGE_VOLUME_NODE_KIND, validateStorageVolumeNode } from './storage-volume-contract.mjs';
+import { HYDRA_DRIVE_NODE_KIND, validateHydraDriveNode } from './hydra-contract.mjs';
 
 export const TEMPORARY_WORKFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const WORKFLOW_ID_PREFIX = 'w_';
@@ -31,6 +32,7 @@ export const WORKFLOW_NODE_KINDS = Object.freeze([
   'script',
   'eval',
   STORAGE_VOLUME_NODE_KIND,
+  HYDRA_DRIVE_NODE_KIND,
 ]);
 export const WORKFLOW_PLACEMENT_MODES = Object.freeze([
   'local_only',
@@ -599,6 +601,11 @@ export function validateWorkflowDefinition(definition, options = {}) {
       const volValidation = validateStorageVolumeNode(node);
       if (!volValidation.valid) {
         errors.push(...volValidation.errors);
+      }
+    } else if (kind === HYDRA_DRIVE_NODE_KIND) {
+      const hydraValidation = validateHydraDriveNode(node);
+      if (!hydraValidation.valid) {
+        errors.push(...hydraValidation.errors);
       }
     }
   }
