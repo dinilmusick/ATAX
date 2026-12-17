@@ -125,4 +125,141 @@ declare module '*.mjs' {
   export const runModelReadinessTest: (...args: any[]) => Promise<any>;
   export const createSupabaseContinuityAdapters: () => any;
   export const defaultWorkflowPersistenceStore: any;
+
+  // Storage Volume & Hydra / Hydrive contract exports
+  export type HydraCategory = 'git' | 'bucket' | 'physical';
+  export type HydraLayoutRole = 'primary' | 'mirror';
+  export type HydraSyncScheduleMode = 'manual' | 'daily' | 'three_times_daily' | 'custom';
+  export type HydraHealthStatus = 'healthy' | 'degraded' | 'offline' | 'error' | 'unknown';
+  export type HydraCapacityStatus = 'verified' | 'unknown' | 'stale' | 'error';
+  export type HydraSensitivity = 'standard' | 'private_local_only';
+
+  export interface HydraProviderMeta {
+    provider: string;
+    family: string;
+    category: HydraCategory;
+    label: string;
+    supportsChecksum: boolean;
+    requiresAccountAlias: boolean;
+    requiresWorkerId: boolean;
+  }
+
+  export interface HydraShardRecord {
+    shardId: string;
+    driveId: string;
+    layoutId: string;
+    ownerSubject: string;
+    role: HydraLayoutRole;
+    category: HydraCategory;
+    provider: string;
+    providerFamily: string;
+    accountAlias: string | null;
+    providerAccountId: string | null;
+    credentialRef: string | null;
+    workerId: string | null;
+    targetNamespace: string;
+    basePath: string;
+    enabled: boolean;
+    writable: boolean;
+    healthStatus: HydraHealthStatus;
+    quotaTotalBytes: number | null;
+    quotaUsedBytes: number | null;
+    quotaAvailableBytes: number | null;
+    capacityStatus: HydraCapacityStatus;
+    capacityMeasuredAt: string | null;
+    priority: number;
+    metadata: Record<string, unknown>;
+    createdAt: string;
+    updatedAt: string;
+  }
+
+  export interface HydraIndependenceViolation {
+    code: 'PROVIDER_FAMILY_OVERLAP' | 'PHYSICAL_WORKER_OVERLAP';
+    providerFamily?: string;
+    workerId?: string;
+    primaryShardIds: string[];
+    mirrorShardIds: string[];
+    message: string;
+  }
+
+  export interface HydraIndependenceReport {
+    independent: boolean;
+    primaryProviderFamilies: string[];
+    mirrorProviderFamilies: string[];
+    primaryWorkerIds: string[];
+    mirrorWorkerIds: string[];
+    overlappingProviders: string[];
+    overlappingWorkers: string[];
+    violations: HydraIndependenceViolation[];
+  }
+
+  export interface HydraCapacityWarning {
+    code: string;
+    severity: 'warning' | 'error';
+    category?: HydraCategory;
+    limitingSide?: HydraLayoutRole;
+    imbalanceRatio?: number;
+    message: string;
+  }
+
+  export interface HydraCapacitySummary {
+    parityStatus: 'verified' | 'mismatch' | 'unknown' | 'unconfigured';
+    aggregateVerified: boolean;
+    usableTotalBytes: number | null;
+    usableAvailableBytes: number | null;
+    imbalanceRatio: number | null;
+    primary: any;
+    mirror: any;
+    categoryParity: Record<HydraCategory, any>;
+    missingCategories: Array<{ category: HydraCategory; missingOn: HydraLayoutRole }>;
+    warnings: HydraCapacityWarning[];
+  }
+
+  export interface HydraAssetClassification {
+    category: HydraCategory;
+    sensitivity: HydraSensitivity;
+    cloudAllowed: boolean;
+    reason: string;
+  }
+
+  export interface HydraBackendKeyMapping {
+    category: HydraCategory;
+    namespace?: string;
+    workerId?: string;
+    rootDir?: string;
+    objectKey: string;
+    resolvedAbsolutePath?: string;
+    displayUri: string;
+  }
+
+  export const normalizeVolumePath: (rawPath: unknown, options?: { allowEmpty?: boolean }) => string;
+  export const hasForbiddenVolumeCredentials: (value: unknown) => boolean;
+  export const HYDRA_CATEGORIES: readonly HydraCategory[];
+  export const HYDRA_LAYOUT_ROLES: readonly HydraLayoutRole[];
+  export const HYDRA_SYNC_SCHEDULE_MODES: readonly HydraSyncScheduleMode[];
+  export const HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES: number;
+  export const HYDRA_DEFAULT_CAPACITY_IMBALANCE_THRESHOLD: number;
+  export const HYDRA_PROVIDER_CATALOG: Record<string, HydraProviderMeta>;
+  export const normalizeHydraProvider: (rawProvider: unknown) => string;
+  export const resolveProviderFamily: (rawProvider: unknown) => string;
+  export const getHydraProviderMeta: (rawProvider: unknown) => HydraProviderMeta | null;
+  export const hasForbiddenHydraCredentials: (value: unknown) => boolean;
+  export const assertNoHydraCredentials: (value: unknown, contextLabel?: string) => void;
+  export const validateHydraShardInput: (shard: unknown) => { valid: boolean; errors: string[] };
+  export const validateProviderIndependence: (
+    primaryShards?: Partial<HydraShardRecord>[],
+    mirrorShards?: Partial<HydraShardRecord>[]
+  ) => HydraIndependenceReport;
+  export const computeHydraCapacitySummary: (
+    primaryShards?: Partial<HydraShardRecord>[],
+    mirrorShards?: Partial<HydraShardRecord>[],
+    options?: { imbalanceThreshold?: number }
+  ) => HydraCapacitySummary;
+  export const classifyHydraAsset: (input?: Record<string, unknown>) => HydraAssetClassification;
+  export const mapLogicalPathToBackendKey: (input: {
+    logicalPath: string;
+    shard: Pick<HydraShardRecord, 'category' | 'provider' | 'targetNamespace' | 'basePath' | 'workerId'>;
+  }) => HydraBackendKeyMapping;
+  export const resolveScheduleIntervalMinutes: (scheduleMode: HydraSyncScheduleMode, customMinutes?: number) => number | null;
+  export const computeNextSyncAt: (scheduleMode: HydraSyncScheduleMode, customMinutes?: number, fromDate?: Date) => string | null;
 }
