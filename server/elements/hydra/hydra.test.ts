@@ -439,8 +439,29 @@ test('HTTP Control Plane enforces authentication, CSRF same-origin, H1/H3, and s
         : { authenticated: false },
   });
 
-  const unauth = await dispatchHydraRequest(new Request('https://atax.test/api/hydra/overview'), runtime);
-  assert.equal(unauth?.status, 401);
+  // Dashboard read-only overview loads without Settings unlock (consistent with Ferna & Terra tabs)
+  const overviewUnauth = await dispatchHydraRequest(new Request('https://atax.test/api/hydra/overview'), runtime);
+  assert.equal(overviewUnauth?.status, 200);
+
+  // Mutating requests and direct asset content reads strictly enforce operator authentication
+  const unauthMutation = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/shards', {
+      method: 'POST',
+      headers: {
+        origin: 'https://atax.test',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ role: 'primary', category: 'git', provider: 'github', accountAlias: 'DINILMUSICK', targetNamespace: 'a/b' }),
+    }),
+    runtime
+  );
+  assert.equal(unauthMutation?.status, 401);
+
+  const unauthRead = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/assets/read?logicalPath=docs/a.md'),
+    runtime
+  );
+  assert.equal(unauthRead?.status, 401);
 
   const csrf = await dispatchHydraRequest(
     new Request('https://atax.test/api/hydra/shards', {
