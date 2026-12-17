@@ -1,0 +1,513 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  assertNoHydraCredentials,
+  classifyHydraAsset,
+  computeHydraCapacitySummary,
+  hasForbiddenHydraCredentials,
+  mapLogicalPathToBackendKey,
+  normalizeHydraProvider,
+  resolveProviderFamily,
+  validateProviderIndependence,
+} from '../shared/hydra-contract.mjs';
+import {
+  createHydraAdapterRegistry,
+  InMemoryHydraShardAdapter,
+  LiveGitHydraAdapter,
+} from './hydraAdapters.ts';
+import {
+  createHydraService,
+  HydraServiceError,
+  InMemoryHydraStore,
+} from './hydraService.ts';
+import {
+  createHydraRouteRuntime,
+  dispatchHydraRequest,
+} from './hydraRoutes.ts';
+
+function buildConfiguredService(nowRef = { current: new Date('2026-12-17T12:00:00.000Z') }) {
+  const gitAdapter = new InMemoryHydraShardAdapter('git');
+  const bucketAdapter = new InMemoryHydraShardAdapter('bucket');
+  const physicalAdapter = new InMemoryHydraShardAdapter('physical');
+  const store = new InMemoryHydraStore();
+  const service = createHydraService({
+    store,
+    adapters: createHydraAdapterRegistry({
+      git: gitAdapter,
+      bucket: bucketAdapter,
+      physical: physicalAdapter,
+    }),
+    now: () => nowRef.current,
+    discoverConnectedAccounts: async () => [
+      { provider: 'github', providerFamily: 'github', category: 'git', accountAlias: 'DINILMUSICK', label: 'GitHub (DINILMUSICK)', healthy: true },
+      { provider: 'gitlab', providerFamily: 'gitlab', category: 'git', accountAlias: 'MIRROR_GL', label: 'GitLab (MIRROR_GL)', healthy: true },
+      { provider: 'cloudflare_r2', providerFamily: 'cloudflare', category: 'bucket', accountAlias: 'TODADJP', label: 'Cloudflare R2 (TODADJP)', healthy: true },
+      { provider: 'backblaze_b2', providerFamily: 'backblaze', category: 'bucket', accountAlias: 'TODADJP', label: 'Backblaze B2 (TODADJP)', healthy: true },
+    ],
+    discoverRemoteWorkers: async () => [
+      { workerId: 'linux-primary-01', displayName: 'Primary Linux Box', platform: 'linux', online: true, lastHeartbeatAt: nowRef.current.toISOString() },
+      { workerId: 'macos-mirror-02', displayName: 'Mirror Mac Mini', platform: 'macos', online: true, lastHeartbeatAt: nowRef.current.toISOString() },
+    ],
+  });
+  return { service, store, gitAdapter, bucketAdapter, physicalAdapter, nowRef };
+}
+
+async function seedFullIndependentShards(service: ReturnType<typeof createHydraService>, owner = 'owner-1') {
+  const GB = 1024 * 1024 * 1024;
+  const pGit = await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/hydrive-git',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+  const mGit = await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'MIRROR_GL',
+    targetNamespace: 'mirror-org/hydrive-git',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+  const pBucket = await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'hydrive-primary-r2',
+    quotaTotalBytes: 50 * GB,
+    quotaAvailableBytes: 50 * GB,
+    capacityStatus: 'verified',
+  });
+  const mBucket = await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'hydrive-mirror-b2',
+    quotaTotalBytes: 50 * GB,
+    quotaAvailableBytes: 50 * GB,
+    capacityStatus: 'verified',
+  });
+  const pPhys = await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'physical',
+    provider: 'atax_remote',
+    workerId: 'linux-primary-01',
+    targetNamespace: '/srv/hydrive/primary',
+    quotaTotalBytes: 100 * GB,
+    quotaAvailableBytes: 100 * GB,
+    capacityStatus: 'verified',
+  });
+  const mPhys = await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'physical',
+    provider: 'atax_remote',
+    workerId: 'macos-mirror-02',
+    targetNamespace: '/Volumes/HydriveMirror',
+    quotaTotalBytes: 100 * GB,
+    quotaAvailableBytes: 100 * GB,
+    capacityStatus: 'verified',
+  });
+  return { pGit: pGit.shard, mGit: mGit.shard, pBucket: pBucket.shard, mBucket: mBucket.shard, pPhys: pPhys.shard, mPhys: mPhys.shard };
+}
+
+test('H1: provider independence rejects same provider across different accounts and same physical worker', async () => {
+  assert.equal(normalizeHydraProvider('b2'), 'backblaze_b2');
+  assert.equal(resolveProviderFamily('cloudflare'), 'cloudflare');
+
+  const { service } = buildConfiguredService();
+  await service.upsertShard('owner-1', {
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'ACCOUNT_ALPHA',
+    targetNamespace: 'alpha/repo',
+  });
+
+  await assert.rejects(
+    () =>
+      service.upsertShard('owner-1', {
+        role: 'mirror',
+        category: 'git',
+        provider: 'github',
+        accountAlias: 'ACCOUNT_BETA',
+        targetNamespace: 'beta/repo',
+      }),
+    (err: any) => err instanceof HydraServiceError && err.code === 'PROVIDER_INDEPENDENCE_VIOLATION' && err.statusCode === 409
+  );
+
+  await service.upsertShard('owner-1', {
+    role: 'primary',
+    category: 'physical',
+    provider: 'atax_remote',
+    workerId: 'linux-primary-01',
+    targetNamespace: '/srv/hydrive',
+  });
+
+  await assert.rejects(
+    () =>
+      service.upsertShard('owner-1', {
+        role: 'mirror',
+        category: 'physical',
+        provider: 'atax_remote',
+        workerId: 'linux-primary-01',
+        targetNamespace: '/srv/hydrive-mirror',
+      }),
+    (err: any) => err instanceof HydraServiceError && err.code === 'PROVIDER_INDEPENDENCE_VIOLATION' && err.statusCode === 409
+  );
+
+  const okGit = await service.upsertShard('owner-1', {
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'GL_MIRROR',
+    targetNamespace: 'gl/repo',
+  });
+  assert.equal(okGit.independence.independent, true);
+
+  const okPhys = await service.upsertShard('owner-1', {
+    role: 'mirror',
+    category: 'physical',
+    provider: 'atax_remote',
+    workerId: 'macos-mirror-02',
+    targetNamespace: '/Volumes/Mirror',
+  });
+  assert.equal(okPhys.independence.independent, true);
+});
+
+test('H2: capacity parity computes min(primary, mirror), never fabricates unknown capacity, and flags mismatches', () => {
+  const GB = 1024 * 1024 * 1024;
+  const unknownCap = computeHydraCapacitySummary(
+    [{ shardId: 'p1', category: 'bucket', provider: 'cloudflare_r2', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'unknown', quotaAvailableBytes: null }],
+    [{ shardId: 'm1', category: 'bucket', provider: 'backblaze_b2', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 50 * GB, quotaTotalBytes: 50 * GB }]
+  );
+  assert.equal(unknownCap.aggregateVerified, false);
+  assert.equal(unknownCap.parityStatus, 'unknown');
+  assert.equal(unknownCap.usableAvailableBytes, null);
+  assert.ok(unknownCap.warnings.some((w) => w.code === 'CAPACITY_UNKNOWN'));
+
+  const mismatchCap = computeHydraCapacitySummary(
+    [
+      { shardId: 'p1', category: 'bucket', provider: 'cloudflare_r2', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 100 * GB, quotaTotalBytes: 100 * GB },
+      { shardId: 'p2', category: 'git', provider: 'github', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 10 * GB, quotaTotalBytes: 10 * GB },
+    ],
+    [
+      { shardId: 'm1', category: 'bucket', provider: 'backblaze_b2', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 40 * GB, quotaTotalBytes: 40 * GB },
+    ]
+  );
+  assert.equal(mismatchCap.parityStatus, 'mismatch');
+  assert.equal(mismatchCap.usableAvailableBytes, 40 * GB);
+  assert.ok(mismatchCap.warnings.some((w) => w.code === 'CAPACITY_MISMATCH'));
+  assert.ok(mismatchCap.warnings.some((w) => w.code === 'MISSING_MIRROR_CATEGORY' && w.category === 'git'));
+});
+
+test('H3: credential sanitizer rejects raw tokens, keys, passwords, and JWTs', () => {
+  assert.equal(hasForbiddenHydraCredentials({ accountAlias: 'TODADJP', credentialRef: 'vault:ref:1' }), false);
+  assert.equal(hasForbiddenHydraCredentials({ token: 'ghp_1234567890abcdefghijklmnop' }), true);
+  assert.equal(hasForbiddenHydraCredentials({ metadata: { note: 'K003secretApplicationKeyValue12345' } }), true);
+  assert.throws(() => assertNoHydraCredentials({ apiKey: 'sk_live_1234567890abcdef1234' }), /must never include raw credentials/);
+});
+
+test('Placement & folders: routes git, bucket, and physical accurately; private never falls back to cloud', async () => {
+  const codeClass = classifyHydraAsset({ logicalPath: 'repos/app/index.ts', sizeBytes: 1024, mimeType: 'text/plain' });
+  assert.equal(codeClass.category, 'git');
+  assert.equal(codeClass.cloudAllowed, true);
+
+  const mediaClass = classifyHydraAsset({ logicalPath: 'media/demo.mp4', sizeBytes: 50 * 1024 * 1024, mimeType: 'video/mp4' });
+  assert.equal(mediaClass.category, 'bucket');
+
+  const privClass = classifyHydraAsset({ logicalPath: 'docs/tax-2026.pdf', sizeBytes: 4096, sensitivity: 'private_local_only' });
+  assert.equal(privClass.category, 'physical');
+  assert.equal(privClass.cloudAllowed, false);
+
+  assert.throws(() =>
+    mapLogicalPathToBackendKey({
+      logicalPath: '../../etc/passwd',
+      shard: { category: 'physical', provider: 'atax_remote', targetNamespace: '/srv/hydrive', basePath: '', workerId: 'w1' },
+    })
+  );
+
+  const { service } = buildConfiguredService();
+  await service.upsertShard('owner-1', {
+    role: 'primary',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'bucket-a',
+  });
+  await assert.rejects(
+    () =>
+      service.writeAsset('owner-1', {
+        logicalPath: 'private/passport.pdf',
+        content: 'confidential-bytes',
+        sensitivity: 'private_local_only',
+      }),
+    (err: any) => err instanceof HydraServiceError && err.code === 'PHYSICAL_SHARD_UNAVAILABLE'
+  );
+});
+
+test('H4 & H6: dual-write verifies both copies, degrades on mirror outage, heals on sync, and enforces idempotency', async () => {
+  const { service, bucketAdapter } = buildConfiguredService();
+  const { mBucket } = await seedFullIndependentShards(service);
+
+  const res1 = await service.writeAsset('owner-1', {
+    logicalPath: 'repos/service/README.md',
+    content: '# Hydrive README',
+    mimeType: 'text/markdown',
+    idempotencyKey: 'idem-readme-1',
+  });
+  assert.equal(res1.protected, true);
+  assert.equal(res1.degraded, false);
+  assert.equal(res1.asset.classificationCategory, 'git');
+  assert.equal(res1.asset.protectionStatus, 'protected');
+
+  const res1Retry = await service.writeAsset('owner-1', {
+    logicalPath: 'repos/service/README.md',
+    content: '# Hydrive README',
+    mimeType: 'text/markdown',
+    idempotencyKey: 'idem-readme-1',
+  });
+  assert.equal(res1Retry.idempotentHit, true);
+  assert.equal(res1Retry.asset.assetId, res1.asset.assetId);
+
+  bucketAdapter.setFault(mBucket.shardId, { offline: true });
+  const res2 = await service.writeAsset('owner-1', {
+    logicalPath: 'media/render.png',
+    content: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    mimeType: 'image/png',
+  });
+  assert.equal(res2.protected, false);
+  assert.equal(res2.degraded, true);
+  assert.equal(res2.asset.protectionStatus, 'degraded_mirror_pending');
+  assert.equal(res2.replication.status, 'retrying');
+
+  bucketAdapter.setFault(mBucket.shardId, null);
+  const syncRun = await service.runSync('owner-1', { triggerType: 'manual' });
+  assert.equal(syncRun.status, 'completed');
+  assert.equal(syncRun.assetsSynced, 1);
+  assert.equal(syncRun.assetsVerified, 2);
+
+  const overview = await service.getOverview('owner-1');
+  const healed = overview.assets.find((a) => a.logicalPath === 'media/render.png');
+  assert.equal(healed?.protectionStatus, 'protected');
+});
+
+test('H5: safe tombstone deletion retains mirror copy, verified restore recovers it, and corrupted mirror aborts restore', async () => {
+  const nowRef = { current: new Date('2026-12-17T12:00:00.000Z') };
+  const { service, physicalAdapter } = buildConfiguredService(nowRef);
+  const { mPhys } = await seedFullIndependentShards(service);
+
+  const written = await service.writeAsset('owner-1', {
+    logicalPath: 'private/keys-backup.txt',
+    content: 'local-only-private-payload',
+    sensitivity: 'private_local_only',
+  });
+  assert.equal(written.protected, true);
+  assert.equal(written.asset.classificationCategory, 'physical');
+
+  const del = await service.deleteAsset('owner-1', written.asset.assetId, { reason: 'accidental delete' });
+  assert.equal(del.asset.protectionStatus, 'tombstoned');
+  assert.equal(del.tombstone.mirrorDeleteStatus, 'retained');
+
+  const earlySync = await service.runSync('owner-1');
+  assert.equal(earlySync.tombstonesProcessed, 0);
+
+  physicalAdapter.setFault(mPhys.shardId, { corruptReadContent: true });
+  await assert.rejects(
+    () => service.restoreAsset('owner-1', written.asset.assetId),
+    (err: any) => err instanceof HydraServiceError && err.code === 'RESTORE_CHECKSUM_MISMATCH'
+  );
+
+  physicalAdapter.setFault(mPhys.shardId, null);
+  const restored = await service.restoreAsset('owner-1', written.asset.assetId);
+  assert.equal(restored.asset.protectionStatus, 'protected');
+  assert.equal(restored.verifiedChecksum, written.asset.sha256Checksum);
+
+  await service.deleteAsset('owner-1', written.asset.assetId, { reason: 'permanent cleanup' });
+  nowRef.current = new Date('2027-01-25T12:00:00.000Z');
+  const purgeSync = await service.runSync('owner-1');
+  assert.equal(purgeSync.tombstonesProcessed, 1);
+});
+
+test('H6: interrupted sync resumes from checkpoint, scheduled sync respects cadence, and lease prevents overlap', async () => {
+  const nowRef = { current: new Date('2026-12-17T12:00:00.000Z') };
+  const { service } = buildConfiguredService(nowRef);
+  await seedFullIndependentShards(service);
+
+  await service.writeAsset('owner-1', { logicalPath: 'docs/a.md', content: 'alpha', mimeType: 'text/markdown' });
+  await service.writeAsset('owner-1', { logicalPath: 'docs/b.md', content: 'beta', mimeType: 'text/markdown' });
+
+  const interrupted = await service.runSync('owner-1', { interruptAfterCount: 1 });
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(interrupted.checkpointCursor, 'docs/a.md');
+
+  const resumed = await service.runSync('owner-1');
+  assert.equal(resumed.triggerType, 'recovery');
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.assetsSkipped, 1);
+  assert.equal(resumed.assetsScanned, 1);
+
+  const { drive } = await service.ensureDrive('owner-1');
+  await service.store.saveDrive({
+    ...drive,
+    activeSyncLeaseId: 'hlease_active',
+    activeSyncLeaseExpiresAt: new Date(nowRef.current.getTime() + 60_000).toISOString(),
+  });
+  await assert.rejects(
+    () => service.runSync('owner-1'),
+    (err: any) => err instanceof HydraServiceError && err.code === 'SYNC_ALREADY_RUNNING' && err.statusCode === 409
+  );
+  await service.store.saveDrive({ ...drive, activeSyncLeaseId: null, activeSyncLeaseExpiresAt: null });
+
+  await service.updateDriveConfig('owner-1', { syncScheduleMode: 'three_times_daily' });
+  const notDue = await service.runScheduledSyncIfDue('owner-1');
+  assert.equal(notDue.triggered, false);
+
+  nowRef.current = new Date(nowRef.current.getTime() + 9 * 60 * 60 * 1000);
+  const due = await service.runScheduledSyncIfDue('owner-1');
+  assert.equal(due.triggered, true);
+  assert.equal(due.run?.triggerType, 'scheduled');
+});
+
+test('LiveGitHydraAdapter writes, verifies, and deletes via GitHub API without leaking Vault token', async () => {
+  const store = new Map<string, { content: string; sha: string }>();
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const auth = (init?.headers as Record<string, string>)?.Authorization || '';
+    assert.equal(auth, 'Bearer ghp_superSecretVaultToken1234567890');
+    if (method === 'GET') {
+      const item = store.get(url);
+      if (!item) return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      return new Response(JSON.stringify(item), { status: 200 });
+    }
+    if (method === 'PUT') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const sha = 'abc123sha';
+      store.set(url, { content: body.content, sha });
+      return new Response(JSON.stringify({ content: { sha } }), { status: 201 });
+    }
+    if (method === 'DELETE') {
+      store.delete(url);
+      return new Response(JSON.stringify({ commit: { sha: 'del123' } }), { status: 200 });
+    }
+    return new Response('Method Not Allowed', { status: 405 });
+  };
+
+  const adapter = new LiveGitHydraAdapter(
+    { GH_KEY_DINILMUSICK: 'ghp_superSecretVaultToken1234567890' },
+    mockFetch
+  );
+  const shard: any = {
+    shardId: 's-gh',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/hydrive',
+    basePath: 'notes',
+    writable: true,
+    quotaTotalBytes: null,
+    quotaUsedBytes: null,
+    quotaAvailableBytes: null,
+  };
+  const payload = new TextEncoder().encode('hello hydra github');
+  const wr = await adapter.writeObject({ shard, logicalPath: 'welcome.md', content: payload });
+  assert.equal(wr.objectKey, 'notes/welcome.md');
+  const ver = await adapter.verifyObject(shard, wr.objectKey, wr.sha256Checksum, payload.byteLength);
+  assert.equal(ver.exists, true);
+  assert.equal(ver.checksumMatches, true);
+  assert.equal(ver.sizeMatches, true);
+  const del = await adapter.deleteObject(shard, wr.objectKey);
+  assert.equal(del.deleted, true);
+});
+
+test('HTTP Control Plane enforces authentication, CSRF same-origin, H1/H3, and secret redaction', async () => {
+  const { service } = buildConfiguredService();
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async (req) =>
+      req.headers.get('x-test-auth') === 'valid'
+        ? { authenticated: true, ownerSubject: 'atax-operator' }
+        : { authenticated: false },
+  });
+
+  const unauth = await dispatchHydraRequest(new Request('https://atax.test/api/hydra/overview'), runtime);
+  assert.equal(unauth?.status, 401);
+
+  const csrf = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/shards', {
+      method: 'POST',
+      headers: {
+        'x-test-auth': 'valid',
+        origin: 'https://evil.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ role: 'primary', category: 'git', provider: 'github', accountAlias: 'DINILMUSICK', targetNamespace: 'a/b' }),
+    }),
+    runtime
+  );
+  assert.equal(csrf?.status, 403);
+
+  const rawCred = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/shards', {
+      method: 'POST',
+      headers: {
+        'x-test-auth': 'valid',
+        origin: 'https://atax.test',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        role: 'primary',
+        category: 'git',
+        provider: 'github',
+        accountAlias: 'DINILMUSICK',
+        targetNamespace: 'a/b',
+        token: 'ghp_1234567890abcdefghijklmnop',
+      }),
+    }),
+    runtime
+  );
+  assert.equal(rawCred?.status, 400);
+  assert.equal(JSON.stringify(rawCred?.body).includes('ghp_1234567890'), false);
+
+  const ov = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/overview', {
+      headers: { 'x-test-auth': 'valid' },
+    }),
+    runtime
+  );
+  assert.equal(ov?.status, 200);
+  assert.equal(ov?.body.ok, true);
+});
+
+test('Supabase migration enforces RLS on all 8 Hydra tables and contains zero raw credential columns', () => {
+  const migrationPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/20261217120000_hydra_hydrive_foundation.sql'
+  );
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  const tables = [
+    'hydra_drives',
+    'hydra_layouts',
+    'hydra_shards',
+    'hydra_folders',
+    'hydra_assets',
+    'hydra_replications',
+    'hydra_tombstones',
+    'hydra_sync_runs',
+  ];
+  for (const t of tables) {
+    assert.ok(sql.includes(`CREATE TABLE IF NOT EXISTS public.${t}`), `Missing table ${t}`);
+    assert.ok(sql.includes(`ALTER TABLE public.${t} ENABLE ROW LEVEL SECURITY`), `Missing RLS on ${t}`);
+  }
+  assert.ok(sql.includes('UNIQUE (drive_id, role)'), 'Missing v1 single-primary/single-mirror topology constraint');
+  assert.equal(/\b(raw_token|access_token|secret_key|password_hash|api_key)\b/i.test(sql), false);
+});
