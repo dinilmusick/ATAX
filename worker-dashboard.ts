@@ -34,6 +34,11 @@ import {
   dispatchBrowserAndAccountsRequest,
   type BrowserControlPlaneDeps,
 } from './server/browserControlPlane.ts';
+import {
+  createHydraRouteRuntime,
+  dispatchHydraRequest,
+  type HydraRouteRuntime,
+} from './server/hydraRoutes.ts';
 import { listProviderCapabilities, summarizeProviderCapabilities } from './shared/provider-capability-registry.mjs';
 import { globalWorkerTelemetry } from './tools/atax-mcp/worker-telemetry.mjs';
 import {
@@ -118,6 +123,7 @@ export function createDashboardWorker(
   let workerRegistration: Promise<void> | null = null;
   let activeWorkTriggers = 0;
   let browserRuntime: BrowserControlPlaneDeps | null = null;
+  let hydraRuntime: HydraRouteRuntime | null = null;
 
   const ensureBrowserRuntime = async (
     env: Record<string, string | undefined>,
@@ -358,6 +364,23 @@ export function createDashboardWorker(
         if (!result) return json({ error: 'Not found' }, 404);
         const extraHeaders = result.headers ? Object.fromEntries(result.headers.entries()) : {};
         return json(result.body, result.status, extraHeaders);
+      }
+
+      if (url.pathname.startsWith('/api/hydra')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const controller = settingsFactory(typedEnv);
+        if (!hydraRuntime) {
+          hydraRuntime = createHydraRouteRuntime(typedEnv);
+        }
+        const result = await dispatchHydraRequest(request, {
+          ...hydraRuntime,
+          authenticate: async (req) => {
+            const ok = await controller.authenticated(req);
+            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+          },
+        });
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status, result.headers || {});
       }
 
       if (url.pathname.startsWith('/api/browser/') || url.pathname.startsWith('/api/accounts/')) {
