@@ -1,0 +1,247 @@
+export const TERRA_SHARD_CATEGORIES = Object.freeze(['edge', 'hosting', 'container', 'worker']);
+
+export const TERRA_BURROW_STATUSES = Object.freeze([
+  'draft',
+  'deploying',
+  'active',
+  'degraded',
+  'paused',
+  'offline',
+  'archived',
+]);
+
+export const TERRA_BURROW_LINK_MODES = Object.freeze([
+  'endpoint',
+  'mcp',
+  'ui_embed',
+  'webhook',
+]);
+
+export const TERRA_BURROW_ACTIONS = Object.freeze([
+  'health_check',
+  'redeploy',
+  'restart',
+  'pause',
+  'resume',
+]);
+
+export const TERRA_PROVIDER_CATALOG = Object.freeze({
+  cloudflare_workers: Object.freeze({
+    id: 'cloudflare_workers',
+    label: 'Cloudflare Workers',
+    category: 'edge',
+    vaultProviders: Object.freeze(['cloudflare']),
+    defaultUnit: 'requests',
+    supportsDualUse: false,
+    description: 'Global edge serverless runtime for deployed apps and APIs.',
+  }),
+  cloudflare_pages: Object.freeze({
+    id: 'cloudflare_pages',
+    label: 'Cloudflare Pages',
+    category: 'edge',
+    vaultProviders: Object.freeze(['cloudflare']),
+    defaultUnit: 'deployments',
+    supportsDualUse: false,
+    description: 'Edge static & full-stack web UI hosting.',
+  }),
+  deno_deploy: Object.freeze({
+    id: 'deno_deploy',
+    label: 'Deno Deploy',
+    category: 'edge',
+    vaultProviders: Object.freeze(['deno']),
+    defaultUnit: 'requests',
+    supportsDualUse: false,
+    description: 'Distributed edge runtime for TypeScript apps.',
+  }),
+  vercel: Object.freeze({
+    id: 'vercel',
+    label: 'Vercel',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['vercel']),
+    defaultUnit: 'deployments',
+    supportsDualUse: false,
+    description: 'Frontend and full-stack web app hosting and preview deployments.',
+  }),
+  netlify: Object.freeze({
+    id: 'netlify',
+    label: 'Netlify',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['netlify']),
+    defaultUnit: 'bandwidth_gb',
+    supportsDualUse: false,
+    description: 'Web application hosting and serverless functions.',
+  }),
+  render: Object.freeze({
+    id: 'render',
+    label: 'Render',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['render']),
+    defaultUnit: 'hours',
+    supportsDualUse: false,
+    description: 'Managed web services, workers, and static sites.',
+  }),
+  railway: Object.freeze({
+    id: 'railway',
+    label: 'Railway',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['railway']),
+    defaultUnit: 'credits',
+    supportsDualUse: false,
+    description: 'Instant full-stack app and service deployments.',
+  }),
+  fly_io: Object.freeze({
+    id: 'fly_io',
+    label: 'Fly.io',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['fly', 'fly_io']),
+    defaultUnit: 'hours',
+    supportsDualUse: false,
+    description: 'Global app VMs close to users.',
+  }),
+  docker: Object.freeze({
+    id: 'docker',
+    label: 'Docker Runtime',
+    category: 'container',
+    vaultProviders: Object.freeze(['docker', 'dockerhub']),
+    defaultUnit: 'containers',
+    supportsDualUse: true,
+    description: 'Containerized app runtime (usable in both Ferna & Terra).',
+  }),
+  cloud_run: Object.freeze({
+    id: 'cloud_run',
+    label: 'Google Cloud Run',
+    category: 'container',
+    vaultProviders: Object.freeze(['gcp', 'google_cloud']),
+    defaultUnit: 'vcpu_seconds',
+    supportsDualUse: false,
+    description: 'Managed serverless container deployment.',
+  }),
+  atax_remote: Object.freeze({
+    id: 'atax_remote',
+    label: 'ATAX Remote Host',
+    category: 'worker',
+    vaultProviders: Object.freeze(['atax_remote']),
+    defaultUnit: 'slots',
+    supportsDualUse: true,
+    description: 'Self-hosted app deployment running on a paired ATAX Remote worker.',
+  }),
+  vps: Object.freeze({
+    id: 'vps',
+    label: 'Dedicated VPS',
+    category: 'worker',
+    vaultProviders: Object.freeze(['vps', 'ssh']),
+    defaultUnit: 'instances',
+    supportsDualUse: true,
+    description: 'Self-managed VPS deployment target.',
+  }),
+});
+
+export function normalizeTerraSlug(raw, fallback = 'burrow') {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function normalizeTerraProvider(rawProvider, categoryHint = null) {
+  const key = String(rawProvider || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!key) return null;
+  if (TERRA_PROVIDER_CATALOG[key]) return key;
+  if (key === 'cloudflare') return categoryHint === 'edge' ? 'cloudflare_workers' : 'cloudflare_workers';
+  if (key === 'fly') return 'fly_io';
+  if (key === 'dockerhub') return 'docker';
+  if (key === 'gcp' || key === 'google_cloud') return 'cloud_run';
+  if (key === 'remote' || key === 'local_worker' || key === 'remote_worker') return 'atax_remote';
+  return null;
+}
+
+export function mapVaultProviderToTerraProviders(vaultProviderId) {
+  const raw = String(vaultProviderId || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!raw) return [];
+  const matches = [];
+  for (const spec of Object.values(TERRA_PROVIDER_CATALOG)) {
+    if (spec.id === raw || spec.vaultProviders.includes(raw)) {
+      matches.push(spec);
+    }
+  }
+  return matches;
+}
+
+export function validateBurrowInput(input = {}) {
+  const errors = [];
+  const name = String(input.name || '').trim();
+  if (!name) errors.push('Burrow name is required.');
+  const status = String(input.status || 'active').trim().toLowerCase();
+  if (!TERRA_BURROW_STATUSES.includes(status)) {
+    errors.push(`Unsupported burrow status "${status}".`);
+  }
+  const appUrl = String(input.appUrl || input.app_url || '').trim();
+  if (appUrl && !/^https?:\/\//i.test(appUrl)) {
+    errors.push('Burrow appUrl must start with http:// or https://.');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function validateTerraShardInput(input = {}) {
+  const errors = [];
+  const category = String(input.category || '').trim().toLowerCase();
+  if (!TERRA_SHARD_CATEGORIES.includes(category)) {
+    errors.push(`Terra shard category must be one of: ${TERRA_SHARD_CATEGORIES.join(', ')}.`);
+  }
+  const provider = normalizeTerraProvider(input.provider, category);
+  if (!provider) {
+    errors.push(`Unsupported Terra provider "${input.provider || ''}".`);
+  } else if (TERRA_PROVIDER_CATALOG[provider].category !== category) {
+    errors.push(`Provider "${provider}" belongs to category "${TERRA_PROVIDER_CATALOG[provider].category}", not "${category}".`);
+  }
+  if (category === 'worker' && provider === 'atax_remote' && !String(input.remoteWorkerId || input.remote_worker_id || '').trim()) {
+    errors.push('ATAX Remote host shard requires remoteWorkerId.');
+  }
+  return { ok: errors.length === 0, errors, normalizedProvider: provider };
+}
+
+export function validateBurrowCapabilityLinkInput(input = {}) {
+  const errors = [];
+  const capabilityId = String(input.capabilityId || input.capability_id || '').trim();
+  if (!capabilityId) errors.push('capabilityId is required to link a capability to a Burrow.');
+  const linkMode = String(input.linkMode || input.link_mode || 'endpoint').trim().toLowerCase();
+  if (!TERRA_BURROW_LINK_MODES.includes(linkMode)) {
+    errors.push(`linkMode must be one of: ${TERRA_BURROW_LINK_MODES.join(', ')}.`);
+  }
+  return { ok: errors.length === 0, errors, capabilityId, linkMode };
+}
+
+export function calculateBurrowUsage(shards = []) {
+  const activeShards = shards.filter((s) => s && s.enabled !== false);
+  const byCategory = { edge: 0, hosting: 0, container: 0, worker: 0 };
+  let measuredCount = 0;
+  let percentSum = 0;
+  let healthyCount = 0;
+  const accountIds = new Set();
+
+  for (const shard of activeShards) {
+    if (byCategory[shard.category] !== undefined) byCategory[shard.category] += 1;
+    if (shard.providerAccountId) accountIds.add(shard.providerAccountId);
+    if (shard.remoteWorkerId) accountIds.add(`worker:${shard.remoteWorkerId}`);
+    if (shard.healthStatus === 'healthy') healthyCount += 1;
+    const used = Number(shard.quotaUsed);
+    const total = Number(shard.quotaTotal);
+    if (Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+      percentSum += Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+      measuredCount += 1;
+    }
+  }
+
+  return {
+    totalShards: shards.length,
+    activeShards: activeShards.length,
+    connectedAccounts: accountIds.size,
+    healthyShards: healthyCount,
+    byCategory,
+    usagePercent: measuredCount > 0 ? Math.round(percentSum / measuredCount) : null,
+    usageState: measuredCount > 0 ? 'measured' : 'unavailable',
+  };
+}
