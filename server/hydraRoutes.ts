@@ -11,6 +11,7 @@
 import {
   assertNoHydraCredentials,
   classifyHydraAsset,
+  mapVaultProviderToHydraProviders,
 } from '../shared/hydra-contract.mjs';
 import {
   createRateLimiter,
@@ -30,10 +31,27 @@ export interface HydraRouteAuthResult {
   ownerSubject?: string;
 }
 
+export interface HydraConnectedStorageAccount {
+  accountId: string;
+  vaultProvider: string;
+  accountAlias: string;
+  label: string;
+  status: string;
+  hydraProviders: Array<{
+    provider: string;
+    family: string;
+    category: 'git' | 'bucket' | 'database' | 'physical';
+    label: string;
+  }>;
+  categories: Array<'git' | 'bucket' | 'database' | 'physical'>;
+  persistentStorageMb: number | null;
+}
+
 export interface HydraRouteRuntime {
   service: HydraService;
   authenticate: (request: Request) => Promise<HydraRouteAuthResult>;
   rateLimiter?: RateLimiter;
+  listConnectedStorageAccounts?: () => Promise<HydraConnectedStorageAccount[]>;
 }
 
 export interface HydraDispatchResult {
@@ -44,6 +62,57 @@ export interface HydraDispatchResult {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+async function fetchVaultStorageAccounts(
+  env: Record<string, string | undefined>
+): Promise<HydraConnectedStorageAccount[]> {
+  const supabaseUrl = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  if (!supabaseUrl || !supabaseKey) return [];
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/provider_accounts?select=id,provider_id,alias,label,status,persistent_storage_mb&order=provider_id.asc`,
+      {
+        headers: {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(rows)) return [];
+    const consolidated: HydraConnectedStorageAccount[] = [];
+    for (const row of rows) {
+      const vaultProvider = String(row.provider_id || '').trim().toLowerCase();
+      const mapped = mapVaultProviderToHydraProviders(vaultProvider);
+      if (mapped.length === 0) continue;
+      const categories = Array.from(new Set(mapped.map((m) => m.category)));
+      consolidated.push({
+        accountId: String(row.id || ''),
+        vaultProvider,
+        accountAlias: String(row.alias || row.label || row.id || '').trim(),
+        label: String(row.label || row.alias || vaultProvider).trim(),
+        status: String(row.status || 'active').trim(),
+        hydraProviders: mapped.map((m) => ({
+          provider: m.provider,
+          family: m.family,
+          category: m.category,
+          label: m.label,
+        })),
+        categories,
+        persistentStorageMb:
+          typeof row.persistent_storage_mb === 'number' && Number.isFinite(row.persistent_storage_mb)
+            ? row.persistent_storage_mb
+            : null,
+      });
+    }
+    return consolidated;
+  } catch {
+    return [];
+  }
+}
+
 export function createHydraRouteRuntime(
   env: Record<string, string | undefined> = {},
   overrides: Partial<HydraRouteRuntime> = {}
@@ -52,6 +121,8 @@ export function createHydraRouteRuntime(
     service: overrides.service || createHydraService({ env }),
     authenticate: overrides.authenticate || (async () => ({ authenticated: false })),
     rateLimiter: overrides.rateLimiter || createRateLimiter({ maxRequests: 90, windowMs: 60_000 }),
+    listConnectedStorageAccounts:
+      overrides.listConnectedStorageAccounts || (() => fetchVaultStorageAccounts(env)),
   };
 }
 
@@ -120,6 +191,19 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, overview });
     }
 
+    if (url.pathname === '/api/hydra/accounts' && method === 'GET') {
+      const accounts = runtime.listConnectedStorageAccounts
+        ? await runtime.listConnectedStorageAccounts()
+        : [];
+      const byCategory = {
+        git: accounts.filter((a) => a.categories.includes('git')),
+        bucket: accounts.filter((a) => a.categories.includes('bucket')),
+        database: accounts.filter((a) => a.categories.includes('database')),
+        physical: accounts.filter((a) => a.categories.includes('physical')),
+      };
+      return safeResponse(200, { ok: true, accounts, byCategory });
+    }
+
     if (url.pathname === '/api/hydra/config' && (method === 'PUT' || method === 'PATCH')) {
       const body = await parseJsonBody(request);
       assertNoHydraCredentials(body, 'Hydrive config request');
@@ -169,6 +253,25 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, classification });
     }
 
+    if (url.pathname === '/api/hydra/assets' && method === 'GET') {
+      const category = url.searchParams.get('category') as any;
+      const pathPrefix = url.searchParams.get('pathPrefix');
+      const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
+      const result = await runtime.service.listAssets(owner, {
+        category: category || null,
+        pathPrefix: pathPrefix || null,
+        includeDeleted,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/assets/read' && method === 'GET') {
+      const logicalPath = url.searchParams.get('logicalPath') || undefined;
+      const assetId = url.searchParams.get('assetId') || undefined;
+      const result = await runtime.service.readAsset(owner, { logicalPath, assetId });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
     if (url.pathname === '/api/hydra/assets' && method === 'POST') {
       const body = await parseJsonBody(request);
       assertNoHydraCredentials(body, 'Hydra asset write');
@@ -184,6 +287,9 @@ export async function dispatchHydraRequest(
         mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
         sensitivity: typeof body.sensitivity === 'string' ? (body.sensitivity as any) : undefined,
         explicitCategory: typeof body.explicitCategory === 'string' ? (body.explicitCategory as any) : null,
+        targetShardId: typeof body.targetShardId === 'string' ? body.targetShardId : null,
+        structuredRecord: body.structuredRecord === true,
+        tableName: typeof body.tableName === 'string' ? body.tableName : null,
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
         requireVerifiedCapacity: Boolean(body.requireVerifiedCapacity),
       });
