@@ -30,6 +30,7 @@ import {
   FolderGit2,
   GitBranch,
   GitMerge,
+  HardDrive,
   Globe,
   Plus,
   Search,
@@ -81,6 +82,9 @@ import {
   CapabilityAspectNode,
   CapabilityWorkflowNode,
   SubWorkflowCallNode,
+  HydraDriveWorkflowNode,
+  StorageVolumeWorkflowNode,
+  type HydraDriveWorkflowNodeData,
 } from './WorkflowNodes';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import {
@@ -149,6 +153,8 @@ const WORKFLOW_NODE_TYPES: NodeTypes = {
   capabilityNode: CapabilityWorkflowNode,
   capabilityAspectNode: CapabilityAspectNode,
   subWorkflowNode: SubWorkflowCallNode,
+  hydraDriveNode: HydraDriveWorkflowNode,
+  storageVolumeNode: StorageVolumeWorkflowNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
   fanOutNode: FanOutNode,
@@ -391,6 +397,40 @@ function WorkflowCanvas({
   } | null>(null);
   const [capSearch, setCapSearch] = useState('');
   const [subWorkflowSearch, setSubWorkflowSearch] = useState('');
+  const [hydraDriveNodes, setHydraDriveNodes] = useState<Array<HydraDriveWorkflowNodeData & { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(`atax_wf_hydra_nodes_${workflow.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`atax_wf_hydra_nodes_${workflow.id}`, JSON.stringify(hydraDriveNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [hydraDriveNodes, workflow.id]);
+
+  const handleAddHydraDriveNode = useCallback(() => {
+    const idx = hydraDriveNodes.length;
+    const newNode: HydraDriveWorkflowNodeData & { x: number; y: number } = {
+      id: `hydra_${Date.now().toString(36)}`,
+      label: idx === 0 ? 'Hydrive Storage' : `Hydrive Storage #${idx + 1}`,
+      driveId: 'default',
+      operation: 'write',
+      shardCategory: 'auto',
+      logicalPath: '',
+      sensitivity: 'standard',
+      x: 240 + (idx % 3) * 340,
+      y: 220 + Math.floor(idx / 3) * 220,
+    };
+    setHydraDriveNodes((prev) => [...prev, newNode]);
+  }, [hydraDriveNodes.length]);
   const [splitDialog, setSplitDialog] = useState<PendingSplitDialog | null>(null);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -719,6 +759,21 @@ function WorkflowCanvas({
       });
     }
 
+    for (const hn of hydraDriveNodes) {
+      list.push({
+        id: hn.id,
+        type: 'hydraDriveNode',
+        position: { x: hn.x, y: hn.y },
+        data: {
+          ...hn,
+          onUpdateNode: (patch: Partial<HydraDriveWorkflowNodeData>) => {
+            setHydraDriveNodes((prev) =>
+              prev.map((item) => (item.id === hn.id ? { ...item, ...patch } : item))
+            );
+          },
+        },
+      });
+    }
     for (const sw of subWorkflowNodes) {
       const pos = scopePos[sw.id] || { x: sw.x, y: sw.y };
       const targetWorkflow = workflowsById.get(sw.targetWorkflowId);
@@ -818,6 +873,7 @@ function WorkflowCanvas({
     scopeKey,
     stickyNotes,
     subWorkflowNodes,
+    hydraDriveNodes,
     workflow.id,
     workflow.status,
     workflowsById,
@@ -1611,6 +1667,12 @@ function WorkflowCanvas({
             )}
           </div>
 
+          <IconButton
+            label="Add Hydrive Node"
+            onClick={handleAddHydraDriveNode}
+          >
+            <HardDrive className="w-4 h-4 text-[#F59E0B]" />
+          </IconButton>
           <IconButton
             label="Add Multi-In Selector"
             onClick={() => handleAddBranching('multi_in_single_out', 220, 220)}
