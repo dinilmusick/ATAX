@@ -38,7 +38,17 @@ import {
   createHydraRouteRuntime,
   dispatchHydraRequest,
   type HydraRouteRuntime,
-} from './server/hydraRoutes.ts';
+} from './server/elements/hydra/routes.ts';
+import {
+  createFernaRouteRuntime,
+  dispatchFernaRequest,
+  type FernaRouteRuntime,
+} from './server/elements/ferna/routes.ts';
+import {
+  createTerraRouteRuntime,
+  dispatchTerraRequest,
+  type TerraRouteRuntime,
+} from './server/elements/terra/routes.ts';
 import { listProviderCapabilities, summarizeProviderCapabilities } from './shared/provider-capability-registry.mjs';
 import { globalWorkerTelemetry } from './tools/atax-mcp/worker-telemetry.mjs';
 import {
@@ -124,6 +134,8 @@ export function createDashboardWorker(
   let activeWorkTriggers = 0;
   let browserRuntime: BrowserControlPlaneDeps | null = null;
   let hydraRuntime: HydraRouteRuntime | null = null;
+  let fernaRuntime: FernaRouteRuntime | null = null;
+  let terraRuntime: TerraRouteRuntime | null = null;
 
   const ensureBrowserRuntime = async (
     env: Record<string, string | undefined>,
@@ -374,6 +386,40 @@ export function createDashboardWorker(
         }
         const result = await dispatchHydraRequest(request, {
           ...hydraRuntime,
+          authenticate: async (req) => {
+            const ok = await controller.authenticated(req);
+            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+          },
+        });
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status, result.headers || {});
+      }
+
+      if (url.pathname.startsWith('/api/ferna')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const controller = settingsFactory(typedEnv);
+        if (!fernaRuntime) {
+          fernaRuntime = createFernaRouteRuntime(typedEnv);
+        }
+        const result = await dispatchFernaRequest(request, {
+          ...fernaRuntime,
+          authenticate: async (req) => {
+            const ok = await controller.authenticated(req);
+            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+          },
+        });
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status, result.headers || {});
+      }
+
+      if (url.pathname.startsWith('/api/terra')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const controller = settingsFactory(typedEnv);
+        if (!terraRuntime) {
+          terraRuntime = createTerraRouteRuntime(typedEnv);
+        }
+        const result = await dispatchTerraRequest(request, {
+          ...terraRuntime,
           authenticate: async (req) => {
             const ok = await controller.authenticated(req);
             return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
