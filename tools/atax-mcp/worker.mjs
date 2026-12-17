@@ -25,7 +25,9 @@ import {brainTools, brainResourceDefs} from './brain-tools.mjs';
 import {skillTools} from './skill-tools.mjs';
 import {unifiedTools} from './unified-tools.mjs';
 import {backblazeBackupTools} from './backblaze-backup-tools.mjs';
-import {hydraTools} from './hydra-tools.mjs';
+import {hydraTools} from './elements/hydra-tools.mjs';
+import {fernaTools} from './elements/ferna-tools.mjs';
+import {terraTools} from './elements/terra-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
@@ -373,7 +375,9 @@ const workingBrainSessionService = createWorkingBrainSessionService({
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
 const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
 const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
-TOOLS.push(...backblazeBackupTools,...hydraTools,...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...brainTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+TOOLS.push(...backblazeBackupTools,...hydraTools,
+  ...fernaTools,
+  ...terraTools,...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...brainTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
