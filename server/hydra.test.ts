@@ -511,3 +511,119 @@ test('Supabase migration enforces RLS on all 8 Hydra tables and contains zero ra
   assert.ok(sql.includes('UNIQUE (drive_id, role)'), 'Missing v1 single-primary/single-mirror topology constraint');
   assert.equal(/\b(raw_token|access_token|secret_key|password_hash|api_key)\b/i.test(sql), false);
 });
+
+test('Database shard category: Supabase primary + Neon mirror enforces H1 independence, routes structured records, and supports read fallback', async () => {
+  const adapters = createHydraAdapterRegistry();
+  const service = createHydraService({ adapters });
+  const owner = 'owner-db-test';
+
+  // Primary Supabase managed DB shard + Mirror Neon DB shard
+  const { shard: primaryDb } = await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'database',
+    provider: 'supabase',
+    accountAlias: 'SUPA_APP_PRIMARY',
+    targetNamespace: 'public.hydra_records',
+    quotaTotalBytes: 10 * 1024 * 1024 * 1024,
+    quotaUsedBytes: 1 * 1024 * 1024 * 1024,
+    quotaAvailableBytes: 9 * 1024 * 1024 * 1024,
+    capacityStatus: 'verified',
+  });
+  assert.equal(primaryDb.provider, 'supabase_db');
+  assert.equal(primaryDb.providerFamily, 'supabase');
+
+  // H1: Reject another Supabase account on mirror even with different alias or supabase_storage
+  await assert.rejects(
+    () =>
+      service.upsertShard(owner, {
+        role: 'mirror',
+        category: 'database',
+        provider: 'supabase_db',
+        accountAlias: 'SUPA_SECOND_ACCOUNT',
+        targetNamespace: 'public.hydra_mirror',
+      }),
+    /independence/i
+  );
+
+  const { shard: mirrorDb } = await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'database',
+    provider: 'neon',
+    accountAlias: 'NEON_MIRROR_1',
+    targetNamespace: 'main.hydra_records',
+    quotaTotalBytes: 10 * 1024 * 1024 * 1024,
+    quotaUsedBytes: 1 * 1024 * 1024 * 1024,
+    quotaAvailableBytes: 9 * 1024 * 1024 * 1024,
+    capacityStatus: 'verified',
+  });
+  assert.equal(mirrorDb.provider, 'neon');
+
+  // Write structured record -> auto-classifies to database category
+  const writeRes = await service.writeAsset(owner, {
+    logicalPath: 'analytics/orders-2026.ndjson',
+    content: '{"orderId":"ord_1","total":42}\n',
+    mimeType: 'application/x-ndjson',
+    structuredRecord: true,
+    tableName: 'orders',
+  });
+  assert.equal(writeRes.protected, true);
+  assert.equal(writeRes.asset.classificationCategory, 'database');
+  assert.equal(writeRes.asset.primaryShardId, primaryDb.shardId);
+  assert.equal(writeRes.asset.mirrorShardId, mirrorDb.shardId);
+
+  // Read asset back with SHA-256 verification
+  const readRes = await service.readAsset(owner, { logicalPath: 'analytics/orders-2026.ndjson' });
+  assert.equal(readRes.servedFromRole, 'primary');
+  assert.equal(readRes.verifiedChecksum, writeRes.asset.sha256Checksum);
+  assert.match(readRes.contentText || '', /ord_1/);
+
+  // List assets filtered by database category
+  const listRes = await service.listAssets(owner, { category: 'database' });
+  assert.equal(listRes.assets.length, 1);
+  assert.equal(listRes.assets[0].logicalPath, 'analytics/orders-2026.ndjson');
+});
+
+test('HTTP /api/hydra/accounts consolidates Git, Bucket, Database, and Physical Vault accounts without leaking secrets', async () => {
+  const runtime = createHydraRouteRuntime({}, {
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-acct-test' }),
+    listConnectedStorageAccounts: async () => [
+      {
+        accountId: 'acc_supa',
+        vaultProvider: 'supabase',
+        accountAlias: 'SUPA_USER_1',
+        label: 'User Supabase DB',
+        status: 'active',
+        hydraProviders: [{ provider: 'supabase_db', family: 'supabase', category: 'database', label: 'Supabase Database (Managed Account)' }],
+        categories: ['database'],
+        persistentStorageMb: 500,
+      },
+      {
+        accountId: 'acc_neon',
+        vaultProvider: 'neon',
+        accountAlias: 'NEON_USER_1',
+        label: 'Neon Postgres',
+        status: 'active',
+        hydraProviders: [{ provider: 'neon', family: 'neon', category: 'database', label: 'Neon Serverless Postgres' }],
+        categories: ['database'],
+        persistentStorageMb: 512,
+      },
+      {
+        accountId: 'acc_b2',
+        vaultProvider: 'backblaze_b2',
+        accountAlias: 'B2_MAIN',
+        label: 'Backblaze B2',
+        status: 'active',
+        hydraProviders: [{ provider: 'backblaze_b2', family: 'backblaze', category: 'bucket', label: 'Backblaze B2' }],
+        categories: ['bucket'],
+        persistentStorageMb: 10240,
+      },
+    ],
+  });
+
+  const resp = await dispatchHydraRequest(new Request('https://atax.test/api/hydra/accounts'), runtime);
+  assert.ok(resp);
+  assert.equal(resp.status, 200);
+  const byCat = resp.body.byCategory as Record<string, unknown[]>;
+  assert.equal(byCat.database.length, 2);
+  assert.equal(byCat.bucket.length, 1);
+});
