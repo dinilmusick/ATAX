@@ -15,6 +15,9 @@ export const BUCKET_STORAGE_PROVIDER_IDS = new Set([
   'backblaze_b2',
   'tigris',
   'firebase',
+  'supabase',
+  'neon',
+  'turso',
 ]);
 
 const STORAGE_PROVIDER_DISPLAY_LABEL: Record<string, string> = {
@@ -22,13 +25,19 @@ const STORAGE_PROVIDER_DISPLAY_LABEL: Record<string, string> = {
   backblaze_b2: 'Backblaze B2',
   tigris: 'Tigris Data',
   firebase: 'Firebase Storage',
+  supabase: 'Supabase Database',
+  neon: 'Neon Postgres',
+  turso: 'Turso LibSQL',
 };
 
 const STORAGE_PROVIDER_SUBLABEL: Record<string, string> = {
-  cloudflare: 'R2 Object Buckets',
-  backblaze_b2: 'B2 S3 Buckets',
-  tigris: 'Global S3 Buckets',
-  firebase: 'Cloud Storage Buckets',
+  cloudflare: 'R2 Object Buckets (Hydra)',
+  backblaze_b2: 'B2 S3 Buckets (Hydra)',
+  tigris: 'Global S3 Buckets (Hydra)',
+  firebase: 'Cloud Storage Buckets (Hydra)',
+  supabase: 'Managed Database Shard (Hydra)',
+  neon: 'Serverless Postgres Shard (Hydra)',
+  turso: 'LibSQL Database Shard (Hydra)',
 };
 
 function usageBarColor(usage: ComputeTileUsage): string {
