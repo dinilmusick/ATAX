@@ -18,7 +18,17 @@ import {
   normalizeVolumePath,
 } from './storage-volume-contract.mjs';
 
-export const HYDRA_CATEGORIES = Object.freeze(['git', 'bucket', 'physical']);
+export const HYDRA_CATEGORIES = Object.freeze(['git', 'bucket', 'database', 'physical']);
+export const HYDRA_DRIVE_NODE_KIND = 'hydra_drive';
+export const HYDRA_DRIVE_OPERATIONS = Object.freeze([
+  'overview',
+  'read',
+  'write',
+  'list',
+  'delete',
+  'restore',
+  'sync',
+]);
 export const HYDRA_LAYOUT_ROLES = Object.freeze(['primary', 'mirror']);
 export const HYDRA_SYNC_SCHEDULE_MODES = Object.freeze([
   'manual',
@@ -53,6 +63,15 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
     family: 'bitbucket',
     category: 'git',
     label: 'Bitbucket',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  azure_devops: Object.freeze({
+    provider: 'azure_devops',
+    family: 'azure_devops',
+    category: 'git',
+    label: 'Azure DevOps',
     supportsChecksum: true,
     requiresAccountAlias: true,
     requiresWorkerId: false,
@@ -120,11 +139,74 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
     requiresAccountAlias: true,
     requiresWorkerId: false,
   }),
+  gcs: Object.freeze({
+    provider: 'gcs',
+    family: 'google_cloud',
+    category: 'bucket',
+    label: 'Google Cloud Storage',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
   supabase_storage: Object.freeze({
     provider: 'supabase_storage',
     family: 'supabase',
     category: 'bucket',
     label: 'Supabase Storage',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  supabase_db: Object.freeze({
+    provider: 'supabase_db',
+    family: 'supabase',
+    category: 'database',
+    label: 'Supabase Database (Managed Account)',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  neon: Object.freeze({
+    provider: 'neon',
+    family: 'neon',
+    category: 'database',
+    label: 'Neon Serverless Postgres',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  turso: Object.freeze({
+    provider: 'turso',
+    family: 'turso',
+    category: 'database',
+    label: 'Turso LibSQL',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  postgres: Object.freeze({
+    provider: 'postgres',
+    family: 'postgres',
+    category: 'database',
+    label: 'PostgreSQL',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  planetscale: Object.freeze({
+    provider: 'planetscale',
+    family: 'planetscale',
+    category: 'database',
+    label: 'PlanetScale',
+    supportsChecksum: true,
+    requiresAccountAlias: true,
+    requiresWorkerId: false,
+  }),
+  mongodb: Object.freeze({
+    provider: 'mongodb',
+    family: 'mongodb',
+    category: 'database',
+    label: 'MongoDB',
     supportsChecksum: true,
     requiresAccountAlias: true,
     requiresWorkerId: false,
@@ -167,8 +249,27 @@ const PROVIDER_ALIASES = Object.freeze({
   tigris: 'tigris',
   firebase: 'firebase_storage',
   firebase_storage: 'firebase_storage',
-  supabase: 'supabase_storage',
+  azure_devops: 'azure_devops',
+  ado: 'azure_devops',
+  gcs: 'gcs',
+  google_cloud: 'gcs',
+  google_cloud_storage: 'gcs',
+  supabase: 'supabase_db',
+  supabase_db: 'supabase_db',
+  'supabase-db': 'supabase_db',
   supabase_storage: 'supabase_storage',
+  'supabase-storage': 'supabase_storage',
+  neon: 'neon',
+  neon_db: 'neon',
+  'neon-db': 'neon',
+  turso: 'turso',
+  libsql: 'turso',
+  postgres: 'postgres',
+  postgresql: 'postgres',
+  pg: 'postgres',
+  planetscale: 'planetscale',
+  mongodb: 'mongodb',
+  mongo: 'mongodb',
   atax_remote: 'atax_remote',
   remote_linux: 'atax_remote',
   remote_macos: 'atax_remote',
@@ -198,6 +299,10 @@ const GIT_EXTENSIONS = new Set([
   'gitignore', 'dockerfile', 'makefile', 'lock', 'graphql', 'gql', 'proto', 'tf',
 ]);
 
+const DATABASE_EXTENSIONS = new Set([
+  'sql', 'sqlite', 'sqlite3', 'db', 'parquet', 'avro', 'orc', 'ndjson', 'jsonl',
+]);
+
 const BUCKET_EXTENSIONS = new Set([
   'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mp3', 'wav', 'flac', 'aac', 'ogg',
   'm4a', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'avif',
@@ -207,11 +312,17 @@ const BUCKET_EXTENSIONS = new Set([
   'blend', 'fbx', 'obj', 'glb', 'gltf', 'stl',
 ]);
 
-export function normalizeHydraProvider(rawProvider) {
+export function normalizeHydraProvider(rawProvider, categoryHint = null) {
   const cleaned = typeof rawProvider === 'string'
     ? rawProvider.trim().toLowerCase().replace(/\s+/g, '_')
     : '';
   if (!cleaned) return '';
+  if (cleaned === 'supabase' && categoryHint === 'bucket') {
+    return 'supabase_storage';
+  }
+  if (cleaned === 'supabase' && categoryHint === 'database') {
+    return 'supabase_db';
+  }
   return PROVIDER_ALIASES[cleaned] || cleaned;
 }
 
@@ -282,7 +393,7 @@ export function validateHydraShardInput(shard) {
   if (!HYDRA_CATEGORIES.includes(category)) {
     errors.push(`Invalid shard category "${shard.category}". Must be one of: ${HYDRA_CATEGORIES.join(', ')}.`);
   }
-  const provider = normalizeHydraProvider(shard.provider);
+  const provider = normalizeHydraProvider(shard.provider, shard.category || null);
   if (!provider) {
     errors.push('Shard provider is required.');
   } else {
@@ -431,6 +542,17 @@ function summarizeLayoutShards(shards = []) {
       capacityVerified: false,
     },
     bucket: {
+      totalShards: 0,
+      enabledShards: 0,
+      healthyWritableShards: 0,
+      verifiedCapacityShards: 0,
+      unknownCapacityShards: 0,
+      verifiedTotalBytes: null,
+      verifiedUsedBytes: null,
+      verifiedAvailableBytes: null,
+      capacityVerified: false,
+    },
+    database: {
       totalShards: 0,
       enabledShards: 0,
       healthyWritableShards: 0,
@@ -663,6 +785,8 @@ export function classifyHydraAsset({
   sensitivity = 'standard',
   explicitCategory = null,
   folderRule = null,
+  structuredRecord = false,
+  tableName = null,
   gitSizeLimitBytes = HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
 } = {}) {
   const safePath = logicalPath ? normalizeVolumePath(logicalPath, { allowEmpty: true }) : '';
@@ -705,6 +829,23 @@ export function classifyHydraAsset({
   }
 
   const ext = lowerName.includes('.') ? lowerName.split('.').pop() || '' : '';
+
+  if (
+    structuredRecord === true ||
+    (typeof tableName === 'string' && tableName.trim().length > 0) ||
+    lowerMime === 'application/sql' ||
+    lowerMime === 'application/x-sqlite3' ||
+    lowerMime === 'application/vnd.apache.parquet' ||
+    lowerMime === 'application/x-ndjson' ||
+    DATABASE_EXTENSIONS.has(ext)
+  ) {
+    return {
+      category: 'database',
+      sensitivity: 'standard',
+      cloudAllowed: true,
+      reason: `Structured database or tabular asset (${tableName || ext || lowerMime || 'record'}) routed to database storage.`,
+    };
+  }
 
   if (numericSize > gitSizeLimitBytes) {
     return {
@@ -783,6 +924,14 @@ export function mapLogicalPathToBackendKey({ logicalPath, shard }) {
       displayUri: `${shard.provider}://${shard.targetNamespace}/${combined}`,
     };
   }
+  if (shard.category === 'database') {
+    return {
+      category: 'database',
+      namespace: shard.targetNamespace,
+      objectKey: combined,
+      displayUri: `db://${shard.provider}/${shard.targetNamespace}/${combined}`,
+    };
+  }
   if (shard.category === 'physical') {
     const cleanRoot = String(shard.targetNamespace || '').replace(/\/+$/, '');
     if (!cleanRoot || cleanRoot.includes('\0') || cleanRoot.includes('..')) {
@@ -814,4 +963,87 @@ export function computeNextSyncAt(scheduleMode, customMinutes = 1440, fromDate =
   const interval = resolveScheduleIntervalMinutes(scheduleMode, customMinutes);
   if (interval === null) return null;
   return new Date(fromDate.getTime() + interval * 60 * 1000).toISOString();
+}
+
+/**
+ * Validates a `hydra_drive` node inside an ATAX Capability Workflow graph.
+ * Ensures workflows can access Hydrive and select automatic classification,
+ * a shard category (git / bucket / database / physical), or a specific shardId
+ * without ever embedding raw credentials in the workflow definition.
+ */
+export function validateHydraDriveNode(node) {
+  const errors = [];
+  if (!node || typeof node !== 'object') {
+    return { valid: false, errors: ['Hydra Drive node must be an object.'] };
+  }
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '(unnamed)';
+  if (hasForbiddenHydraCredentials(node)) {
+    errors.push(`Hydra Drive node "${id}" contains forbidden raw credential fields or secret tokens.`);
+  }
+  const op = typeof node.operation === 'string' ? node.operation.trim().toLowerCase() : 'read';
+  if (!HYDRA_DRIVE_OPERATIONS.includes(op)) {
+    errors.push(
+      `Hydra Drive node "${id}" has invalid operation "${node.operation}". Expected one of: ${HYDRA_DRIVE_OPERATIONS.join(', ')}.`,
+    );
+  }
+  if (node.shardCategory !== undefined && node.shardCategory !== null && node.shardCategory !== '' && node.shardCategory !== 'auto') {
+    if (!HYDRA_CATEGORIES.includes(node.shardCategory)) {
+      errors.push(
+        `Hydra Drive node "${id}" has invalid shardCategory "${node.shardCategory}". Expected "auto" or one of: ${HYDRA_CATEGORIES.join(', ')}.`,
+      );
+    }
+  }
+  if (node.sensitivity !== undefined && node.sensitivity !== null && node.sensitivity !== '') {
+    if (node.sensitivity !== 'standard' && node.sensitivity !== 'private_local_only') {
+      errors.push(`Hydra Drive node "${id}" has invalid sensitivity "${node.sensitivity}".`);
+    }
+    if (node.sensitivity === 'private_local_only' && node.shardCategory && node.shardCategory !== 'auto' && node.shardCategory !== 'physical') {
+      errors.push(`Hydra Drive node "${id}" cannot route private_local_only assets to cloud category "${node.shardCategory}".`);
+    }
+  }
+  if (node.logicalPath !== undefined && node.logicalPath !== null && String(node.logicalPath).trim() !== '') {
+    try {
+      normalizeVolumePath(node.logicalPath, { allowEmpty: false });
+    } catch (err) {
+      errors.push(`Hydra Drive node "${id}" has unsafe logicalPath: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Maps a Vault provider_id (from provider-manifests / provider_accounts) to the
+ * Hydra shard provider definitions it can fulfill so all storage & database accounts
+ * are consolidated into Hydra.
+ */
+export function mapVaultProviderToHydraProviders(vaultProviderId) {
+  const cleaned = typeof vaultProviderId === 'string' ? vaultProviderId.trim().toLowerCase() : '';
+  const map = {
+    github: ['github'],
+    gitlab: ['gitlab'],
+    bitbucket: ['bitbucket'],
+    azure_devops: ['azure_devops'],
+    gitea: ['gitea'],
+    backblaze_b2: ['backblaze_b2'],
+    cloudflare: ['cloudflare_r2'],
+    cloudflare_r2: ['cloudflare_r2'],
+    tigris: ['tigris'],
+    firebase: ['firebase_storage'],
+    firebase_storage: ['firebase_storage'],
+    google_cloud: ['gcs'],
+    gcs: ['gcs'],
+    aws_s3: ['aws_s3'],
+    s3_compatible: ['s3_compatible'],
+    supabase: ['supabase_db', 'supabase_storage'],
+    supabase_db: ['supabase_db'],
+    supabase_storage: ['supabase_storage'],
+    neon: ['neon'],
+    turso: ['turso'],
+    postgres: ['postgres'],
+    planetscale: ['planetscale'],
+    mongodb: ['mongodb'],
+    atax_remote: ['atax_remote'],
+  };
+  const keys = map[cleaned] || [];
+  return keys.map((k) => HYDRA_PROVIDER_CATALOG[k]).filter(Boolean);
 }
