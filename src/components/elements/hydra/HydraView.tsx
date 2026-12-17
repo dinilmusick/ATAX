@@ -20,7 +20,7 @@ import type {
   HydraLayoutRole,
   HydraShardRecord,
   HydraSyncScheduleMode,
-} from '../../shared/hydra-contract.mjs';
+} from '../../../../shared/elements/hydra/contract.mjs';
 
 interface HydraOverviewPayload {
   drive: {
