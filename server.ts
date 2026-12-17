@@ -52,7 +52,11 @@ import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 import {
   createBrowserAndAccountsRuntime,
   dispatchBrowserAndAccountsRequest,
-} from './server/browserControlPlane.ts';
+} from './server/browserControlPlane';
+import {
+  createHydraRouteRuntime,
+  dispatchHydraRequest,
+} from './server/hydraRoutes.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -184,7 +188,7 @@ async function handleBrowserAndAccounts(req: express.Request, res: express.Respo
   try {
     const result = await dispatchBrowserAndAccountsRequest(request, {
       ...nodeBrowserRuntime,
-      authenticate: async (r) => {
+      authenticate: async (r: Request) => {
         const ok = await controller.authenticated(r);
         return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
       },
@@ -195,7 +199,7 @@ async function handleBrowserAndAccounts(req: express.Request, res: express.Respo
     }
     res.status(result.status);
     if (result.headers) {
-      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, String(v));
     }
     res.json(result.body);
   } catch (err) {
@@ -209,6 +213,36 @@ app.use('/api/browser', (req, res) => {
 
 app.use('/api/accounts', (req, res) => {
   void handleBrowserAndAccounts(req, res);
+});
+
+const nodeHydraRuntime = createHydraRouteRuntime(process.env as Record<string, string | undefined>);
+async function handleHydra(req: express.Request, res: express.Response) {
+  const request = toWebRequest(req);
+  const controller = createSettingsControlPlane(process.env);
+  try {
+    const result = await dispatchHydraRequest(request, {
+      ...nodeHydraRuntime,
+      authenticate: async (r: Request) => {
+        const ok = await controller.authenticated(r);
+        return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+      },
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(result.status);
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, String(v));
+    }
+    res.json(result.body);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Hydra request failed.' });
+  }
+}
+
+app.use('/api/hydra', (req, res) => {
+  void handleHydra(req, res);
 });
 
 app.post('/api/data-types/vectorize', (req, res) => {
