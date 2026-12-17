@@ -11,21 +11,21 @@ import {
   normalizeHydraProvider,
   resolveProviderFamily,
   validateProviderIndependence,
-} from '../shared/hydra-contract.mjs';
+} from '../../../shared/elements/hydra/contract.mjs';
 import {
   createHydraAdapterRegistry,
   InMemoryHydraShardAdapter,
   LiveGitHydraAdapter,
-} from './hydraAdapters.ts';
+} from './adapters.ts';
 import {
   createHydraService,
   HydraServiceError,
   InMemoryHydraStore,
-} from './hydraService.ts';
+} from './service.ts';
 import {
   createHydraRouteRuntime,
   dispatchHydraRequest,
-} from './hydraRoutes.ts';
+} from './routes.ts';
 
 function buildConfiguredService(nowRef = { current: new Date('2026-12-17T12:00:00.000Z') }) {
   const gitAdapter = new InMemoryHydraShardAdapter('git');
