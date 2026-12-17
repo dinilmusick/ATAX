@@ -1,6 +1,7 @@
 export type ActiveTab =
   | 'brains'
   | 'worksockets'
+  | 'hydra'
   | 'deployments'
   | 'intelligence'
   | 'skills'
