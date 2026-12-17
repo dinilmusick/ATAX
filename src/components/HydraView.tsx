@@ -185,12 +185,22 @@ function formatTimestamp(iso: string | null | undefined): string {
 
 const CATEGORY_META: Record<HydraCategory, { label: string; icon: React.ComponentType<{ className?: string }>; hint: string }> = {
   git: { label: 'Git', icon: GitBranch, hint: 'Repositories, code, docs & small files' },
-  bucket: { label: 'Bucket', icon: Database, hint: 'Large media, archives & binary assets' },
+  bucket: { label: 'Bucket', icon: HardDrive, hint: 'Large media, archives & binary assets' },
+  database: { label: 'Database', icon: Database, hint: 'Managed Supabase, Neon, Turso & SQL/NoSQL shards' },
   physical: { label: 'Physical', icon: Server, hint: 'Private, offline & local-only ATAX Remote workers' },
 };
 
 export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) {
   const [overview, setOverview] = useState<HydraOverviewPayload | null>(null);
+  const [vaultAccounts, setVaultAccounts] = useState<Array<{
+    accountId: string;
+    vaultProvider: string;
+    accountAlias: string;
+    label: string;
+    status: string;
+    categories: HydraCategory[];
+    hydraProviders: Array<{ provider: string; family: string; category: HydraCategory; label: string }>;
+  }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -210,12 +220,21 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     onLoadingChange?.(true);
     setError(null);
     try {
-      const resp = await fetch('/api/hydra/overview', { cache: 'no-store' });
+      const [resp, acctResp] = await Promise.all([
+        fetch('/api/hydra/overview', { cache: 'no-store' }),
+        fetch('/api/hydra/accounts', { cache: 'no-store' }).catch(() => null),
+      ]);
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
         throw new Error(data.error || `Failed to load Hydra overview (HTTP ${resp.status}).`);
       }
-      setOverview(data.overview);
+      setOverview(data.overview ?? data);
+      if (acctResp && acctResp.ok) {
+        const acctData = await acctResp.json().catch(() => null);
+        if (acctData && Array.isArray(acctData.accounts)) {
+          setVaultAccounts(acctData.accounts);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Hydra overview.');
     } finally {
@@ -573,8 +592,8 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  {(['git', 'bucket', 'physical'] as const).map((cat) => {
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(['git', 'bucket', 'database', 'physical'] as const).map((cat) => {
                     const catShards = shards.filter((s) => s.category === cat);
                     const MetaIcon = CATEGORY_META[cat].icon;
                     return (
@@ -622,8 +641,8 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
           <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] mb-3">
             Category Capacity Parity & Automatic Placement
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {(['git', 'bucket', 'physical'] as const).map((cat) => {
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            {(['git', 'bucket', 'database', 'physical'] as const).map((cat) => {
               const p = overview.capacity.categoryParity[cat];
               const MetaIcon = CATEGORY_META[cat].icon;
               return (
@@ -651,6 +670,83 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
               );
             })}
           </div>
+        </section>
+      )}
+
+      {/* Consolidated Vault Storage & Database Accounts */}
+      {overview && (
+        <section
+          data-testid="hydra-consolidated-accounts"
+          className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
+                Consolidated Storage &amp; Database Accounts
+              </h3>
+              <p className="text-[11px] text-[var(--atax-theme-text-muted)]">
+                All Vault-connected Git, Bucket, Database (Supabase, Neon, Turso, SQL/NoSQL), and Physical accounts unified for Hydrive shard assignment.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+              {vaultAccounts.length} Vault account{vaultAccounts.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          {vaultAccounts.length === 0 ? (
+            <div className="text-xs text-[var(--atax-theme-text-muted)] border border-dashed border-[var(--atax-theme-node-border)] rounded-sm p-3">
+              Connect Git, Bucket, or Database accounts (Supabase, Neon, Turso, Backblaze B2, Cloudflare R2, Tigris, GitHub, GitLab) in Settings Vault to assign them directly as Primary or Mirror shards.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {vaultAccounts.map((acct) => {
+                const defaultHydra = acct.hydraProviders[0];
+                const assignAccount = (role: HydraLayoutRole) => {
+                  if (defaultHydra) {
+                    setFormCategory(defaultHydra.category);
+                    setFormProvider(defaultHydra.provider);
+                  }
+                  setFormAccountAlias(acct.accountAlias);
+                  setEditingRole(role);
+                };
+                return (
+                  <div
+                    key={acct.accountId || `${acct.vaultProvider}-${acct.accountAlias}`}
+                    className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-sm p-3 flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+                          {acct.label}
+                        </span>
+                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]">
+                          {acct.categories.join(' · ')}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] truncate mt-0.5">
+                        {acct.vaultProvider} · alias: {acct.accountAlias}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => assignAccount('primary')}
+                        className="flex-1 text-[10px] font-mono uppercase px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] hover:border-amber-400 text-[var(--atax-theme-node-text)]"
+                      >
+                        + Primary
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => assignAccount('mirror')}
+                        className="flex-1 text-[10px] font-mono uppercase px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] hover:border-sky-400 text-[var(--atax-theme-node-text)]"
+                      >
+                        + Mirror
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 

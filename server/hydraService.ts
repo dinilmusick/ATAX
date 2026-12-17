@@ -1241,7 +1241,7 @@ export class HydraService {
     const existingShards = await this.store.listShards(drive.driveId);
     const existing = input.shardId ? existingShards.find((s) => s.shardId === input.shardId) : null;
 
-    const normalizedProvider = normalizeHydraProvider(input.provider);
+    const normalizedProvider = normalizeHydraProvider(input.provider, input.category ?? null);
     const providerFamily = resolveProviderFamily(normalizedProvider);
     const now = this.nowIso();
 
@@ -1400,6 +1400,9 @@ export class HydraService {
       mimeType?: string;
       sensitivity?: HydraSensitivity;
       explicitCategory?: HydraCategory | null;
+      targetShardId?: string | null;
+      structuredRecord?: boolean;
+      tableName?: string | null;
       idempotencyKey?: string;
       requireVerifiedCapacity?: boolean;
     }
@@ -1478,22 +1481,57 @@ export class HydraService {
     }
 
     const folderRule = this.findMatchingFolderRule(safePath, folders);
+    let explicitCat = input.explicitCategory ?? null;
+    let requestedPrimaryShard: HydraShardRecord | null = null;
+    if (input.targetShardId) {
+      const found = shards.find((s) => s.shardId === input.targetShardId);
+      if (!found || found.role !== 'primary') {
+        throw new HydraServiceError(
+          `Target primary shard "${input.targetShardId}" was not found on this Hydrive.`,
+          'TARGET_SHARD_NOT_FOUND',
+          404
+        );
+      }
+      if (!found.enabled || !found.writable || found.healthStatus !== 'healthy') {
+        throw new HydraServiceError(
+          `Target primary shard "${found.shardId}" is not healthy and writable.`,
+          'TARGET_SHARD_UNAVAILABLE',
+          503
+        );
+      }
+      requestedPrimaryShard = found;
+      if (!explicitCat) explicitCat = found.category;
+    }
+
     const classification = classifyHydraAsset({
       logicalPath: safePath,
       filename,
       mimeType: input.mimeType,
       sizeBytes: bytes.byteLength,
       sensitivity: input.sensitivity,
-      explicitCategory: input.explicitCategory,
+      explicitCategory: explicitCat,
       folderRule,
+      structuredRecord: input.structuredRecord === true,
+      tableName: input.tableName ?? null,
     });
 
-    const primaryShard = this.selectShardForCategory(
-      shards,
-      'primary',
-      classification.category,
-      bytes.byteLength
-    );
+    if (requestedPrimaryShard && !classification.cloudAllowed && requestedPrimaryShard.category !== 'physical') {
+      throw new HydraServiceError(
+        'Private/local-only assets cannot be routed to a non-physical shard.',
+        'PRIVATE_ASSET_CLOUD_BLOCKED',
+        403
+      );
+    }
+
+    const primaryShard =
+      requestedPrimaryShard && requestedPrimaryShard.category === classification.category
+        ? requestedPrimaryShard
+        : this.selectShardForCategory(
+            shards,
+            'primary',
+            classification.category,
+            bytes.byteLength
+          );
     if (!primaryShard) {
       if (!classification.cloudAllowed) {
         throw new HydraServiceError(
@@ -1655,6 +1693,113 @@ export class HydraService {
       replication,
       idempotentHit: false,
     };
+  }
+
+  async listAssets(
+    ownerSubject: string,
+    filters: {
+      category?: HydraCategory | null;
+      pathPrefix?: string | null;
+      includeDeleted?: boolean;
+    } = {}
+  ): Promise<{ driveId: string; assets: HydraAssetRecord[] }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    let assets = await this.store.listAssets(drive.driveId);
+    if (!filters.includeDeleted) {
+      assets = assets.filter((a) => a.protectionStatus !== 'tombstoned');
+    }
+    if (filters.category) {
+      assets = assets.filter((a) => a.classificationCategory === filters.category);
+    }
+    if (filters.pathPrefix && filters.pathPrefix.trim()) {
+      const cleanPrefix = normalizeVolumePath(filters.pathPrefix, { allowEmpty: true });
+      if (cleanPrefix) {
+        assets = assets.filter(
+          (a) => a.logicalPath === cleanPrefix || a.logicalPath.startsWith(`${cleanPrefix}/`)
+        );
+      }
+    }
+    return { driveId: drive.driveId, assets };
+  }
+
+  async readAsset(
+    ownerSubject: string,
+    query: { assetId?: string; logicalPath?: string }
+  ): Promise<{
+    asset: HydraAssetRecord;
+    contentBase64: string;
+    contentText: string | null;
+    verifiedChecksum: string;
+    sizeBytes: number;
+    servedFromRole: HydraLayoutRole;
+    shardId: string;
+    provider: string;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [shards, assets] = await Promise.all([
+      this.store.listShards(drive.driveId),
+      this.store.listAssets(drive.driveId),
+    ]);
+    let asset: HydraAssetRecord | null = null;
+    if (query.assetId) {
+      asset = assets.find((a) => a.assetId === query.assetId) || null;
+    } else if (query.logicalPath) {
+      const safePath = normalizeVolumePath(query.logicalPath, { allowEmpty: false });
+      asset = assets.find((a) => a.logicalPath === safePath) || null;
+    }
+    if (!asset || asset.protectionStatus === 'tombstoned') {
+      throw new HydraServiceError('Hydrive asset not found.', 'ASSET_NOT_FOUND', 404);
+    }
+
+    const adapter = this.adapters.get(asset.classificationCategory);
+    const candidates: Array<{ role: HydraLayoutRole; shardId: string | null; key: string | null }> = [
+      { role: 'primary', shardId: asset.primaryShardId, key: asset.primaryObjectKey },
+      { role: 'mirror', shardId: asset.mirrorShardId, key: asset.mirrorObjectKey },
+    ];
+
+    let lastErr: Error | null = null;
+    for (const candidate of candidates) {
+      if (!candidate.shardId || !candidate.key) continue;
+      const shard = shards.find((s) => s.shardId === candidate.shardId);
+      if (!shard || !shard.enabled) continue;
+      try {
+        const result = await adapter.readObject(shard, candidate.key);
+        if (!result) continue;
+        const actualChecksum = await sha256Hex(result.content);
+        if (actualChecksum !== asset.sha256Checksum) {
+          throw new HydraServiceError(
+            `Checksum mismatch reading "${asset.logicalPath}" from ${candidate.role} shard "${shard.shardId}".`,
+            'CHECKSUM_MISMATCH',
+            502
+          );
+        }
+        const isText =
+          asset.mimeType.startsWith('text/') ||
+          asset.mimeType === 'application/json' ||
+          asset.mimeType === 'application/sql' ||
+          asset.mimeType === 'application/x-ndjson' ||
+          asset.mimeType === 'application/xml' ||
+          asset.mimeType === 'application/javascript';
+        return {
+          asset,
+          contentBase64: Buffer.from(result.content).toString('base64'),
+          contentText: isText ? new TextDecoder().decode(result.content) : null,
+          verifiedChecksum: actualChecksum,
+          sizeBytes: result.content.byteLength,
+          servedFromRole: candidate.role,
+          shardId: shard.shardId,
+          provider: shard.provider,
+        };
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    throw new HydraServiceError(
+      lastErr ? `Unable to read asset "${asset.logicalPath}": ${lastErr.message}` : `Asset "${asset.logicalPath}" could not be read from primary or mirror shards.`,
+      'ASSET_UNREADABLE',
+      503
+    );
   }
 
   async deleteAsset(

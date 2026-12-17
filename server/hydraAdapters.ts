@@ -63,7 +63,7 @@ export interface HydraCapacityProbeResult {
 }
 
 export interface HydraShardAdapter {
-  readonly category: 'git' | 'bucket' | 'physical';
+  readonly category: 'git' | 'bucket' | 'database' | 'physical';
   writeObject(input: HydraObjectWriteInput): Promise<HydraObjectWriteResult>;
   readObject(shard: HydraShardRecord, objectKey: string): Promise<HydraObjectReadResult>;
   verifyObject(
@@ -162,11 +162,11 @@ export interface InMemoryShardFaultConfig {
 }
 
 export class InMemoryHydraShardAdapter implements HydraShardAdapter {
-  readonly category: 'git' | 'bucket' | 'physical';
+  readonly category: 'git' | 'bucket' | 'database' | 'physical';
   private readonly objects = new Map<string, { content: Uint8Array; sha256: string; sizeBytes: number; mimeType: string }>();
   private readonly faults = new Map<string, InMemoryShardFaultConfig>();
 
-  constructor(category: 'git' | 'bucket' | 'physical') {
+  constructor(category: 'git' | 'bucket' | 'database' | 'physical') {
     this.category = category;
   }
 
@@ -649,23 +649,27 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
 export interface HydraAdapterRegistry {
   git: HydraShardAdapter;
   bucket: HydraShardAdapter;
+  database: HydraShardAdapter;
   physical: HydraShardAdapter;
-  get(category: 'git' | 'bucket' | 'physical'): HydraShardAdapter;
+  get(category: 'git' | 'bucket' | 'database' | 'physical'): HydraShardAdapter;
 }
 
 export function createHydraAdapterRegistry(
-  overrides: Partial<Record<'git' | 'bucket' | 'physical', HydraShardAdapter>> = {}
+  overrides: Partial<Record<'git' | 'bucket' | 'database' | 'physical', HydraShardAdapter>> = {}
 ): HydraAdapterRegistry {
   const git = overrides.git || new InMemoryHydraShardAdapter('git');
   const bucket = overrides.bucket || new InMemoryHydraShardAdapter('bucket');
+  const database = overrides.database || new InMemoryHydraShardAdapter('database');
   const physical = overrides.physical || new InMemoryHydraShardAdapter('physical');
   return {
     git,
     bucket,
+    database,
     physical,
     get(category) {
       if (category === 'git') return git;
       if (category === 'bucket') return bucket;
+      if (category === 'database') return database;
       return physical;
     },
   };

@@ -127,7 +127,8 @@ declare module '*.mjs' {
   export const defaultWorkflowPersistenceStore: any;
 
   // Storage Volume & Hydra / Hydrive contract exports
-  export type HydraCategory = 'git' | 'bucket' | 'physical';
+  export type HydraCategory = 'git' | 'bucket' | 'database' | 'physical';
+  export type HydraDriveOperation = 'overview' | 'read' | 'write' | 'list' | 'delete' | 'restore' | 'sync';
   export type HydraLayoutRole = 'primary' | 'mirror';
   export type HydraSyncScheduleMode = 'manual' | 'daily' | 'three_times_daily' | 'custom';
   export type HydraHealthStatus = 'healthy' | 'degraded' | 'offline' | 'error' | 'unknown';
@@ -235,12 +236,16 @@ declare module '*.mjs' {
   export const normalizeVolumePath: (rawPath: unknown, options?: { allowEmpty?: boolean }) => string;
   export const hasForbiddenVolumeCredentials: (value: unknown) => boolean;
   export const HYDRA_CATEGORIES: readonly HydraCategory[];
+  export const HYDRA_DRIVE_NODE_KIND: 'hydra_drive';
+  export const HYDRA_DRIVE_OPERATIONS: readonly HydraDriveOperation[];
+  export const validateHydraDriveNode: (node: unknown) => { valid: boolean; errors: string[] };
+  export const mapVaultProviderToHydraProviders: (vaultProviderId: unknown) => HydraProviderMeta[];
   export const HYDRA_LAYOUT_ROLES: readonly HydraLayoutRole[];
   export const HYDRA_SYNC_SCHEDULE_MODES: readonly HydraSyncScheduleMode[];
   export const HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES: number;
   export const HYDRA_DEFAULT_CAPACITY_IMBALANCE_THRESHOLD: number;
   export const HYDRA_PROVIDER_CATALOG: Record<string, HydraProviderMeta>;
-  export const normalizeHydraProvider: (rawProvider: unknown) => string;
+  export const normalizeHydraProvider: (rawProvider: unknown, categoryHint?: HydraCategory | null) => string;
   export const resolveProviderFamily: (rawProvider: unknown) => string;
   export const getHydraProviderMeta: (rawProvider: unknown) => HydraProviderMeta | null;
   export const hasForbiddenHydraCredentials: (value: unknown) => boolean;
