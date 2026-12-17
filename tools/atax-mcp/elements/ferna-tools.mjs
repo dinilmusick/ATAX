@@ -1,0 +1,128 @@
+import {
+  FERNA_PROVIDER_CATALOG,
+  FERNA_SHARD_CATEGORIES,
+  FERNA_STACK_PROFILES,
+  validateFernaShardInput,
+  validateFurnaceInput,
+} from '../../../shared/elements/ferna/contract.mjs';
+
+const tool = (name, description, scope, inputSchema, invoke) => ({
+  name,
+  description,
+  scope,
+  inputSchema,
+  invoke,
+});
+
+const schema = (properties = {}, required = []) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+function apiBase(ctx) {
+  const env = ctx?.env || {};
+  const base = String(env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  return base || null;
+}
+
+async function callFernaApi(ctx, path, { method = 'GET', body = null } = {}) {
+  const base = apiBase(ctx);
+  if (!base) {
+    return {
+      ok: false,
+      error: 'ATAX_DASHBOARD_ORIGIN is not configured for remote Ferna HTTP dispatch.',
+    };
+  }
+  const env = ctx?.env || {};
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(env.ATAX_OPERATOR_TOKEN ? { Authorization: `Bearer ${env.ATAX_OPERATOR_TOKEN}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { ok: false, status: res.status, error: data.error || `Ferna API error (${res.status})` };
+  }
+  return { ok: true, ...data };
+}
+
+export const fernaTools = [
+  tool(
+    'atax_ferna_overview',
+    'Inspect Ferna (Fire element) Furnaces, attached Ferna Shards (CI, container, worker), swappable repo links, and consolidated dev/compute account usage.',
+    'atax:read',
+    schema({
+      ownerKey: { type: 'string', description: 'Optional owner scope (defaults to "default").' },
+    }),
+    async (args, ctx) => {
+      const ownerKey = encodeURIComponent(String(args?.ownerKey || 'default'));
+      const result = await callFernaApi(ctx, `/api/ferna/overview?ownerKey=${ownerKey}`);
+      if (!result.ok && !apiBase(ctx)) {
+        return {
+          element: 'ferna',
+          unitName: 'Furnace',
+          categories: FERNA_SHARD_CATEGORIES,
+          stackProfiles: FERNA_STACK_PROFILES,
+          providers: Object.keys(FERNA_PROVIDER_CATALOG),
+          note: result.error,
+        };
+      }
+      return result;
+    }
+  ),
+  tool(
+    'atax_ferna_furnace_upsert',
+    'Create or update a Ferna Furnace (development/build/compile environment organized by framework/language, with optional swappable repo attachment).',
+    'atax:write',
+    schema(
+      {
+        id: { type: 'string', description: 'Existing Furnace ID to update (omit to create new).' },
+        name: { type: 'string', description: 'Furnace display name.' },
+        description: { type: 'string' },
+        stackProfile: { type: 'string', description: 'Stack preset (node_ts, python, rust, go, docker_fullstack, mobile, custom).' },
+        language: { type: 'string' },
+        framework: { type: 'string' },
+        attachedRepoUrl: { type: 'string', description: 'Optional swappable repository URL.' },
+        attachedRepoBranch: { type: 'string' },
+      },
+      ['name']
+    ),
+    async (args, ctx) => {
+      const check = validateFurnaceInput(args || {});
+      if (!check.ok) return { ok: false, error: check.errors.join(' ') };
+      if (args?.id) {
+        return callFernaApi(ctx, `/api/ferna/furnaces/${encodeURIComponent(args.id)}`, { method: 'PATCH', body: args });
+      }
+      return callFernaApi(ctx, '/api/ferna/furnaces', { method: 'POST', body: args });
+    }
+  ),
+  tool(
+    'atax_ferna_shard_attach',
+    'Attach a Ferna Shard (ci, container, or worker) backed by a connected Vault provider account or ATAX Remote worker to a Furnace.',
+    'atax:write',
+    schema(
+      {
+        furnaceId: { type: 'string', description: 'Target Furnace ID.' },
+        category: { type: 'string', enum: ['ci', 'container', 'worker'] },
+        provider: { type: 'string', description: 'Provider ID (e.g. github_actions, circleci, docker, codespaces, e2b, atax_remote).' },
+        providerAccountId: { type: 'string' },
+        remoteWorkerId: { type: 'string' },
+        label: { type: 'string' },
+      },
+      ['furnaceId', 'category', 'provider']
+    ),
+    async (args, ctx) => {
+      const check = validateFernaShardInput(args || {});
+      if (!check.ok) return { ok: false, error: check.errors.join(' ') };
+      return callFernaApi(ctx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/shards`, {
+        method: 'POST',
+        body: args,
+      });
+    }
+  ),
+];
