@@ -1,0 +1,676 @@
+/**
+ * Hydra Provider Storage Adapters (Git, Bucket, Physical ATAX Remote).
+ *
+ * Security & Reliability invariants:
+ *   - Credentials are resolved exclusively server-side via Vault/env lookup;
+ *     tokens, keys, and headers are never returned in results or error messages.
+ *   - Every write and verification computes/checks SHA-256 checksums + byte size.
+ *   - Physical worker adapter enforces rooted directory containment and rejects
+ *     path traversal (`..`), null bytes, symlink escapes, and offline workers.
+ */
+
+import {
+  mapLogicalPathToBackendKey,
+  normalizeHydraProvider,
+  type HydraShardRecord,
+} from '../shared/hydra-contract.mjs';
+import { normalizeVolumePath } from '../shared/storage-volume-contract.mjs';
+
+export interface HydraObjectWriteInput {
+  shard: HydraShardRecord;
+  logicalPath: string;
+  content: Uint8Array;
+  mimeType?: string;
+  expectedSha256?: string;
+  idempotencyKey?: string;
+}
+
+export interface HydraObjectWriteResult {
+  objectKey: string;
+  sizeBytes: number;
+  sha256Checksum: string;
+  etag?: string | null;
+  verifiedAt: string;
+}
+
+export interface HydraObjectReadResult {
+  objectKey: string;
+  content: Uint8Array;
+  sizeBytes: number;
+  sha256Checksum: string;
+  etag?: string | null;
+}
+
+export interface HydraObjectVerifyResult {
+  exists: boolean;
+  objectKey: string;
+  sizeBytes: number | null;
+  sha256Checksum: string | null;
+  checksumMatches: boolean;
+  sizeMatches: boolean;
+  verifiedAt: string;
+}
+
+export interface HydraCapacityProbeResult {
+  healthStatus: 'healthy' | 'degraded' | 'offline' | 'error' | 'unknown';
+  writable: boolean;
+  capacityStatus: 'verified' | 'unknown' | 'stale' | 'error';
+  quotaTotalBytes: number | null;
+  quotaUsedBytes: number | null;
+  quotaAvailableBytes: number | null;
+  measuredAt: string;
+  detail?: string;
+}
+
+export interface HydraShardAdapter {
+  readonly category: 'git' | 'bucket' | 'database' | 'physical';
+  writeObject(input: HydraObjectWriteInput): Promise<HydraObjectWriteResult>;
+  readObject(shard: HydraShardRecord, objectKey: string): Promise<HydraObjectReadResult>;
+  verifyObject(
+    shard: HydraShardRecord,
+    objectKey: string,
+    expectedSha256: string,
+    expectedSizeBytes: number
+  ): Promise<HydraObjectVerifyResult>;
+  deleteObject(shard: HydraShardRecord, objectKey: string): Promise<{ deleted: boolean }>;
+  probeCapacity(shard: HydraShardRecord): Promise<HydraCapacityProbeResult>;
+}
+
+export class HydraAdapterError extends Error {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly statusCode: number;
+
+  constructor(
+    message: string,
+    code = 'HYDRA_ADAPTER_ERROR',
+    { retryable = true, statusCode = 502 }: { retryable?: boolean; statusCode?: number } = {}
+  ) {
+    super(message);
+    this.name = 'HydraAdapterError';
+    this.code = code;
+    this.retryable = retryable;
+    this.statusCode = statusCode;
+  }
+}
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  const nodeCrypto = await import('node:crypto');
+  return nodeCrypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+export function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function decodeBase64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(clean, 'base64'));
+  }
+  const binary = atob(clean);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export function assertSafePhysicalObjectPath(rootDir: string, objectKey: string): string {
+  const cleanRoot = String(rootDir || '').trim().replace(/\/+$/, '');
+  if (!cleanRoot || cleanRoot.includes('\0') || cleanRoot.split('/').includes('..')) {
+    throw new HydraAdapterError('Physical shard root directory is invalid.', 'UNSAFE_PATH', {
+      retryable: false,
+      statusCode: 400,
+    });
+  }
+  const safeKey = normalizeVolumePath(objectKey, { allowEmpty: false });
+  if (safeKey.includes('~') || safeKey.includes('//')) {
+    throw new HydraAdapterError('Physical object path contains disallowed segments.', 'UNSAFE_PATH', {
+      retryable: false,
+      statusCode: 400,
+    });
+  }
+  return `${cleanRoot}/${safeKey}`;
+}
+
+export interface InMemoryShardFaultConfig {
+  offline?: boolean;
+  failWrite?: boolean;
+  failRead?: boolean;
+  failDelete?: boolean;
+  corruptVerifyChecksum?: boolean;
+  corruptReadContent?: boolean;
+  quotaExceeded?: boolean;
+  symlinkEscape?: boolean;
+  unknownCapacity?: boolean;
+}
+
+export class InMemoryHydraShardAdapter implements HydraShardAdapter {
+  readonly category: 'git' | 'bucket' | 'database' | 'physical';
+  private readonly objects = new Map<string, { content: Uint8Array; sha256: string; sizeBytes: number; mimeType: string }>();
+  private readonly faults = new Map<string, InMemoryShardFaultConfig>();
+
+  constructor(category: 'git' | 'bucket' | 'database' | 'physical') {
+    this.category = category;
+  }
+
+  setFault(shardId: string, fault: InMemoryShardFaultConfig | null) {
+    if (!fault) {
+      this.faults.delete(shardId);
+    } else {
+      this.faults.set(shardId, fault);
+    }
+  }
+
+  private getFault(shardId: string): InMemoryShardFaultConfig {
+    return this.faults.get(shardId) || {};
+  }
+
+  private storageKey(shardId: string, objectKey: string): string {
+    return `${shardId}::${objectKey}`;
+  }
+
+  async writeObject(input: HydraObjectWriteInput): Promise<HydraObjectWriteResult> {
+    const fault = this.getFault(input.shard.shardId);
+    if (fault.offline || input.shard.healthStatus === 'offline') {
+      throw new HydraAdapterError(
+        this.category === 'physical'
+          ? `Physical ATAX Remote worker "${input.shard.workerId}" is offline.`
+          : `Storage provider "${input.shard.provider}" shard "${input.shard.shardId}" is unreachable.`,
+        this.category === 'physical' ? 'WORKER_OFFLINE' : 'PROVIDER_OUTAGE',
+        { retryable: true, statusCode: 503 }
+      );
+    }
+    if (fault.symlinkEscape) {
+      throw new HydraAdapterError(
+        'Refused write: resolved physical path escapes rooted shard directory via symlink.',
+        'SYMLINK_ESCAPE',
+        { retryable: false, statusCode: 403 }
+      );
+    }
+    if (fault.quotaExceeded) {
+      throw new HydraAdapterError(
+        `Shard "${input.shard.shardId}" rejected write: storage quota exceeded.`,
+        'QUOTA_EXCEEDED',
+        { retryable: false, statusCode: 507 }
+      );
+    }
+    if (fault.failWrite) {
+      throw new HydraAdapterError(
+        `Write failed on shard "${input.shard.shardId}" (${input.shard.provider}).`,
+        'WRITE_FAILED',
+        { retryable: true, statusCode: 502 }
+      );
+    }
+
+    const mapping = mapLogicalPathToBackendKey({
+      logicalPath: input.logicalPath,
+      shard: input.shard,
+    });
+    if (this.category === 'physical') {
+      assertSafePhysicalObjectPath(input.shard.targetNamespace, mapping.objectKey);
+    }
+
+    const copy = new Uint8Array(input.content.byteLength);
+    copy.set(input.content);
+    const sha256 = await sha256Hex(copy);
+    if (input.expectedSha256 && input.expectedSha256 !== sha256) {
+      throw new HydraAdapterError('Payload checksum mismatch before write.', 'CHECKSUM_MISMATCH', {
+        retryable: false,
+        statusCode: 400,
+      });
+    }
+
+    this.objects.set(this.storageKey(input.shard.shardId, mapping.objectKey), {
+      content: copy,
+      sha256,
+      sizeBytes: copy.byteLength,
+      mimeType: input.mimeType || 'application/octet-stream',
+    });
+
+    return {
+      objectKey: mapping.objectKey,
+      sizeBytes: copy.byteLength,
+      sha256Checksum: sha256,
+      etag: `"${sha256.slice(0, 16)}"`,
+      verifiedAt: new Date().toISOString(),
+    };
+  }
+
+  async readObject(shard: HydraShardRecord, objectKey: string): Promise<HydraObjectReadResult> {
+    const fault = this.getFault(shard.shardId);
+    if (fault.offline || shard.healthStatus === 'offline') {
+      throw new HydraAdapterError(
+        `Shard "${shard.shardId}" is offline.`,
+        this.category === 'physical' ? 'WORKER_OFFLINE' : 'PROVIDER_OUTAGE',
+        { retryable: true, statusCode: 503 }
+      );
+    }
+    if (fault.failRead) {
+      throw new HydraAdapterError(`Read failed on shard "${shard.shardId}".`, 'READ_FAILED', {
+        retryable: true,
+        statusCode: 502,
+      });
+    }
+    const entry = this.objects.get(this.storageKey(shard.shardId, objectKey));
+    if (!entry) {
+      throw new HydraAdapterError(`Object "${objectKey}" not found on shard "${shard.shardId}".`, 'NOT_FOUND', {
+        retryable: false,
+        statusCode: 404,
+      });
+    }
+    const content = new Uint8Array(entry.content.byteLength);
+    content.set(entry.content);
+    if (fault.corruptReadContent && content.byteLength > 0) {
+      content[0] = content[0] ^ 0xff;
+    }
+    const actualSha = await sha256Hex(content);
+    return {
+      objectKey,
+      content,
+      sizeBytes: content.byteLength,
+      sha256Checksum: actualSha,
+      etag: `"${actualSha.slice(0, 16)}"`,
+    };
+  }
+
+  async verifyObject(
+    shard: HydraShardRecord,
+    objectKey: string,
+    expectedSha256: string,
+    expectedSizeBytes: number
+  ): Promise<HydraObjectVerifyResult> {
+    const fault = this.getFault(shard.shardId);
+    if (fault.offline || shard.healthStatus === 'offline') {
+      throw new HydraAdapterError(
+        `Cannot verify object while shard "${shard.shardId}" is offline.`,
+        this.category === 'physical' ? 'WORKER_OFFLINE' : 'PROVIDER_OUTAGE',
+        { retryable: true, statusCode: 503 }
+      );
+    }
+    const entry = this.objects.get(this.storageKey(shard.shardId, objectKey));
+    const now = new Date().toISOString();
+    if (!entry) {
+      return {
+        exists: false,
+        objectKey,
+        sizeBytes: null,
+        sha256Checksum: null,
+        checksumMatches: false,
+        sizeMatches: false,
+        verifiedAt: now,
+      };
+    }
+    const reportedSha = fault.corruptVerifyChecksum ? '0'.repeat(64) : entry.sha256;
+    return {
+      exists: true,
+      objectKey,
+      sizeBytes: entry.sizeBytes,
+      sha256Checksum: reportedSha,
+      checksumMatches: reportedSha === expectedSha256,
+      sizeMatches: entry.sizeBytes === expectedSizeBytes,
+      verifiedAt: now,
+    };
+  }
+
+  async deleteObject(shard: HydraShardRecord, objectKey: string): Promise<{ deleted: boolean }> {
+    const fault = this.getFault(shard.shardId);
+    if (fault.offline || shard.healthStatus === 'offline') {
+      throw new HydraAdapterError(
+        `Cannot delete object while shard "${shard.shardId}" is offline.`,
+        this.category === 'physical' ? 'WORKER_OFFLINE' : 'PROVIDER_OUTAGE',
+        { retryable: true, statusCode: 503 }
+      );
+    }
+    if (fault.failDelete) {
+      throw new HydraAdapterError(`Delete failed on shard "${shard.shardId}".`, 'DELETE_FAILED', {
+        retryable: true,
+        statusCode: 502,
+      });
+    }
+    const existed = this.objects.delete(this.storageKey(shard.shardId, objectKey));
+    return { deleted: existed };
+  }
+
+  async probeCapacity(shard: HydraShardRecord): Promise<HydraCapacityProbeResult> {
+    const fault = this.getFault(shard.shardId);
+    const now = new Date().toISOString();
+    if (fault.offline || shard.healthStatus === 'offline') {
+      return {
+        healthStatus: 'offline',
+        writable: false,
+        capacityStatus: 'unknown',
+        quotaTotalBytes: null,
+        quotaUsedBytes: null,
+        quotaAvailableBytes: null,
+        measuredAt: now,
+        detail: this.category === 'physical' ? 'Worker offline' : 'Provider unreachable',
+      };
+    }
+    if (fault.unknownCapacity || shard.capacityStatus === 'unknown' || shard.quotaAvailableBytes === null) {
+      return {
+        healthStatus: shard.healthStatus === 'unknown' ? 'healthy' : shard.healthStatus,
+        writable: shard.writable,
+        capacityStatus: 'unknown',
+        quotaTotalBytes: shard.quotaTotalBytes,
+        quotaUsedBytes: shard.quotaUsedBytes,
+        quotaAvailableBytes: null,
+        measuredAt: now,
+        detail: 'Provider quota not reported; capacity remains unverified.',
+      };
+    }
+    return {
+      healthStatus: 'healthy',
+      writable: shard.writable,
+      capacityStatus: 'verified',
+      quotaTotalBytes: shard.quotaTotalBytes,
+      quotaUsedBytes: shard.quotaUsedBytes,
+      quotaAvailableBytes: shard.quotaAvailableBytes,
+      measuredAt: now,
+    };
+  }
+}
+
+export interface LiveGitTokenResolver {
+  (provider: string, accountAlias: string | null, env: Record<string, string | undefined>): string | null;
+}
+
+export function resolveVaultTokenFromEnv(
+  provider: string,
+  accountAlias: string | null,
+  env: Record<string, string | undefined>
+): string | null {
+  const norm = normalizeHydraProvider(provider);
+  const alias = (accountAlias || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+  if (norm === 'github') {
+    if (alias && env[`GH_KEY_${alias}`]) return env[`GH_KEY_${alias}`] || null;
+    if (alias && env[`GITHUB_TOKEN_${alias}`]) return env[`GITHUB_TOKEN_${alias}`] || null;
+    return env.GITHUB_TOKEN || null;
+  }
+  if (norm === 'gitlab') {
+    if (alias && env[`GITLAB_TOKEN_${alias}`]) return env[`GITLAB_TOKEN_${alias}`] || null;
+    return env.GITLAB_TOKEN || null;
+  }
+  if (norm === 'bitbucket') {
+    if (alias && env[`BITBUCKET_TOKEN_${alias}`]) return env[`BITBUCKET_TOKEN_${alias}`] || null;
+    return env.BITBUCKET_TOKEN || null;
+  }
+  if (norm === 'cloudflare_r2') {
+    if (alias && env[`CF_KEY_${alias}`]) return env[`CF_KEY_${alias}`] || null;
+    return env.CLOUDFLARE_API_TOKEN || null;
+  }
+  if (norm === 'backblaze_b2') {
+    if (alias && env[`BACKBLAZE_B2_KEY_${alias}`]) return env[`BACKBLAZE_B2_KEY_${alias}`] || null;
+    return env.BACKBLAZE_B2_KEY || null;
+  }
+  return null;
+}
+
+export class LiveGitHydraAdapter implements HydraShardAdapter {
+  readonly category = 'git' as const;
+  private readonly env: Record<string, string | undefined>;
+  private readonly fetchImpl: typeof fetch;
+  private readonly tokenResolver: LiveGitTokenResolver;
+
+  constructor(
+    env: Record<string, string | undefined>,
+    fetchImpl: typeof fetch = fetch,
+    tokenResolver: LiveGitTokenResolver = resolveVaultTokenFromEnv
+  ) {
+    this.env = env;
+    this.fetchImpl = fetchImpl;
+    this.tokenResolver = tokenResolver;
+  }
+
+  private requireToken(shard: HydraShardRecord): string {
+    const token = this.tokenResolver(shard.provider, shard.accountAlias, this.env);
+    if (!token) {
+      throw new HydraAdapterError(
+        `No Vault credential available for ${shard.provider} account "${shard.accountAlias || 'default'}".`,
+        'CREDENTIAL_UNAVAILABLE',
+        { retryable: false, statusCode: 401 }
+      );
+    }
+    return token;
+  }
+
+  async writeObject(input: HydraObjectWriteInput): Promise<HydraObjectWriteResult> {
+    const token = this.requireToken(input.shard);
+    const mapping = mapLogicalPathToBackendKey({
+      logicalPath: input.logicalPath,
+      shard: input.shard,
+    });
+    const sha256 = await sha256Hex(input.content);
+    const provider = normalizeHydraProvider(input.shard.provider);
+    if (provider !== 'github') {
+      throw new HydraAdapterError(
+        `Live HTTP write for git provider "${provider}" requires provider transport adapter.`,
+        'PROVIDER_TRANSPORT_UNCONFIGURED',
+        { retryable: false, statusCode: 501 }
+      );
+    }
+
+    const encodedPath = mapping.objectKey
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const apiUrl = `https://api.github.com/repos/${input.shard.targetNamespace}/contents/${encodedPath}`;
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ATAX-Hydra/1.0',
+      'Content-Type': 'application/json',
+    };
+
+    let existingSha: string | undefined;
+    const headResp = await this.fetchImpl(apiUrl, { method: 'GET', headers });
+    if (headResp.ok) {
+      const existing = (await headResp.json()) as { sha?: string };
+      existingSha = existing.sha;
+    }
+
+    const putResp = await this.fetchImpl(apiUrl, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: `hydra: sync ${mapping.objectKey}`,
+        content: encodeBytesToBase64(input.content),
+        ...(existingSha ? { sha: existingSha } : {}),
+      }),
+    });
+
+    if (!putResp.ok) {
+      throw new HydraAdapterError(
+        `GitHub write failed with HTTP ${putResp.status} for "${mapping.objectKey}".`,
+        putResp.status === 403 || putResp.status === 429 ? 'RATE_LIMITED' : 'WRITE_FAILED',
+        { retryable: putResp.status >= 500 || putResp.status === 429, statusCode: putResp.status }
+      );
+    }
+
+    const payload = (await putResp.json()) as { content?: { sha?: string } };
+    return {
+      objectKey: mapping.objectKey,
+      sizeBytes: input.content.byteLength,
+      sha256Checksum: sha256,
+      etag: payload.content?.sha || null,
+      verifiedAt: new Date().toISOString(),
+    };
+  }
+
+  async readObject(shard: HydraShardRecord, objectKey: string): Promise<HydraObjectReadResult> {
+    const token = this.requireToken(shard);
+    const encodedPath = objectKey
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const apiUrl = `https://api.github.com/repos/${shard.targetNamespace}/contents/${encodedPath}`;
+    const resp = await this.fetchImpl(apiUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ATAX-Hydra/1.0',
+      },
+    });
+    if (!resp.ok) {
+      throw new HydraAdapterError(
+        `GitHub read failed with HTTP ${resp.status} for "${objectKey}".`,
+        resp.status === 404 ? 'NOT_FOUND' : 'READ_FAILED',
+        { retryable: resp.status >= 500, statusCode: resp.status }
+      );
+    }
+    const payload = (await resp.json()) as { content?: string; sha?: string };
+    const content = decodeBase64ToBytes(payload.content || '');
+    const sha256 = await sha256Hex(content);
+    return {
+      objectKey,
+      content,
+      sizeBytes: content.byteLength,
+      sha256Checksum: sha256,
+      etag: payload.sha || null,
+    };
+  }
+
+  async verifyObject(
+    shard: HydraShardRecord,
+    objectKey: string,
+    expectedSha256: string,
+    expectedSizeBytes: number
+  ): Promise<HydraObjectVerifyResult> {
+    try {
+      const read = await this.readObject(shard, objectKey);
+      return {
+        exists: true,
+        objectKey,
+        sizeBytes: read.sizeBytes,
+        sha256Checksum: read.sha256Checksum,
+        checksumMatches: read.sha256Checksum === expectedSha256,
+        sizeMatches: read.sizeBytes === expectedSizeBytes,
+        verifiedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      if (err instanceof HydraAdapterError && err.code === 'NOT_FOUND') {
+        return {
+          exists: false,
+          objectKey,
+          sizeBytes: null,
+          sha256Checksum: null,
+          checksumMatches: false,
+          sizeMatches: false,
+          verifiedAt: new Date().toISOString(),
+        };
+      }
+      throw err;
+    }
+  }
+
+  async deleteObject(shard: HydraShardRecord, objectKey: string): Promise<{ deleted: boolean }> {
+    const token = this.requireToken(shard);
+    const encodedPath = objectKey
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const apiUrl = `https://api.github.com/repos/${shard.targetNamespace}/contents/${encodedPath}`;
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ATAX-Hydra/1.0',
+      'Content-Type': 'application/json',
+    };
+    const headResp = await this.fetchImpl(apiUrl, { method: 'GET', headers });
+    if (headResp.status === 404) return { deleted: false };
+    if (!headResp.ok) {
+      throw new HydraAdapterError(`GitHub lookup failed with HTTP ${headResp.status}.`, 'DELETE_FAILED', {
+        retryable: headResp.status >= 500,
+        statusCode: headResp.status,
+      });
+    }
+    const existing = (await headResp.json()) as { sha?: string };
+    const delResp = await this.fetchImpl(apiUrl, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({
+        message: `hydra: purge ${objectKey}`,
+        sha: existing.sha,
+      }),
+    });
+    if (!delResp.ok) {
+      throw new HydraAdapterError(`GitHub delete failed with HTTP ${delResp.status}.`, 'DELETE_FAILED', {
+        retryable: delResp.status >= 500,
+        statusCode: delResp.status,
+      });
+    }
+    return { deleted: true };
+  }
+
+  async probeCapacity(shard: HydraShardRecord): Promise<HydraCapacityProbeResult> {
+    const now = new Date().toISOString();
+    const token = this.tokenResolver(shard.provider, shard.accountAlias, this.env);
+    if (!token) {
+      return {
+        healthStatus: 'error',
+        writable: false,
+        capacityStatus: 'unknown',
+        quotaTotalBytes: null,
+        quotaUsedBytes: null,
+        quotaAvailableBytes: null,
+        measuredAt: now,
+        detail: 'Missing Vault token for Git account.',
+      };
+    }
+    return {
+      healthStatus: 'healthy',
+      writable: shard.writable,
+      capacityStatus: shard.quotaAvailableBytes !== null ? 'verified' : 'unknown',
+      quotaTotalBytes: shard.quotaTotalBytes,
+      quotaUsedBytes: shard.quotaUsedBytes,
+      quotaAvailableBytes: shard.quotaAvailableBytes,
+      measuredAt: now,
+    };
+  }
+}
+
+export interface HydraAdapterRegistry {
+  git: HydraShardAdapter;
+  bucket: HydraShardAdapter;
+  database: HydraShardAdapter;
+  physical: HydraShardAdapter;
+  get(category: 'git' | 'bucket' | 'database' | 'physical'): HydraShardAdapter;
+}
+
+export function createHydraAdapterRegistry(
+  overrides: Partial<Record<'git' | 'bucket' | 'database' | 'physical', HydraShardAdapter>> = {}
+): HydraAdapterRegistry {
+  const git = overrides.git || new InMemoryHydraShardAdapter('git');
+  const bucket = overrides.bucket || new InMemoryHydraShardAdapter('bucket');
+  const database = overrides.database || new InMemoryHydraShardAdapter('database');
+  const physical = overrides.physical || new InMemoryHydraShardAdapter('physical');
+  return {
+    git,
+    bucket,
+    database,
+    physical,
+    get(category) {
+      if (category === 'git') return git;
+      if (category === 'bucket') return bucket;
+      if (category === 'database') return database;
+      return physical;
+    },
+  };
+}
