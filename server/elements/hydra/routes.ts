@@ -155,15 +155,20 @@ export async function dispatchHydraRequest(
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/hydra')) return null;
 
+  const method = request.method.toUpperCase();
+  const isAssetContentRead = url.pathname === '/api/hydra/assets/read';
+  const requiresAuth = MUTATING_METHODS.has(method) || isAssetContentRead;
+
   const auth = await runtime.authenticate(request);
-  if (!auth.authenticated || !auth.ownerSubject) {
+  if (requiresAuth && (!auth.authenticated || !auth.ownerSubject)) {
     return safeResponse(401, {
-      error: 'Authentication required to access Hydra / Hydrive.',
+      error: 'Operator authentication required for Hydra mutations and asset reads. Unlock Settings to continue.',
       code: 'UNAUTHORIZED',
     });
   }
 
-  const method = request.method.toUpperCase();
+  const owner = auth.authenticated && auth.ownerSubject ? auth.ownerSubject : 'atax-operator';
+
   if (MUTATING_METHODS.has(method)) {
     if (!sameOriginRequest(request)) {
       return safeResponse(403, {
@@ -172,7 +177,7 @@ export async function dispatchHydraRequest(
       });
     }
     if (runtime.rateLimiter) {
-      const rateKey = `hydra:${auth.ownerSubject}:${url.pathname}`;
+      const rateKey = `hydra:${owner}:${url.pathname}`;
       const rate = runtime.rateLimiter.check(rateKey);
       if (!rate.allowed) {
         return safeResponse(429, {
@@ -182,8 +187,6 @@ export async function dispatchHydraRequest(
       }
     }
   }
-
-  const owner = auth.ownerSubject;
 
   try {
     if (url.pathname === '/api/hydra/overview' && method === 'GET') {
