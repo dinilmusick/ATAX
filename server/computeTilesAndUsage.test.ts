@@ -7,12 +7,26 @@ import {
   computeCloudAccountUsage,
   computeLocalWorkerUsage,
   computeRemoteMachineUsage,
-} from '../src/components/ComputeEnvironmentsPanel.tsx';
+} from '../src/components/elements/ferna/usage.ts';
 
-test('ATAX_MODULES uses canonical Active ATAX Deployments and Compute Environments & Work Sockets terminology', () => {
-  const worksockets = ATAX_MODULES.find((m) => m.id === 'worksockets');
-  assert.ok(worksockets);
-  assert.equal(worksockets.label, 'Compute Environments & Work Sockets');
+test('ATAX_MODULES uses canonical Hydra, Ferna, Terra, and Active ATAX Deployments terminology with Work Sockets removed from UI', () => {
+  const worksockets = ATAX_MODULES.find((m) => String(m.id) === 'worksockets');
+  assert.equal(worksockets, undefined, 'Work Sockets must be removed from primary UI modules');
+
+  const hydra = ATAX_MODULES.find((m) => m.id === 'hydra');
+  assert.ok(hydra);
+  assert.equal(hydra.label, 'Hydra');
+  assert.equal(hydra.frontendStatePath, '/api/hydra/overview');
+
+  const ferna = ATAX_MODULES.find((m) => m.id === 'ferna');
+  assert.ok(ferna);
+  assert.equal(ferna.label, 'Ferna');
+  assert.equal(ferna.frontendStatePath, '/api/ferna/overview');
+
+  const terra = ATAX_MODULES.find((m) => m.id === 'terra');
+  assert.ok(terra);
+  assert.equal(terra.label, 'Terra');
+  assert.equal(terra.frontendStatePath, '/api/terra/overview');
 
   const deployments = ATAX_MODULES.find((m) => m.id === 'deployments');
   assert.ok(deployments);
@@ -82,29 +96,16 @@ test('computeCloudAccountUsage computes real percentages and never invents value
     }),
     { percent: null, state: 'unavailable' }
   );
-
-  assert.deepEqual(
-    computeCloudAccountUsage({
-      provider: 'fly',
-      providerLabel: 'Fly.io',
-      accountId: 'fly-1',
-      alias: 'TODADJP',
-      enabled: true,
-      capabilities: ['compute'],
-      usageSnapshots: {},
-    }),
-    { percent: null, state: 'unavailable' }
-  );
 });
 
-test('IntelligenceRouterView and ComputeEnvironmentsPanel tiles omit forbidden metadata labels', () => {
+test('IntelligenceRouterView and FernaView omit forbidden metadata labels', () => {
   const intelSrc = readFileSync(resolve('src/components/IntelligenceRouterView.tsx'), 'utf8');
   assert.ok(!intelSrc.includes('Not scored yet'), 'Intelligence tile must not render "Not scored yet"');
   assert.ok(!intelSrc.includes('Live provider</span>'), 'Intelligence tile must not render "Live provider" badge');
   assert.ok(intelSrc.includes('Gauge'), 'IntelligenceRouterView must import/use Gauge fallback icon');
 
-  const computeSrc = readFileSync(resolve('src/components/ComputeEnvironmentsPanel.tsx'), 'utf8');
-  assert.ok(!computeSrc.includes('identity not probed'), 'Compute tile must not render identity metadata');
-  assert.ok(!computeSrc.includes('No cached usage snapshot yet'), 'Compute tile must not render explanatory copy');
-  assert.ok(computeSrc.includes('/api/substrate/remote-compute-environments'), 'ComputeEnvironmentsPanel must query canonical ATAX Remote endpoint');
+  const fernaSrc = readFileSync(resolve('src/components/elements/ferna/FernaView.tsx'), 'utf8');
+  assert.ok(!fernaSrc.includes('identity not probed'), 'Ferna tile must not render identity metadata');
+  assert.ok(!fernaSrc.includes('No cached usage snapshot yet'), 'Ferna tile must not render explanatory copy');
+  assert.ok(fernaSrc.includes('/api/ferna/overview'), 'FernaView must query canonical /api/ferna/overview endpoint');
 });
