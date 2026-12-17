@@ -16,7 +16,7 @@
 import {
   hasForbiddenVolumeCredentials,
   normalizeVolumePath,
-} from './storage-volume-contract.mjs';
+} from '../../storage-volume-contract.mjs';
 
 export const HYDRA_CATEGORIES = Object.freeze(['git', 'bucket', 'database', 'physical']);
 export const HYDRA_DRIVE_NODE_KIND = 'hydra_drive';
