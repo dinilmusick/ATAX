@@ -13,8 +13,8 @@ import {
   mapLogicalPathToBackendKey,
   normalizeHydraProvider,
   type HydraShardRecord,
-} from '../shared/hydra-contract.mjs';
-import { normalizeVolumePath } from '../shared/storage-volume-contract.mjs';
+} from '../../../shared/elements/hydra/contract.mjs';
+import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 
 export interface HydraObjectWriteInput {
   shard: HydraShardRecord;
