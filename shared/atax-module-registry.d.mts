@@ -1,5 +1,5 @@
 export interface AtaxModuleDefinition {
-  id: 'brains' | 'worksockets' | 'deployments' | 'intelligence' | 'skills' | 'workflows' | 'settings';
+  id: 'brains' | 'hydra' | 'ferna' | 'terra' | 'deployments' | 'intelligence' | 'skills' | 'workflows' | 'settings';
   label: string;
   description: string;
   toolName: string;

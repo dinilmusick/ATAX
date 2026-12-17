@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  TERRA_PROVIDER_CATALOG,
+  TERRA_SHARD_CATEGORIES,
+  mapVaultProviderToTerraProviders,
+  normalizeTerraProvider,
+  validateBurrowCapabilityLinkInput,
+  validateBurrowInput,
+  validateTerraShardInput,
+} from '../../../shared/elements/terra/contract.mjs';
+import { InMemoryTerraRepository, TerraService } from './service.ts';
+import { dispatchTerraRequest } from './routes.ts';
+
+test('Terra contract validates Burrows, Terra shards, and Capability links', () => {
+  assert.deepEqual([...TERRA_SHARD_CATEGORIES], ['edge', 'hosting', 'container', 'worker']);
+  assert.equal(validateBurrowInput({ name: 'My Deployed App', appUrl: 'https://app.example.com' }).ok, true);
+  assert.equal(validateBurrowInput({ name: 'Bad URL App', appUrl: 'ftp://bad' }).ok, false);
+
+  assert.equal(normalizeTerraProvider('cloudflare', 'edge'), 'cloudflare_workers');
+  assert.equal(normalizeTerraProvider('fly', 'hosting'), 'fly_io');
+  assert.equal(TERRA_PROVIDER_CATALOG.docker.supportsDualUse, true);
+
+  const cfMatches = mapVaultProviderToTerraProviders('cloudflare');
+  assert.ok(cfMatches.some((p) => p.id === 'cloudflare_workers'));
+  assert.ok(cfMatches.some((p) => p.id === 'cloudflare_pages'));
+
+  assert.equal(validateTerraShardInput({ category: 'edge', provider: 'cloudflare_workers' }).ok, true);
+  assert.equal(validateTerraShardInput({ category: 'hosting', provider: 'vercel' }).ok, true);
+  assert.equal(validateTerraShardInput({ category: 'edge', provider: 'vercel' }).ok, false);
+
+  assert.equal(
+    validateBurrowCapabilityLinkInput({ capabilityId: 'cap_1', linkMode: 'mcp' }).ok,
+    true
+  );
+  assert.equal(
+    validateBurrowCapabilityLinkInput({ capabilityId: '', linkMode: 'mcp' }).ok,
+    false
+  );
+});
+
+test('TerraService creates Burrows, attaches shards, links Capabilities directly, and executes controls', async () => {
+  const service = new TerraService({
+    repo: new InMemoryTerraRepository(),
+    listConsolidatedAccounts: async () => [
+      {
+        id: 'acc_cf:cloudflare_workers',
+        source: 'vault',
+        vaultProvider: 'cloudflare',
+        terraProvider: 'cloudflare_workers',
+        providerLabel: 'Cloudflare Workers',
+        category: 'edge',
+        alias: 'PROD-CF',
+        enabled: true,
+        supportsDualUse: false,
+      },
+    ],
+  });
+
+  const burrow = await service.createBurrow({
+    name: 'Invoice Studio',
+    appUrl: 'https://invoices.atax.app',
+    coreRepoUrl: 'https://github.com/dinilmusick/invoice-studio',
+    uiEnabled: true,
+  });
+  assert.equal(burrow.uiEnabled, true);
+  assert.equal(burrow.healthStatus, 'healthy');
+
+  await service.addShard(burrow.id, {
+    category: 'edge',
+    provider: 'cloudflare_workers',
+    providerAccountId: 'acc_cf',
+    quotaUsed: 50000,
+    quotaTotal: 100000,
+    quotaUnit: 'requests',
+  });
+
+  const link = await service.linkCapability(burrow.id, {
+    capabilityId: 'cap_invoice_gen',
+    capabilitySlug: 'invoice-generator',
+    capabilityName: 'Invoice Generator',
+    linkMode: 'endpoint',
+    endpointPath: '/api/generate',
+  });
+  assert.equal(link.capabilitySlug, 'invoice-generator');
+
+  const paused = await service.performAction(burrow.id, 'pause');
+  assert.equal(paused.burrow.status, 'paused');
+
+  const resumed = await service.performAction(burrow.id, 'resume');
+  assert.equal(resumed.burrow.status, 'active');
+
+  const overview = await service.getOverview();
+  assert.equal(overview.summary.burrowCount, 1);
+  assert.equal(overview.summary.linkedCapabilityCount, 1);
+  assert.equal(overview.summary.usagePercent, 50);
+
+  const unlinked = await service.unlinkCapability(burrow.id, 'cap_invoice_gen');
+  assert.equal(unlinked.unlinked, true);
+});
+
+test('dispatchTerraRequest handles Burrow CRUD, capability linking, actions, and origin checks', async () => {
+  const service = new TerraService({ repo: new InMemoryTerraRepository(), listConsolidatedAccounts: async () => [] });
+  const runtime = { service };
+
+  const created = await dispatchTerraRequest(
+    new Request('https://atax.local/api/terra/burrows', {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Edge Portal', appUrl: 'https://portal.atax.app' }),
+    }),
+    runtime
+  );
+  assert.equal(created?.status, 201);
+  const burrowId = (created?.body as any).burrow.id;
+
+  const linked = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrowId}/capabilities`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ capabilityId: 'cap_portal', capabilityName: 'Portal API', linkMode: 'mcp' }),
+    }),
+    runtime
+  );
+  assert.equal(linked?.status, 201);
+
+  const actionRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrowId}/action`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'redeploy' }),
+    }),
+    runtime
+  );
+  assert.equal(actionRes?.status, 200);
+  assert.equal((actionRes?.body as any).action, 'redeploy');
+});

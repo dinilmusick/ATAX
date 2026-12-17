@@ -12,19 +12,19 @@ import {
   assertNoHydraCredentials,
   classifyHydraAsset,
   mapVaultProviderToHydraProviders,
-} from '../shared/hydra-contract.mjs';
+} from '../../../shared/elements/hydra/contract.mjs';
 import {
   createRateLimiter,
   redactSensitiveObject,
   type RateLimiter,
-} from '../browser/security.ts';
+} from '../../../browser/security.ts';
 import {
   createHydraService,
   HydraService,
   HydraServiceError,
-} from './hydraService.ts';
-import { HydraAdapterError } from './hydraAdapters.ts';
-import { sameOriginRequest } from './settingsControlPlane.ts';
+} from './service.ts';
+import { HydraAdapterError } from './adapters.ts';
+import { sameOriginRequest } from '../../settingsControlPlane.ts';
 
 export interface HydraRouteAuthResult {
   authenticated: boolean;

@@ -56,7 +56,17 @@ import {
 import {
   createHydraRouteRuntime,
   dispatchHydraRequest,
-} from './server/hydraRoutes.ts';
+} from './server/elements/hydra/routes.ts';
+import {
+  createFernaRouteRuntime,
+  dispatchFernaRequest,
+  type FernaRouteRuntime,
+} from './server/elements/ferna/routes.ts';
+import {
+  createTerraRouteRuntime,
+  dispatchTerraRequest,
+  type TerraRouteRuntime,
+} from './server/elements/terra/routes.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -243,6 +253,90 @@ async function handleHydra(req: express.Request, res: express.Response) {
 
 app.use('/api/hydra', (req, res) => {
   void handleHydra(req, res);
+});
+
+let fernaRuntime: FernaRouteRuntime | null = null;
+function getFernaRuntime(): FernaRouteRuntime {
+  if (!fernaRuntime) fernaRuntime = createFernaRouteRuntime(process.env);
+  return fernaRuntime;
+}
+
+let terraRuntime: TerraRouteRuntime | null = null;
+function getTerraRuntime(): TerraRouteRuntime {
+  if (!terraRuntime) terraRuntime = createTerraRouteRuntime(process.env);
+  return terraRuntime;
+}
+
+async function handleFerna(req: express.Request, res: express.Response) {
+  try {
+    const protocol = req.protocol || 'http';
+    const host = req.get('host') || 'localhost';
+    const fullUrl = `${protocol}://${host}${req.originalUrl}`;
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (Array.isArray(v)) headers.set(k, v.join(', '));
+      else if (typeof v === 'string') headers.set(k, v);
+    }
+    const method = req.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD';
+    const webReq = new Request(fullUrl, {
+      method,
+      headers,
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+    });
+    const result = await dispatchFernaRequest(webReq, getFernaRuntime());
+    if (!result) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(result.status);
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, String(v));
+    }
+    res.json(result.body);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Ferna request failed.' });
+  }
+}
+
+async function handleTerra(req: express.Request, res: express.Response) {
+  try {
+    const protocol = req.protocol || 'http';
+    const host = req.get('host') || 'localhost';
+    const fullUrl = `${protocol}://${host}${req.originalUrl}`;
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (Array.isArray(v)) headers.set(k, v.join(', '));
+      else if (typeof v === 'string') headers.set(k, v);
+    }
+    const method = req.method.toUpperCase();
+    const hasBody = method !== 'GET' && method !== 'HEAD';
+    const webReq = new Request(fullUrl, {
+      method,
+      headers,
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+    });
+    const result = await dispatchTerraRequest(webReq, getTerraRuntime());
+    if (!result) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(result.status);
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, String(v));
+    }
+    res.json(result.body);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Terra request failed.' });
+  }
+}
+
+app.use('/api/ferna', (req, res) => {
+  void handleFerna(req, res);
+});
+
+app.use('/api/terra', (req, res) => {
+  void handleTerra(req, res);
 });
 
 app.post('/api/data-types/vectorize', (req, res) => {

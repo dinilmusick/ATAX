@@ -7,7 +7,7 @@
 
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from './capability-workflow-identity-contract.mjs';
 import { STORAGE_VOLUME_NODE_KIND, validateStorageVolumeNode } from './storage-volume-contract.mjs';
-import { HYDRA_DRIVE_NODE_KIND, validateHydraDriveNode } from './hydra-contract.mjs';
+import { HYDRA_DRIVE_NODE_KIND, validateHydraDriveNode } from './elements/hydra/contract.mjs';
 
 export const TEMPORARY_WORKFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const WORKFLOW_ID_PREFIX = 'w_';

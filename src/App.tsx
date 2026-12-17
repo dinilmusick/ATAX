@@ -1,13 +1,14 @@
 import React, { useCallback, useState } from 'react';
 import {
-  Activity,
   BookOpen,
+  Brain,
+  Droplets,
+  Flame,
   Gauge,
   Globe,
-  HardDrive,
-  Brain,
   MessageSquare,
   Monitor,
+  Mountain,
   RefreshCw,
   Server,
   Settings,
@@ -19,18 +20,21 @@ import { IconButton } from './components/IconButton';
 import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
-import { WorkSocketsView } from './components/WorkSocketsView';
 import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsView';
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
 import { BrowserWorkspaceView } from './components/BrowserWorkspaceView';
-import { HydraView } from './components/HydraView';
+import { HydraView } from './components/elements/hydra/HydraView';
+import { FernaView } from './components/elements/ferna/FernaView';
+import { TerraView } from './components/elements/terra/TerraView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
   brains: Brain,
-  worksockets: Activity,
+  hydra: Droplets,
+  ferna: Flame,
+  terra: Mountain,
   deployments: Server,
   intelligence: Gauge,
   skills: BookOpen,
@@ -59,8 +63,9 @@ function HayateCrest() {
 
 const VALID_TABS: readonly ActiveTab[] = [
   'brains',
-  'worksockets',
   'hydra',
+  'ferna',
+  'terra',
   'deployments',
   'intelligence',
   'skills',
@@ -80,7 +85,13 @@ function readInitialUrlDeepLink() {
   const remoteWorkerId = params.get('workerId') || null;
   const remotePlatform = params.get('platform') || null;
   const localUiUrl = params.get('localUiUrl') || null;
-  const rawTab = (rawParam === 'visions' ? 'brains' : rawParam) as ActiveTab | 'local' | null;
+  const normalizedParam =
+    rawParam === 'visions'
+      ? 'brains'
+      : rawParam === 'worksockets'
+        ? 'ferna'
+        : rawParam;
+  const rawTab = normalizedParam as ActiveTab | 'local' | null;
   const session = params.get('session');
   const rawAuto = params.get('autolive');
   const autolive: 'view' | 'interact' | null =
@@ -134,29 +145,18 @@ function AppContent() {
 
           <nav aria-label="Primary Substrate Views" className="flex items-center gap-1.5 sm:gap-2">
             {ATAX_MODULES.filter((m) => m.id !== 'settings').map((module) => {
-              const Icon = TAB_ICONS[module.id];
+              const Icon = TAB_ICONS[module.id as keyof typeof TAB_ICONS];
+              if (!Icon) return null;
               return (
-                <React.Fragment key={module.id}>
-                  <IconButton
-                    label={module.label}
-                    active={activeTab === module.id}
-                    variant="accent"
-                    onClick={() => setActiveTab(module.id as ActiveTab)}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </IconButton>
-                  {module.id === 'worksockets' && (
-                    <IconButton
-                      key="hydra"
-                      label="Hydra Storage"
-                      active={activeTab === 'hydra'}
-                      variant="accent"
-                      onClick={() => setActiveTab('hydra')}
-                    >
-                      <HardDrive className="w-4 h-4" />
-                    </IconButton>
-                  )}
-                </React.Fragment>
+                <IconButton
+                  key={module.id}
+                  label={module.label}
+                  active={activeTab === module.id}
+                  variant="accent"
+                  onClick={() => setActiveTab(module.id as ActiveTab)}
+                >
+                  <Icon className="w-4 h-4" />
+                </IconButton>
               );
             })}
             <IconButton
@@ -189,7 +189,8 @@ function AppContent() {
               </IconButton>
             )}
             {ATAX_MODULES.filter((m) => m.id === 'settings').map((module) => {
-              const Icon = TAB_ICONS[module.id];
+              const Icon = TAB_ICONS[module.id as keyof typeof TAB_ICONS];
+              if (!Icon) return null;
               return (
                 <IconButton
                   key={module.id}
@@ -221,11 +222,14 @@ function AppContent() {
         {activeTab === 'brains' && (
           <BrainsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
-        {activeTab === 'worksockets' && (
-          <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
-        )}
         {activeTab === 'hydra' && (
           <HydraView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'ferna' && (
+          <FernaView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'terra' && (
+          <TerraView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'deployments' && (
           <ActiveAtaxDeploymentsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />

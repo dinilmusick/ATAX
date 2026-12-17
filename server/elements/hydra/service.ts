@@ -30,16 +30,16 @@ import {
   type HydraSensitivity,
   type HydraShardRecord,
   type HydraSyncScheduleMode,
-} from '../shared/hydra-contract.mjs';
-import { normalizeVolumePath } from '../shared/storage-volume-contract.mjs';
+} from '../../../shared/elements/hydra/contract.mjs';
+import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 import {
   createHydraAdapterRegistry,
   HydraAdapterError,
   sha256Hex,
   type HydraAdapterRegistry,
-} from './hydraAdapters.ts';
-import { createSubstrateService } from './supabaseSubstrate.ts';
-import { createVaultService } from './supabaseVault.ts';
+} from './adapters.ts';
+import { createSubstrateService } from '../../supabaseSubstrate.ts';
+import { createVaultService } from '../../supabaseVault.ts';
 
 export interface HydraDriveRecord {
   driveId: string;

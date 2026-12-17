@@ -1,0 +1,127 @@
+import { sameOriginRequest } from '../../settingsControlPlane.ts';
+import {
+  TerraService,
+  TerraServiceError,
+  createTerraServiceFromEnv,
+} from './service.ts';
+
+export interface TerraRouteResult {
+  status: number;
+  body: unknown;
+  headers?: Record<string, string>;
+}
+
+export interface TerraRouteRuntime {
+  service: TerraService;
+  authenticate?: (req: Request) => Promise<{ authenticated: boolean; ownerSubject?: string }>;
+}
+
+export function createTerraRouteRuntime(env: Record<string, string | undefined>): TerraRouteRuntime {
+  return {
+    service: createTerraServiceFromEnv(env),
+  };
+}
+
+export async function dispatchTerraRequest(
+  request: Request,
+  runtime: TerraRouteRuntime
+): Promise<TerraRouteResult | null> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (!path.startsWith('/api/terra')) return null;
+
+  const method = request.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (!sameOriginRequest(request)) {
+      return { status: 403, body: { error: 'Cross-origin mutation rejected for Terra.' } };
+    }
+    if (runtime.authenticate) {
+      const auth = await runtime.authenticate(request);
+      if (!auth.authenticated) {
+        return { status: 401, body: { error: 'Operator authentication required for Terra mutations.' } };
+      }
+    }
+  }
+
+  const ownerKey = url.searchParams.get('ownerKey') || 'default';
+
+  try {
+    if (path === '/api/terra/overview' && method === 'GET') {
+      return { status: 200, body: await runtime.service.getOverview(ownerKey) };
+    }
+
+    if (path === '/api/terra/accounts' && method === 'GET') {
+      const accounts = await runtime.service.listConsolidatedAccounts();
+      return { status: 200, body: { accounts, fetchedAt: new Date().toISOString() } };
+    }
+
+    if (path === '/api/terra/burrows' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const burrow = await runtime.service.createBurrow(body, ownerKey);
+      return { status: 201, body: { burrow } };
+    }
+
+    const burrowShardMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/shards$/);
+    if (burrowShardMatch && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const shard = await runtime.service.addShard(decodeURIComponent(burrowShardMatch[1]), body);
+      return { status: 201, body: { shard } };
+    }
+
+    const burrowCapMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/capabilities$/);
+    if (burrowCapMatch && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const link = await runtime.service.linkCapability(decodeURIComponent(burrowCapMatch[1]), body);
+      return { status: 201, body: { link } };
+    }
+
+    const burrowCapDeleteMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/capabilities\/([^/]+)$/);
+    if (burrowCapDeleteMatch && method === 'DELETE') {
+      const result = await runtime.service.unlinkCapability(
+        decodeURIComponent(burrowCapDeleteMatch[1]),
+        decodeURIComponent(burrowCapDeleteMatch[2])
+      );
+      return { status: 200, body: result };
+    }
+
+    const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/action$/);
+    if (burrowActionMatch && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await runtime.service.performAction(
+        decodeURIComponent(burrowActionMatch[1]),
+        String(body.action || '')
+      );
+      return { status: 200, body: result };
+    }
+
+    const burrowMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)$/);
+    if (burrowMatch) {
+      const burrowId = decodeURIComponent(burrowMatch[1]);
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        const burrow = await runtime.service.updateBurrow(burrowId, body);
+        return { status: 200, body: { burrow } };
+      }
+      if (method === 'DELETE') {
+        const result = await runtime.service.deleteBurrow(burrowId);
+        return { status: 200, body: result };
+      }
+    }
+
+    const shardMatch = path.match(/^\/api\/terra\/shards\/([^/]+)$/);
+    if (shardMatch && method === 'DELETE') {
+      const result = await runtime.service.deleteShard(decodeURIComponent(shardMatch[1]));
+      return { status: 200, body: result };
+    }
+
+    return { status: 404, body: { error: `Unknown Terra endpoint: ${method} ${path}` } };
+  } catch (err) {
+    if (err instanceof TerraServiceError) {
+      return { status: err.status, body: { error: err.message, code: err.code } };
+    }
+    return {
+      status: 500,
+      body: { error: err instanceof Error ? err.message : 'Terra request failed.' },
+    };
+  }
+}
