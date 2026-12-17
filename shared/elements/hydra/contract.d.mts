@@ -180,6 +180,8 @@ export function classifyHydraAsset(input?: {
   explicitCategory?: HydraCategory | null;
   folderRule?: { logicalPath: string; defaultCategory?: HydraCategory | null; sensitivity?: HydraSensitivity } | null;
   gitSizeLimitBytes?: number;
+  structuredRecord?: boolean;
+  tableName?: string | null;
 }): HydraAssetClassification;
 export function mapLogicalPathToBackendKey(input: {
   logicalPath: string;
