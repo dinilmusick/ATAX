@@ -417,3 +417,11 @@ test('Worker /api/atax-deployments, /api/atax-deployments/active, and /api/subst
     assert.equal(res.status, 503, `GET ${path} should fail closed when unconfigured`);
   }
 });
+
+test('Worker /api/hydra/overview fails closed (401) when unauthenticated', async () => {
+  const worker = createDashboardWorker();
+  const resp = await worker.fetch(new Request('https://atax.test/api/hydra/overview'), {});
+  assert.equal(resp.status, 401);
+  const body = await resp.json() as { code?: string };
+  assert.equal(body.code, 'UNAUTHORIZED');
+});
