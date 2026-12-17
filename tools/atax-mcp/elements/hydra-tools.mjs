@@ -6,7 +6,7 @@ import {
   mapLogicalPathToBackendKey,
   mapVaultProviderToHydraProviders,
   validateProviderIndependence,
-} from '../../shared/hydra-contract.mjs';
+} from '../../../shared/elements/hydra/contract.mjs';
 
 /**
  * First-class Hydra / Hydrive Capability Workflow tools for ATAX MCP.
