@@ -18,7 +18,7 @@ import {
   HYDRA_DRIVE_NODE_KIND,
   classifyHydraAsset,
   validateHydraDriveNode,
-} from '../../shared/hydra-contract.mjs';
+} from '../../shared/elements/hydra/contract.mjs';
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from '../../shared/capability-workflow-identity-contract.mjs';
 import {
   DEFAULT_NODE_TIMEOUT_MS,
