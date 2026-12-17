@@ -1,0 +1,359 @@
+/**
+ * Authenticated HTTP Control Plane for Hydra / Hydrive (`/api/hydra/*`).
+ *
+ * Security invariants:
+ *   - Every route requires an authenticated operator session.
+ *   - Every mutating route enforces same-origin / CSRF checks and sliding-window rate limits.
+ *   - Request payloads are validated for zero raw credentials (H3).
+ *   - All JSON responses pass through redactSensitiveObject so secrets can never leak.
+ */
+
+import {
+  assertNoHydraCredentials,
+  classifyHydraAsset,
+  mapVaultProviderToHydraProviders,
+} from '../shared/hydra-contract.mjs';
+import {
+  createRateLimiter,
+  redactSensitiveObject,
+  type RateLimiter,
+} from '../browser/security.ts';
+import {
+  createHydraService,
+  HydraService,
+  HydraServiceError,
+} from './hydraService.ts';
+import { HydraAdapterError } from './hydraAdapters.ts';
+import { sameOriginRequest } from './settingsControlPlane.ts';
+
+export interface HydraRouteAuthResult {
+  authenticated: boolean;
+  ownerSubject?: string;
+}
+
+export interface HydraConnectedStorageAccount {
+  accountId: string;
+  vaultProvider: string;
+  accountAlias: string;
+  label: string;
+  status: string;
+  hydraProviders: Array<{
+    provider: string;
+    family: string;
+    category: 'git' | 'bucket' | 'database' | 'physical';
+    label: string;
+  }>;
+  categories: Array<'git' | 'bucket' | 'database' | 'physical'>;
+  persistentStorageMb: number | null;
+}
+
+export interface HydraRouteRuntime {
+  service: HydraService;
+  authenticate: (request: Request) => Promise<HydraRouteAuthResult>;
+  rateLimiter?: RateLimiter;
+  listConnectedStorageAccounts?: () => Promise<HydraConnectedStorageAccount[]>;
+}
+
+export interface HydraDispatchResult {
+  status: number;
+  body: Record<string, unknown>;
+  headers?: Record<string, string>;
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+async function fetchVaultStorageAccounts(
+  env: Record<string, string | undefined>
+): Promise<HydraConnectedStorageAccount[]> {
+  const supabaseUrl = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  if (!supabaseUrl || !supabaseKey) return [];
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/provider_accounts?select=id,provider_id,alias,label,status,persistent_storage_mb&order=provider_id.asc`,
+      {
+        headers: {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(rows)) return [];
+    const consolidated: HydraConnectedStorageAccount[] = [];
+    for (const row of rows) {
+      const vaultProvider = String(row.provider_id || '').trim().toLowerCase();
+      const mapped = mapVaultProviderToHydraProviders(vaultProvider);
+      if (mapped.length === 0) continue;
+      const categories = Array.from(new Set(mapped.map((m) => m.category)));
+      consolidated.push({
+        accountId: String(row.id || ''),
+        vaultProvider,
+        accountAlias: String(row.alias || row.label || row.id || '').trim(),
+        label: String(row.label || row.alias || vaultProvider).trim(),
+        status: String(row.status || 'active').trim(),
+        hydraProviders: mapped.map((m) => ({
+          provider: m.provider,
+          family: m.family,
+          category: m.category,
+          label: m.label,
+        })),
+        categories,
+        persistentStorageMb:
+          typeof row.persistent_storage_mb === 'number' && Number.isFinite(row.persistent_storage_mb)
+            ? row.persistent_storage_mb
+            : null,
+      });
+    }
+    return consolidated;
+  } catch {
+    return [];
+  }
+}
+
+export function createHydraRouteRuntime(
+  env: Record<string, string | undefined> = {},
+  overrides: Partial<HydraRouteRuntime> = {}
+): HydraRouteRuntime {
+  return {
+    service: overrides.service || createHydraService({ env }),
+    authenticate: overrides.authenticate || (async () => ({ authenticated: false })),
+    rateLimiter: overrides.rateLimiter || createRateLimiter({ maxRequests: 90, windowMs: 60_000 }),
+    listConnectedStorageAccounts:
+      overrides.listConnectedStorageAccounts || (() => fetchVaultStorageAccounts(env)),
+  };
+}
+
+async function parseJsonBody(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HydraServiceError('JSON request body must be an object.', 'INVALID_JSON', 400);
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof HydraServiceError) throw err;
+    throw new HydraServiceError('Invalid JSON request body.', 'INVALID_JSON', 400);
+  }
+}
+
+function safeResponse(status: number, body: Record<string, unknown>): HydraDispatchResult {
+  return {
+    status,
+    body: redactSensitiveObject(body) as Record<string, unknown>,
+  };
+}
+
+export async function dispatchHydraRequest(
+  request: Request,
+  runtime: HydraRouteRuntime
+): Promise<HydraDispatchResult | null> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith('/api/hydra')) return null;
+
+  const auth = await runtime.authenticate(request);
+  if (!auth.authenticated || !auth.ownerSubject) {
+    return safeResponse(401, {
+      error: 'Authentication required to access Hydra / Hydrive.',
+      code: 'UNAUTHORIZED',
+    });
+  }
+
+  const method = request.method.toUpperCase();
+  if (MUTATING_METHODS.has(method)) {
+    if (!sameOriginRequest(request)) {
+      return safeResponse(403, {
+        error: 'Cross-origin mutating Hydra request rejected.',
+        code: 'CSRF_REJECTED',
+      });
+    }
+    if (runtime.rateLimiter) {
+      const rateKey = `hydra:${auth.ownerSubject}:${url.pathname}`;
+      const rate = runtime.rateLimiter.check(rateKey);
+      if (!rate.allowed) {
+        return safeResponse(429, {
+          error: 'Hydra rate limit exceeded. Retry shortly.',
+          code: 'RATE_LIMITED',
+        });
+      }
+    }
+  }
+
+  const owner = auth.ownerSubject;
+
+  try {
+    if (url.pathname === '/api/hydra/overview' && method === 'GET') {
+      const overview = await runtime.service.getOverview(owner);
+      return safeResponse(200, { ok: true, overview });
+    }
+
+    if (url.pathname === '/api/hydra/accounts' && method === 'GET') {
+      const accounts = runtime.listConnectedStorageAccounts
+        ? await runtime.listConnectedStorageAccounts()
+        : [];
+      const byCategory = {
+        git: accounts.filter((a) => a.categories.includes('git')),
+        bucket: accounts.filter((a) => a.categories.includes('bucket')),
+        database: accounts.filter((a) => a.categories.includes('database')),
+        physical: accounts.filter((a) => a.categories.includes('physical')),
+      };
+      return safeResponse(200, { ok: true, accounts, byCategory });
+    }
+
+    if (url.pathname === '/api/hydra/config' && (method === 'PUT' || method === 'PATCH')) {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydrive config request');
+      const drive = await runtime.service.updateDriveConfig(owner, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        syncScheduleMode: typeof body.syncScheduleMode === 'string' ? (body.syncScheduleMode as any) : undefined,
+        syncIntervalMinutes: body.syncIntervalMinutes !== undefined ? Number(body.syncIntervalMinutes) : undefined,
+        tombstoneRetentionDays: body.tombstoneRetentionDays !== undefined ? Number(body.tombstoneRetentionDays) : undefined,
+      });
+      return safeResponse(200, { ok: true, drive });
+    }
+
+    if (url.pathname === '/api/hydra/shards' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra shard request');
+      const result = await runtime.service.upsertShard(owner, body as any);
+      return safeResponse(201, { ok: true, ...result });
+    }
+
+    const shardMatch = /^\/api\/hydra\/shards\/([^/]+)$/.exec(url.pathname);
+    if (shardMatch && (method === 'PATCH' || method === 'PUT')) {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra shard update');
+      const result = await runtime.service.upsertShard(owner, {
+        ...(body as any),
+        shardId: decodeURIComponent(shardMatch[1]),
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (shardMatch && method === 'DELETE') {
+      const result = await runtime.service.deleteShard(owner, decodeURIComponent(shardMatch[1]));
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/folders' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra folder request');
+      const folder = await runtime.service.upsertFolder(owner, body as any);
+      return safeResponse(201, { ok: true, folder });
+    }
+
+    if (url.pathname === '/api/hydra/assets/classify' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra classify request');
+      const classification = classifyHydraAsset(body as any);
+      return safeResponse(200, { ok: true, classification });
+    }
+
+    if (url.pathname === '/api/hydra/assets' && method === 'GET') {
+      const category = url.searchParams.get('category') as any;
+      const pathPrefix = url.searchParams.get('pathPrefix');
+      const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
+      const result = await runtime.service.listAssets(owner, {
+        category: category || null,
+        pathPrefix: pathPrefix || null,
+        includeDeleted,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/assets/read' && method === 'GET') {
+      const logicalPath = url.searchParams.get('logicalPath') || undefined;
+      const assetId = url.searchParams.get('assetId') || undefined;
+      const result = await runtime.service.readAsset(owner, { logicalPath, assetId });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/assets' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra asset write');
+      const content =
+        typeof body.content === 'string'
+          ? body.content
+          : typeof body.contentBase64 === 'string'
+            ? new Uint8Array(Buffer.from(body.contentBase64, 'base64'))
+            : '';
+      const result = await runtime.service.writeAsset(owner, {
+        logicalPath: String(body.logicalPath || ''),
+        content,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        sensitivity: typeof body.sensitivity === 'string' ? (body.sensitivity as any) : undefined,
+        explicitCategory: typeof body.explicitCategory === 'string' ? (body.explicitCategory as any) : null,
+        targetShardId: typeof body.targetShardId === 'string' ? body.targetShardId : null,
+        structuredRecord: body.structuredRecord === true,
+        tableName: typeof body.tableName === 'string' ? body.tableName : null,
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+        requireVerifiedCapacity: Boolean(body.requireVerifiedCapacity),
+      });
+      return safeResponse(result.protected ? 201 : 202, { ok: true, ...result });
+    }
+
+    const assetRestoreMatch = /^\/api\/hydra\/assets\/([^/]+)\/restore$/.exec(url.pathname);
+    if (assetRestoreMatch && method === 'POST') {
+      const result = await runtime.service.restoreAsset(owner, decodeURIComponent(assetRestoreMatch[1]));
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    const assetMatch = /^\/api\/hydra\/assets\/([^/]+)$/.exec(url.pathname);
+    if (assetMatch && method === 'DELETE') {
+      const body = await parseJsonBody(request);
+      const result = await runtime.service.deleteAsset(owner, decodeURIComponent(assetMatch[1]), {
+        reason: typeof body.reason === 'string' ? body.reason : null,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/sync' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      const triggerType =
+        body.triggerType === 'scheduled' || body.triggerType === 'recovery' ? body.triggerType : 'manual';
+      const run = await runtime.service.runSync(owner, { triggerType });
+      return safeResponse(200, { ok: true, run });
+    }
+
+    if (url.pathname === '/api/hydra/sync/scheduled-tick' && method === 'POST') {
+      const result = await runtime.service.runScheduledSyncIfDue(owner);
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/sync/runs' && method === 'GET') {
+      const { drive } = await runtime.service.ensureDrive(owner);
+      const runs = await runtime.service.store.listSyncRuns(drive.driveId, 25);
+      return safeResponse(200, { ok: true, runs });
+    }
+
+    return safeResponse(404, { error: 'Hydra endpoint not found.', code: 'NOT_FOUND' });
+  } catch (err) {
+    if (err instanceof HydraServiceError) {
+      return safeResponse(err.statusCode, {
+        ok: false,
+        error: err.message,
+        code: err.code,
+        ...(err.details ? { details: err.details } : {}),
+      });
+    }
+    if (err instanceof HydraAdapterError) {
+      return safeResponse(err.statusCode, {
+        ok: false,
+        error: err.message,
+        code: err.code,
+        retryable: err.retryable,
+      });
+    }
+    const message = err instanceof Error ? err.message : 'Unexpected Hydra error.';
+    const status = message.includes('must never include raw credentials') ? 400 : 500;
+    return safeResponse(status, {
+      ok: false,
+      error: message,
+      code: status === 400 ? 'FORBIDDEN_CREDENTIALS' : 'HYDRA_INTERNAL_ERROR',
+    });
+  }
+}
