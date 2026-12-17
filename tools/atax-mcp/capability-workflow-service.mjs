@@ -14,6 +14,11 @@ import {
   assertStorageVolumeOperationAuthorized,
   createStorageVolumeDescriptor,
 } from '../../shared/storage-volume-contract.mjs';
+import {
+  HYDRA_DRIVE_NODE_KIND,
+  classifyHydraAsset,
+  validateHydraDriveNode,
+} from '../../shared/hydra-contract.mjs';
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from '../../shared/capability-workflow-identity-contract.mjs';
 import {
   DEFAULT_NODE_TIMEOUT_MS,
@@ -477,6 +482,7 @@ export const defaultWorkflowPersistenceStore = createWorkflowPersistenceStore();
 export function createCapabilityWorkflowService({
   storageVolumeExecutor = null,
   storageVolumeRegistry = null,
+  hydraDriveExecutor = null,
   getTools = () => [],
   invokeTool = async () => {
     throw new Error('Internal capability tool invoker not configured.');
@@ -1456,6 +1462,129 @@ export function createCapabilityWorkflowService({
               provider: volume.provider,
               operation: authz.operation,
               path: authz.resolvedPath,
+            });
+          } else if (kind === HYDRA_DRIVE_NODE_KIND) {
+            const runtimeOp = String(node.operation || nodeInput?.operation || 'read').trim().toLowerCase();
+            const runtimeShardCategory =
+              node.shardCategory !== undefined && node.shardCategory !== null && node.shardCategory !== ''
+                ? node.shardCategory
+                : (nodeInput?.shardCategory || 'auto');
+            const runtimeShardId =
+              node.shardId !== undefined && node.shardId !== null && node.shardId !== ''
+                ? node.shardId
+                : (nodeInput?.shardId || null);
+            const runtimePath =
+              node.logicalPath !== undefined && node.logicalPath !== null && node.logicalPath !== ''
+                ? node.logicalPath
+                : (nodeInput?.logicalPath !== undefined ? nodeInput.logicalPath : (nodeInput?.path || ''));
+            const runtimeSensitivity =
+              nodeInput?.sensitivity || node.sensitivity || 'standard';
+            const runtimeMimeType = nodeInput?.mimeType || node.mimeType || '';
+            const runtimeContent = nodeInput?.content ?? node.content ?? null;
+            const runtimeContentBase64 = nodeInput?.contentBase64 ?? node.contentBase64 ?? null;
+            const runtimeStructuredRecord = Boolean(nodeInput?.structuredRecord ?? node.structuredRecord);
+            const runtimeTableName = nodeInput?.tableName || node.tableName || null;
+
+            const runtimeValidation = validateHydraDriveNode({
+              id: node.id,
+              operation: runtimeOp,
+              shardCategory: runtimeShardCategory,
+              shardId: runtimeShardId,
+              logicalPath: runtimePath,
+              sensitivity: runtimeSensitivity,
+            });
+            if (!runtimeValidation.valid) {
+              const err = new Error(runtimeValidation.errors.join(' '));
+              err.code = 'HYDRA_NODE_INVALID';
+              throw err;
+            }
+
+            const explicitCategory =
+              runtimeShardCategory && runtimeShardCategory !== 'auto' ? runtimeShardCategory : null;
+            const sizeBytes =
+              typeof runtimeContent === 'string'
+                ? Buffer.byteLength(runtimeContent, 'utf8')
+                : typeof runtimeContentBase64 === 'string'
+                  ? Buffer.from(runtimeContentBase64, 'base64').byteLength
+                  : 0;
+            const classification = runtimePath
+              ? classifyHydraAsset({
+                  logicalPath: runtimePath,
+                  mimeType: runtimeMimeType,
+                  sizeBytes,
+                  sensitivity: runtimeSensitivity,
+                  explicitCategory,
+                  structuredRecord: runtimeStructuredRecord,
+                  tableName: runtimeTableName,
+                })
+              : null;
+
+            const payload = {
+              driveId: nodeInput?.driveId || node.driveId || 'default',
+              operation: runtimeOp,
+              shardCategory: classification ? classification.category : (explicitCategory || 'auto'),
+              requestedShardCategory: runtimeShardCategory,
+              shardId: runtimeShardId,
+              logicalPath: runtimePath || null,
+              content: runtimeContent,
+              contentBase64: runtimeContentBase64,
+              mimeType: runtimeMimeType || null,
+              sensitivity: runtimeSensitivity,
+              structuredRecord: runtimeStructuredRecord,
+              tableName: runtimeTableName,
+              assetId: nodeInput?.assetId || node.assetId || null,
+              pathPrefix: nodeInput?.pathPrefix || node.pathPrefix || null,
+              reason: nodeInput?.reason || node.reason || null,
+              triggerType: nodeInput?.triggerType || node.triggerType || 'manual',
+              classification,
+              principal,
+              context,
+            };
+
+            let rawHydraResult;
+            if (typeof hydraDriveExecutor === 'function') {
+              rawHydraResult = await hydraDriveExecutor(payload);
+            } else {
+              const opToolMap = {
+                overview: 'atax_hydra_overview',
+                read: 'atax_hydra_asset_read',
+                write: 'atax_hydra_asset_write',
+                list: 'atax_hydra_asset_list',
+                delete: 'atax_hydra_asset_delete',
+                restore: 'atax_hydra_asset_restore',
+                sync: 'atax_hydra_sync',
+              };
+              const targetTool = opToolMap[runtimeOp];
+              if (!targetTool) {
+                const err = new Error(`Unsupported Hydra Drive operation "${runtimeOp}".`);
+                err.code = 'HYDRA_OPERATION_UNSUPPORTED';
+                throw err;
+              }
+              rawHydraResult = await invokeTool(targetTool, {
+                drive_id: payload.driveId,
+                logical_path: payload.logicalPath || undefined,
+                shard_category: explicitCategory || undefined,
+                shard_id: payload.shardId || undefined,
+                content: payload.content ?? undefined,
+                content_base64: payload.contentBase64 ?? undefined,
+                mime_type: payload.mimeType || undefined,
+                sensitivity: payload.sensitivity,
+                structured_record: payload.structuredRecord || undefined,
+                table_name: payload.tableName || undefined,
+                asset_id: payload.assetId || undefined,
+                path_prefix: payload.pathPrefix || undefined,
+                reason: payload.reason || undefined,
+                trigger_type: payload.triggerType,
+              });
+            }
+
+            output = redactSecretFields(rawHydraResult ?? {
+              ok: true,
+              driveId: payload.driveId,
+              operation: runtimeOp,
+              shardCategory: payload.shardCategory,
+              shardId: payload.shardId,
+              logicalPath: payload.logicalPath,
             });
           }
         }
