@@ -4,6 +4,7 @@ import {
   BookOpen,
   Gauge,
   Globe,
+  HardDrive,
   Brain,
   MessageSquare,
   Monitor,
@@ -24,6 +25,7 @@ import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
 import { BrowserWorkspaceView } from './components/BrowserWorkspaceView';
+import { HydraView } from './components/HydraView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
@@ -58,6 +60,7 @@ function HayateCrest() {
 const VALID_TABS: readonly ActiveTab[] = [
   'brains',
   'worksockets',
+  'hydra',
   'deployments',
   'intelligence',
   'skills',
@@ -133,15 +136,27 @@ function AppContent() {
             {ATAX_MODULES.filter((m) => m.id !== 'settings').map((module) => {
               const Icon = TAB_ICONS[module.id];
               return (
-                <IconButton
-                  key={module.id}
-                  label={module.label}
-                  active={activeTab === module.id}
-                  variant="accent"
-                  onClick={() => setActiveTab(module.id as ActiveTab)}
-                >
-                  <Icon className="w-4 h-4" />
-                </IconButton>
+                <React.Fragment key={module.id}>
+                  <IconButton
+                    label={module.label}
+                    active={activeTab === module.id}
+                    variant="accent"
+                    onClick={() => setActiveTab(module.id as ActiveTab)}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </IconButton>
+                  {module.id === 'worksockets' && (
+                    <IconButton
+                      key="hydra"
+                      label="Hydra Storage"
+                      active={activeTab === 'hydra'}
+                      variant="accent"
+                      onClick={() => setActiveTab('hydra')}
+                    >
+                      <HardDrive className="w-4 h-4" />
+                    </IconButton>
+                  )}
+                </React.Fragment>
               );
             })}
             <IconButton
@@ -208,6 +223,9 @@ function AppContent() {
         )}
         {activeTab === 'worksockets' && (
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'hydra' && (
+          <HydraView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'deployments' && (
           <ActiveAtaxDeploymentsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
