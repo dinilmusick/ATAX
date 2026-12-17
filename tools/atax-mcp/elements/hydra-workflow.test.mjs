@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateWorkflowDefinition } from '../../shared/capability-workflow-contract.mjs';
-import { HYDRA_DRIVE_NODE_KIND } from '../../shared/hydra-contract.mjs';
-import { createCapabilityWorkflowService } from './capability-workflow-service.mjs';
+import { validateWorkflowDefinition } from '../../../shared/capability-workflow-contract.mjs';
+import { HYDRA_DRIVE_NODE_KIND } from '../../../shared/elements/hydra/contract.mjs';
+import { createCapabilityWorkflowService } from '../capability-workflow-service.mjs';
 import { hydraTools } from './hydra-tools.mjs';
 
 test('hydraTools exposes all 7 first-class Hydrive capability endpoints', () => {
