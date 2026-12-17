@@ -551,3 +551,128 @@ export const StorageVolumeWorkflowNode = React.memo(function StorageVolumeWorkfl
     </div>
   );
 });
+
+export const HYDRA_DRIVE_NODE_SIZE = { width: 320, height: 196 };
+
+export type HydraNodeOperation = 'overview' | 'read' | 'write' | 'list' | 'delete' | 'restore' | 'sync';
+export type HydraNodeShardCategory = 'auto' | 'git' | 'bucket' | 'database' | 'physical';
+
+export interface HydraDriveWorkflowNodeData extends Record<string, unknown> {
+  id: string;
+  label?: string;
+  driveId?: string;
+  operation: HydraNodeOperation;
+  shardCategory: HydraNodeShardCategory;
+  shardId?: string | null;
+  logicalPath?: string;
+  sensitivity?: 'standard' | 'private_local_only';
+  onUpdateNode?: (patch: Partial<HydraDriveWorkflowNodeData>) => void;
+}
+
+const HYDRA_CATEGORY_LABELS: Record<HydraNodeShardCategory, string> = {
+  auto: 'Auto Route',
+  git: 'Git Shard',
+  bucket: 'Bucket Shard',
+  database: 'Database Shard',
+  physical: 'Physical Shard',
+};
+
+const HYDRA_OP_LABELS: Record<HydraNodeOperation, string> = {
+  overview: 'Overview',
+  read: 'Read Asset',
+  write: 'Push Asset',
+  list: 'List Assets',
+  delete: 'Tombstone',
+  restore: 'Restore',
+  sync: 'Sync',
+};
+
+export const HydraDriveWorkflowNode = React.memo(function HydraDriveWorkflowNode({
+  data,
+  selected,
+}: NodeProps) {
+  const item = data as unknown as HydraDriveWorkflowNodeData;
+  const op: HydraNodeOperation = item.operation || 'write';
+  const cat: HydraNodeShardCategory = item.shardCategory || 'auto';
+  const onUpdate = item.onUpdateNode;
+
+  return (
+    <div
+      data-testid="hydra-drive-workflow-node"
+      data-hydra-operation={op}
+      data-hydra-category={cat}
+      className={`rounded-xl border bg-slate-950/95 text-slate-100 shadow-lg ${
+        selected ? 'border-amber-400 ring-2 ring-amber-400/40' : 'border-amber-800/70'
+      }`}
+      style={{ width: HYDRA_DRIVE_NODE_SIZE.width, minHeight: HYDRA_DRIVE_NODE_SIZE.height }}
+    >
+      <Handle type="target" position={Position.Left} className="!h-3 !w-3 !bg-amber-400" />
+      <Handle type="source" position={Position.Right} className="!h-3 !w-3 !bg-emerald-400" />
+      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+          Hydrive · Hydra
+        </span>
+        <span className="rounded bg-amber-950 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 border border-amber-800/60">
+          {HYDRA_OP_LABELS[op] || op}
+        </span>
+      </div>
+      <div className="space-y-2 px-3 py-2.5">
+        <div className="truncate text-sm font-semibold text-white">
+          {item.label || 'Hydrive Asset Node'}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-200 border border-slate-700">
+            {HYDRA_CATEGORY_LABELS[cat] || cat}
+          </span>
+          {item.shardId && (
+            <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-sky-300 border border-slate-700 truncate max-w-[140px]">
+              {item.shardId}
+            </span>
+          )}
+          {item.sensitivity === 'private_local_only' && (
+            <span className="rounded bg-rose-950/80 px-1.5 py-0.5 font-semibold text-rose-200 border border-rose-800/60">
+              LOCAL ONLY
+            </span>
+          )}
+        </div>
+        {onUpdate ? (
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5 nodrag">
+            <select
+              aria-label="Hydrive operation"
+              value={op}
+              onChange={(e) => onUpdate({ operation: e.target.value as HydraNodeOperation })}
+              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200"
+            >
+              <option value="write">Push Asset</option>
+              <option value="read">Read Asset</option>
+              <option value="list">List Assets</option>
+              <option value="overview">Overview</option>
+              <option value="sync">Sync</option>
+              <option value="delete">Tombstone</option>
+              <option value="restore">Restore</option>
+            </select>
+            <select
+              aria-label="Hydrive shard category"
+              value={cat}
+              onChange={(e) => onUpdate({ shardCategory: e.target.value as HydraNodeShardCategory })}
+              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200"
+            >
+              <option value="auto">Auto Route</option>
+              <option value="git">Git Shard</option>
+              <option value="bucket">Bucket Shard</option>
+              <option value="database">Database Shard</option>
+              <option value="physical">Physical Shard</option>
+            </select>
+          </div>
+        ) : (
+          <div className="truncate font-mono text-[11px] text-slate-400">
+            {item.logicalPath ? `/${item.logicalPath.replace(/^\/+/, '')}` : 'Dynamic path from upstream edge'}
+          </div>
+        )}
+        <div className="pt-0.5 text-[10px] text-slate-500">
+          H1–H6 protected · Git · Bucket · Database · Physical
+        </div>
+      </div>
+    </div>
+  );
+});
