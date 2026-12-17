@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { validateWorkflowDefinition } from '../../shared/capability-workflow-contract.mjs';
+import { HYDRA_DRIVE_NODE_KIND } from '../../shared/hydra-contract.mjs';
+import { createCapabilityWorkflowService } from './capability-workflow-service.mjs';
+import { hydraTools } from './hydra-tools.mjs';
+
+test('hydraTools exposes all 7 first-class Hydrive capability endpoints', () => {
+  const names = hydraTools.map((t) => t.name);
+  assert.deepEqual(names, [
+    'atax_hydra_overview',
+    'atax_hydra_asset_write',
+    'atax_hydra_asset_read',
+    'atax_hydra_asset_list',
+    'atax_hydra_asset_delete',
+    'atax_hydra_asset_restore',
+    'atax_hydra_sync',
+  ]);
+});
+
+test('Capability Workflow contract validates hydra_drive nodes and blocks private-to-cloud or raw secret leaks', () => {
+  const valid = validateWorkflowDefinition({
+    nodes: [
+      {
+        id: 'push_media',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'write',
+        shardCategory: 'bucket',
+        logicalPath: 'media/trailer.mp4',
+      },
+      {
+        id: 'push_doc',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'write',
+        shardCategory: 'git',
+        logicalPath: 'docs/spec.md',
+      },
+      {
+        id: 'push_db',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'write',
+        shardCategory: 'database',
+        logicalPath: 'tables/orders.ndjson',
+      },
+    ],
+    edges: [
+      { source: 'push_media', target: 'push_doc' },
+      { source: 'push_doc', target: 'push_db' },
+    ],
+    outputNodeId: 'push_db',
+  });
+  assert.equal(valid.valid, true, `Expected valid workflow, got errors: ${valid.errors.join('; ')}`);
+
+  // Private asset routed to cloud bucket must fail validation
+  const privateCloud = validateWorkflowDefinition({
+    nodes: [
+      {
+        id: 'bad_private',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'write',
+        shardCategory: 'bucket',
+        sensitivity: 'private_local_only',
+        logicalPath: 'private/keys.txt',
+      },
+    ],
+    edges: [],
+    outputNodeId: 'bad_private',
+  });
+  assert.equal(privateCloud.valid, false);
+  assert.match(privateCloud.errors.join(' '), /private_local_only/i);
+
+  // Raw secret token in node definition must fail validation
+  const secretLeak = validateWorkflowDefinition({
+    nodes: [
+      {
+        id: 'bad_secret',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'write',
+        shardCategory: 'git',
+        logicalPath: 'docs/a.md',
+        apiKey: 'ghp_1234567890abcdefghijklmnop',
+      },
+    ],
+    edges: [],
+    outputNodeId: 'bad_secret',
+  });
+  assert.equal(secretLeak.valid, false);
+  assert.match(secretLeak.errors.join(' '), /credential|secret/i);
+});
+
+test('Capability Workflow executes hydra_drive nodes with shard routing (git, bucket, database) and read-back', async () => {
+  const recordedCalls = [];
+  const svc = createCapabilityWorkflowService({
+    hydraDriveExecutor: async (req) => {
+      recordedCalls.push(req);
+      if (req.operation === 'write') {
+        return {
+          ok: true,
+          operation: 'write',
+          logicalPath: req.logicalPath,
+          shardCategory: req.shardCategory,
+          shardId: req.shardId || `shard_${req.shardCategory}_primary`,
+          protected: true,
+        };
+      }
+      if (req.operation === 'read') {
+        return {
+          ok: true,
+          operation: 'read',
+          logicalPath: req.logicalPath,
+          contentText: '{"orderId":"ord_42"}',
+        };
+      }
+      return { ok: true, operation: req.operation };
+    },
+  });
+
+  const principal = { id: 'owner-wf-hydra', scopes: ['atax:hydra:read', 'atax:hydra:write'] };
+  const result = await svc.executeWorkflow({
+    db: null,
+    principal,
+    confirmed: true,
+    definition: {
+      nodes: [
+        {
+          id: 'store_doc',
+          kind: HYDRA_DRIVE_NODE_KIND,
+          operation: 'write',
+          shardCategory: 'git',
+          logicalPath: 'notes/plan.md',
+          content: '# Plan',
+          mimeType: 'text/markdown',
+        },
+        {
+          id: 'store_db',
+          kind: HYDRA_DRIVE_NODE_KIND,
+          operation: 'write',
+          shardCategory: 'database',
+          shardId: 'shard_neon_1',
+          logicalPath: 'records/orders.ndjson',
+          content: '{"orderId":"ord_42"}',
+          structuredRecord: true,
+          tableName: 'orders',
+        },
+        {
+          id: 'read_db',
+          kind: HYDRA_DRIVE_NODE_KIND,
+          operation: 'read',
+          logicalPath: 'records/orders.ndjson',
+        },
+      ],
+      edges: [
+        { source: 'store_doc', target: 'store_db' },
+        { source: 'store_db', target: 'read_db' },
+      ],
+      outputNodeId: 'read_db',
+    },
+  });
+
+  assert.equal(result.status, 'completed');
+  assert.equal(recordedCalls.length, 3);
+  assert.equal(recordedCalls[0].shardCategory, 'git');
+  assert.equal(recordedCalls[1].shardCategory, 'database');
+  assert.equal(recordedCalls[1].shardId, 'shard_neon_1');
+  assert.equal(recordedCalls[2].operation, 'read');
+  assert.equal(result.finalOutputSummary.contentText, '{"orderId":"ord_42"}');
+});
