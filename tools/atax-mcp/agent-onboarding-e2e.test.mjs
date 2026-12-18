@@ -128,7 +128,7 @@ test('Scenario A & B: WorkSocket discovery + progressive hydration onboarding on
   const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
 
   // A: WorkSocket discovery succeeds and filters FMRL work while excluding blocked tasks
-  const discRes = await callMcp(handler, BASE_ENV, 'atax_module_worksockets', {
+  const discRes = await callMcp(handler, BASE_ENV, 'atax_module_brains', {
     operation: 'atax_work_socket_discover',
     input: { systemKey: 'fmrl', readyOnly: true, limit: 10 },
   });
@@ -219,7 +219,7 @@ test('Scenario H: Module state providers return deterministic non-null revisions
   const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
 
   for (const modTool of [
-    'atax_module_worksockets',
+    'atax_module_brains',
     'atax_module_workers',
     'atax_module_skills',
     'atax_module_workflows',
@@ -255,7 +255,7 @@ test('Scenario I: Security invariants — unknown op rejected, scope enforced, n
   const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
 
   // Unknown operation rejected
-  const unk = await callMcp(handler, BASE_ENV, 'atax_module_worksockets', { operation: 'atax_nonexistent_op' });
+  const unk = await callMcp(handler, BASE_ENV, 'atax_module_brains', { operation: 'atax_nonexistent_op' });
   assert.equal(unk.isError, true);
 
   // Write operation rejected for read-only principal
