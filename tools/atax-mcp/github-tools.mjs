@@ -40,7 +40,7 @@ export const githubGuide = Object.freeze({
     'For tasks requiring a real local machine, shell, or CLI commands, prioritize connected online ATAX local workers (atax_compute_local_workers_list -> atax_compute_local_job_submit) FIRST to conserve GitHub Codespaces core-hours; fall back to GitHub Codespaces ONLY when no eligible online local worker is available.',
     'Use your own agent container and clone the TARGET repo there when possible; never use ATAX as a checkout workspace.',
     'Create a permanent project with atax_github_repository_create. It never creates FMRL repositories or grants CI execution.',
-    'For private-target remote CI when local execution is unavailable/insufficient, call atax_fmrl_create_run_dispose with exact 40-character target commit SHA. This dispatches ATAX control-plane workflow; it alone provisions FMRL-*, runs checks and always attempts cleanup.',
+    'FMRL is part of Ferna (Furnace). Exhaust local workers, external CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket), and direct GitHub Actions across configured accounts FIRST. Use atax_fmrl_create_run_dispose (public FMRL-* bridge) ONLY as a last-ditch effort (lowest preference) because creating/cloning/deleting public repos risks GitHub account flags.',
     'Poll atax_fmrl_get_status with the returned request_id. Dispatch acceptance is NOT an execution result. Verify controller and disposable CI result plus independent bridge deletion/404. Failed cleanup is a blocker, never success.',
     'Record the precise result and evidence in the canonical ledger; obtain a separate verifier. Do not self-verify.',
   ],
@@ -343,9 +343,7 @@ async function dispatchWorkflow(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
   const repo=String(a.repository||'');
   if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
-  const info=await repositoryInfo(repo,ctx,selected.token);
-  if(info.visibility==='private')
-    throw new Error('Private-repository CI must use disposable ATAX FMRL. Do not dispatch GitHub Actions directly; call atax_fmrl_create_run_dispose with the exact target SHA and then poll atax_fmrl_get_status.');
+  await repositoryInfo(repo,ctx,selected.token);
   const workflow=String(a.workflow||'');
   if(!/^[A-Za-z0-9_.-]{1,100}\.ya?ml$/.test(workflow)&&!/^\d+$/.test(workflow))
     throw new Error('Invalid workflow filename or ID');
@@ -360,9 +358,7 @@ async function rerunWorkflow(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
   const repo=String(a.repository||'');
   if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
-  const info=await repositoryInfo(repo,ctx,selected.token);
-  if(info.visibility==='private')
-    throw new Error('Private-repository CI reruns must use disposable ATAX FMRL. Do not rerun GitHub Actions directly; dispatch FMRL for the exact target SHA and poll its status.');
+  await repositoryInfo(repo,ctx,selected.token);
   if(!Number.isInteger(a.run_id)||a.run_id<1)throw new Error('Valid run_id is required');
   const failedOnly=a.failed_only!==false;
   const endpoint=failedOnly?'rerun-failed-jobs':'rerun';
@@ -769,10 +765,10 @@ export const githubTools=[
     'POLL one FMRL controller dispatch by correlation request_id until terminal. Reports exact controller result, confirms provisioning+cleanup steps, independently reads the public bridge for HTTP 404, and BLOCKS acceptance without verified deletion. Never infer CI success from dispatch acceptance.',
     'atax:fmrl:execute',one('FMRL status',{request_id:s('Correlation ID returned by atax_fmrl_create_run_dispose',36),account:{type:'string',maxLength:48,description:'Same GitHub account used for dispatch'},dispatched_account:{type:'string',maxLength:48,description:'Optional dispatched_account returned by atax_fmrl_create_run_dispose to enforce account consistency'},run_id:{type:'integer',minimum:1,maximum:9007199254740991,description:'Optional known exact controller GitHub Actions run ID (for >100 recent runs)'}},['request_id']),getFmrlStatus),
   tool('atax_github_workflow_dispatch',
-    'Dispatch a GitHub Actions workflow for a public repository. Private-repository CI is blocked here and must use disposable ATAX FMRL to avoid consuming private GitHub Actions quota.',
+    'Dispatch a GitHub Actions workflow for a public or private repository directly (preferred over disposable public FMRL-* bridge to protect GitHub accounts from create/clone/delete flags).',
     'atax:github:create',one('Workflow dispatch',{repository:s('GitHub owner/name repository',205),workflow:s('Workflow filename (e.g. lint.yml, build.yml) or ID',100),ref:s('Git branch or commit SHA (default main)',120),inputs:{type:'object',description:'Optional workflow inputs object'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','workflow']),dispatchWorkflow),
   tool('atax_github_workflow_rerun',
-    'Re-run a GitHub Actions workflow for a public repository. Private-repository CI reruns are blocked and must use disposable ATAX FMRL.',
+    'Re-run a GitHub Actions workflow for a public or private repository directly (preferred over disposable public FMRL-* bridge to protect GitHub accounts from create/clone/delete flags).',
     'atax:github:create',one('Workflow rerun',{repository:s('GitHub owner/name repository',205),run_id:{type:'integer',minimum:1,maximum:9007199254740991,description:'GitHub Actions workflow run ID'},failed_only:{type:'boolean',description:'Re-run only failed jobs (default true)'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','run_id']),rerunWorkflow),
   tool('atax_github_workflow_runs',
     'List or inspect GitHub Actions workflow runs for a repository, reporting execution status, conclusion (success, failure), jobs, steps, failure_receipts and failure_log_tail for failed jobs, and URL.',
