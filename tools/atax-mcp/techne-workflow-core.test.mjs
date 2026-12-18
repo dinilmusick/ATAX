@@ -378,4 +378,87 @@ test('Bounded execution enforces max nesting depth, cross-tree node budget, fail
     (err) => err.code === 'RUN_CANCELLED'
   );
 });
+
+test('Goal-scoped Workflow Node instances preserve provenance, isolate edits from reusable presets, and support explicit save-back', async () => {
+  const { service } = makeService();
+
+  const preset = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Reusable Release Preset',
+    definition: {
+      nodes: [{ id: 'step_1', kind: 'script', input: { version: 'v1' } }],
+      edges: [],
+      outputNodeId: 'step_1',
+    },
+  });
+
+  // Instantiate for a Goal
+  const inst = await service.instantiateGoalWorkflowNode({
+    db: null,
+    principal: PRINCIPAL,
+    goalId: 'goal-atax-3',
+    sourceWorkflowId: preset.workflowId,
+    goalNodeId: 'gwn_release_1',
+    label: 'ATAX 3.0 Release Node',
+  });
+
+  assert.equal(inst.scope, 'goal_instance');
+  assert.equal(inst.goalId, 'goal-atax-3');
+  assert.equal(inst.goalNodeId, 'gwn_release_1');
+  assert.equal(inst.provenance.sourceWorkflowId, preset.workflowId);
+  assert.equal(inst.provenance.sourceWorkflowRevision, 1);
+  assert.equal(inst.goalWorkflowNode.type, 'workflow_node');
+
+  // Edit the Goal-scoped instance
+  await service.editWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: inst.workflowId,
+    patch: {
+      nodes: [{ id: 'step_1', kind: 'script', input: { version: 'v2-goal-custom' } }],
+      edges: [],
+      outputNodeId: 'step_1',
+    },
+  });
+
+  // Reusable preset must remain UNCHANGED at revision 1 with 'v1'
+  const presetAfterEdit = await service.inspectWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: preset.workflowId,
+  });
+  assert.equal(presetAfterEdit.revision, 1);
+  assert.equal(presetAfterEdit.definition.nodes[0].input.version, 'v1');
+
+  // Goal-scoped instance executes with edited definition and preserves provenance in receipt
+  const instReceipt = await service.executeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: inst.workflowId,
+  });
+  assert.equal(instReceipt.status, 'completed');
+  assert.equal(instReceipt.workflowScope, 'goal_instance');
+  assert.equal(instReceipt.provenance.sourceWorkflowId, preset.workflowId);
+  assert.deepEqual(instReceipt.finalOutputSummary, { version: 'v2-goal-custom' });
+
+  // Explicit save-back promotes instance edits to reusable preset
+  const saveBack = await service.saveGoalWorkflowInstanceBack({
+    db: null,
+    principal: PRINCIPAL,
+    instanceWorkflowId: inst.workflowId,
+  });
+  assert.equal(saveBack.presetWorkflowId, preset.workflowId);
+  assert.equal(saveBack.presetRevision, 2);
+  assert.equal(saveBack.syncedRevision, 2);
+
+  const presetAfterSaveBack = await service.inspectWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: preset.workflowId,
+  });
+  assert.equal(presetAfterSaveBack.revision, 2);
+  assert.equal(presetAfterSaveBack.definition.nodes[0].input.version, 'v2-goal-custom');
+});
 // __NEXT_CHUNK__
