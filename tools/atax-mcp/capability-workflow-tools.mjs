@@ -1,9 +1,9 @@
 /**
- * MCP Tool definitions for the Unified Capability Workflow Execution Surface.
+ * MCP Tool definitions for the Unified Workflow Execution Surface.
  *
  * Exposes:
  *  - Stock & Custom Capability metadata/schema discovery (no direct execution)
- *  - Full temporary + saved Capability Workflow lifecycle:
+ *  - Full temporary + saved Workflow lifecycle:
  *    compose, validate, execute, inspect, edit, rerun, checkpoint_get,
  *    history_list, save, cleanup_expired
  */
@@ -51,7 +51,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_compose',
-      'Compose and validate a temporary (24-hour TTL) or saved Capability Workflow from Stock and/or Custom Capability endpoints. Returns a compact w_ workflow ID.',
+      'Compose and validate a temporary (24-hour TTL) or saved Workflow from Stock and/or Custom Capability endpoints. Returns a compact w_ workflow ID.',
       'atax:write',
       schema(
         {
@@ -83,7 +83,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_validate',
-      'Validate a Capability Workflow definition or existing workflow ID (endpoint schemas, cycles, subworkflow cycles, fan-out bounds, and secret isolation).',
+      'Validate a Workflow definition or existing workflow ID (endpoint schemas, cycles, subworkflow cycles, fan-out bounds, and secret isolation).',
       'atax:read',
       schema({
         workflow_id: text('Existing workflow ID (w_...) to validate', 64),
@@ -99,7 +99,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_execute',
-      'Execute a Capability Workflow server-side, wiring node outputs directly to downstream inputs without client payload relay, and return a bounded execution receipt.',
+      'Execute a Workflow server-side, wiring node outputs directly to downstream inputs without client payload relay, and return a bounded execution receipt.',
       'atax:write',
       schema({
         workflow_id: text('Existing workflow ID (w_...) to execute', 64),
@@ -124,7 +124,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_inspect',
-      'Inspect a principal-owned Capability Workflow definition, revision, status, expiry, and compact run history (no raw intermediate payloads).',
+      'Inspect a principal-owned Workflow definition, revision, status, expiry, and compact run history (no raw intermediate payloads).',
       'atax:read',
       schema(
         {
@@ -141,7 +141,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_edit',
-      'Edit an existing Capability Workflow (nodes, edges, checkpoint declarations, metadata). Increments workflow revision while preserving workflow ID and prior run snapshots.',
+      'Edit an existing Workflow (nodes, edges, checkpoint declarations, metadata). Increments workflow revision while preserving workflow ID and prior run snapshots.',
       'atax:write',
       schema(
         {
@@ -174,7 +174,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_rerun',
-      'Rerun an existing Capability Workflow at its current revision, creating a new append-only r_ run ID without overwriting prior runs.',
+      'Rerun an existing Workflow at its current revision, creating a new append-only r_ run ID without overwriting prior runs.',
       'atax:write',
       schema(
         {
@@ -243,7 +243,7 @@ export function createCapabilityWorkflowTools(service) {
 
     tool(
       'atax_workflow_save',
-      'Promote/save a validated temporary Capability Workflow into durable Saved Workflow storage using the same canonical schema.',
+      'Promote/save a validated temporary Workflow into durable Saved Workflow storage using the same canonical schema.',
       'atax:write',
       schema(
         {
@@ -263,6 +263,46 @@ export function createCapabilityWorkflowTools(service) {
         description: a.description ?? null,
         slug: a.slug || null,
         tags: Array.isArray(a.tags) ? a.tags : null,
+      })
+    ),
+
+    tool(
+      'atax_workflow_instantiate_for_goal',
+      'Instantiate a Goal-scoped Workflow Node from a reusable saved Workflow preset. Preserves sourceWorkflowId and sourceWorkflowRevision provenance; subsequent edits to the Goal-scoped instance do not mutate the reusable preset unless explicitly saved back.',
+      'atax:write',
+      schema(
+        {
+          goal_id: text('Goal ID owning the Workflow Node', 120),
+          source_workflow_id: text('Reusable source Workflow ID (w_...) to instantiate', 64),
+          goal_node_id: text('Optional Goal Workflow Node ID', 120),
+          label: text('Optional display label for the Goal Workflow Node', 200),
+        },
+        ['goal_id', 'source_workflow_id']
+      ),
+      async (a, db, p) => service.instantiateGoalWorkflowNode({
+        db,
+        principal: p,
+        goalId: a.goal_id,
+        sourceWorkflowId: a.source_workflow_id,
+        goalNodeId: a.goal_node_id || null,
+        label: a.label || null,
+      })
+    ),
+
+    tool(
+      'atax_workflow_save_back_to_preset',
+      'Explicitly save edits from a Goal-scoped Workflow Node instance back to its originating reusable preset Workflow, incrementing the preset revision and updating instance syncedRevision provenance.',
+      'atax:write',
+      schema(
+        {
+          instance_workflow_id: text('Goal-scoped Workflow instance ID (w_...) to save back', 64),
+        },
+        ['instance_workflow_id']
+      ),
+      async (a, db, p) => service.saveGoalWorkflowInstanceBack({
+        db,
+        principal: p,
+        instanceWorkflowId: a.instance_workflow_id,
       })
     ),
 
@@ -288,7 +328,7 @@ export const WORKFLOW_SURFACE_ALLOWED_TOOLS = Object.freeze([
   'atax_context_get',
   // Stock & Custom Capability discovery (metadata & schema only — zero execution)
   'atax_capabilities_discover',
-  // Unified Capability Workflow lifecycle
+  // Unified Workflow lifecycle
   'atax_workflow_compose',
   'atax_workflow_validate',
   'atax_workflow_execute',
@@ -298,6 +338,8 @@ export const WORKFLOW_SURFACE_ALLOWED_TOOLS = Object.freeze([
   'atax_workflow_checkpoint_get',
   'atax_workflow_history_list',
   'atax_workflow_save',
+  'atax_workflow_instantiate_for_goal',
+  'atax_workflow_save_back_to_preset',
   'atax_workflow_cleanup_expired',
   // Durable Vision -> Goal -> Task -> WorkSocket control plane
   'atax_query_graph',
@@ -311,3 +353,5 @@ export const WORKFLOW_SURFACE_ALLOWED_TOOLS = Object.freeze([
   'atax_work_socket_agent_budget_checkpoint',
   'atax_work_socket_agent_budget_get',
 ]);
+
+export const createWorkflowTools = createCapabilityWorkflowTools;
