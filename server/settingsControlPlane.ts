@@ -21,11 +21,11 @@ import {
 } from './themeAssets.ts';
 
 export const SETTINGS_SESSION_COOKIE = 'atax_settings_session';
-export const SETTINGS_SESSION_TTL_SECONDS = 30 * 60;
+export const SETTINGS_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export interface SettingsStatus {
   backend: { configured: boolean; reachable: boolean; hostLabel?: string | null };
-  authentication: { required: true; authenticated: boolean };
+  authentication: { required: true; authenticated: boolean; supabaseUrl?: string | null; googleEnabled?: boolean };
   providers: { github: boolean; cloudflare: boolean; neon: boolean; vercel: boolean; supabase: boolean };
 }
 
@@ -105,11 +105,17 @@ function baseStatus(
   configured: boolean,
   reachable: boolean,
   authenticated: boolean,
-  hostLabel: string | null = null
+  hostLabel: string | null = null,
+  supabaseUrl: string | null = null
 ): SettingsStatus {
   return {
     backend: { configured, reachable, hostLabel },
-    authentication: { required: true, authenticated },
+    authentication: {
+      required: true,
+      authenticated,
+      supabaseUrl,
+      googleEnabled: Boolean(configured && supabaseUrl),
+    },
     providers: { github: true, cloudflare: true, neon: true, vercel: true, supabase: true },
   };
 }
@@ -163,7 +169,7 @@ export function createSettingsControlPlane(
   async function status(request: Request): Promise<{ status: SettingsStatus; httpStatus: number }> {
     const inspection = inspectSupabaseConnection(env);
     if (!inspection.configured) {
-      return { status: baseStatus(false, false, false, inspection.hostLabel), httpStatus: 503 };
+      return { status: baseStatus(false, false, false, inspection.hostLabel, inspection.baseUrl), httpStatus: 503 };
     }
     try {
       const connection = await db();
@@ -179,12 +185,13 @@ export function createSettingsControlPlane(
           true,
           authStatus !== null && typeof authStatus === 'object',
           isAuthenticated,
-          inspection.hostLabel
+          inspection.hostLabel,
+          inspection.baseUrl
         ),
         httpStatus: 200,
       };
     } catch {
-      return { status: baseStatus(true, false, false, inspection.hostLabel), httpStatus: 503 };
+      return { status: baseStatus(true, false, false, inspection.hostLabel, inspection.baseUrl), httpStatus: 503 };
     }
   }
 
@@ -245,7 +252,104 @@ export function createSettingsControlPlane(
     }
   }
 
-  async function logout(request: Request): Promise<{ body: Record<string, unknown>; headers: Headers; status: number }> {
+  async function loginWithSupabase(
+    request: Request,
+    accessToken: string
+  ): Promise<{ body: Record<string, unknown>; headers: Headers; status: number }> {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin request rejected.' }, headers: new Headers(), status: 403 };
+    }
+    if (typeof accessToken !== 'string' || accessToken.trim().length < 20 || accessToken.length > 8192) {
+      return { body: { error: 'Invalid Supabase access token.' }, headers: new Headers(), status: 400 };
+    }
+    const inspection = inspectSupabaseConnection(env);
+    if (!inspection.configured || !inspection.baseUrl || !inspection.apiKey) {
+      return {
+        body: { error: inspection.error || 'Supabase backend is not configured.' },
+        headers: new Headers(),
+        status: 503,
+      };
+    }
+    try {
+      const userRes = await fetcher(`${inspection.baseUrl}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: inspection.apiKey,
+          Authorization: `Bearer ${accessToken.trim()}`,
+          Accept: 'application/json',
+        },
+      });
+      if (!userRes.ok) {
+        return {
+          body: { error: 'Invalid or expired Google sign-in session. Please try again.' },
+          headers: new Headers(),
+          status: 401,
+        };
+      }
+      const user = (await userRes.json().catch(() => null)) as
+        | { id?: string; email?: string | null }
+        | null;
+      if (!user || typeof user.id !== 'string' || !user.id.trim()) {
+        return {
+          body: { error: 'Unable to verify Google user identity.' },
+          headers: new Headers(),
+          status: 401,
+        };
+      }
+
+      const connection = await db();
+      const ownerRaw = await connection.rpc('atax_mcp_instance_owner_subject_v1', {});
+      const ownerSubject = typeof ownerRaw === 'string' ? ownerRaw.trim() : '';
+      if (!ownerSubject) {
+        return {
+          body: { error: 'ATAX instance owner is not configured.' },
+          headers: new Headers(),
+          status: 503,
+        };
+      }
+
+      const userEmail = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+      const matchesOwner =
+        user.id === ownerSubject ||
+        (userEmail.length > 0 && userEmail === ownerSubject.toLowerCase());
+      if (!matchesOwner) {
+        return {
+          body: {
+            error: 'This Google account is not authorized to access this ATAX instance. Sign in with the owner Google account.',
+          },
+          headers: new Headers(),
+          status: 403,
+        };
+      }
+
+      const rawToken = randomToken();
+      const hash = await sha256Hex(rawToken);
+      const expiresAt = new Date(Date.now() + SETTINGS_SESSION_TTL_SECONDS * 1000).toISOString();
+      await connection.rpc('atax_mcp_create_instance_session_v1', {
+        session_hash_in: hash,
+        expires_at_in: expiresAt,
+      });
+      const headers = new Headers();
+      headers.set('Set-Cookie', cookieHeader(rawToken, SETTINGS_SESSION_TTL_SECONDS, request));
+      return {
+        body: {
+          ok: true,
+          authenticated: true,
+          expiresAt,
+          user: { id: user.id, email: user.email ?? null },
+        },
+        headers,
+        status: 200,
+      };
+    } catch (err) {
+      if (err instanceof VaultError) {
+        return { body: { error: err.message }, headers: new Headers(), status: err.statusCode };
+      }
+      return { body: { error: 'Supabase backend unavailable.' }, headers: new Headers(), status: 503 };
+    }
+  }
+
+    async function logout(request: Request): Promise<{ body: Record<string, unknown>; headers: Headers; status: number }> {
     if (!sameOriginRequest(request)) {
       return { body: { error: 'Cross-origin request rejected.' }, headers: new Headers(), status: 403 };
     }
@@ -825,6 +929,7 @@ export function createSettingsControlPlane(
     status,
     catalog,
     unlock,
+    loginWithSupabase,
     logout,
     listProviders,
     listThemes,
@@ -890,6 +995,22 @@ export async function dispatchSettingsRequest(
     try {
       const body = await readJson();
       const result = await controller.unlock(request, typeof body.passkey === 'string' ? body.passkey : '');
+      return { status: result.status, body: result.body, headers: result.headers };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  if (request.method === 'POST' && path === '/api/settings/auth/supabase') {
+    try {
+      const body = await readJson();
+      const token =
+        typeof body.accessToken === 'string'
+          ? body.accessToken
+          : typeof body.access_token === 'string'
+            ? body.access_token
+            : '';
+      const result = await controller.loginWithSupabase(request, token);
       return { status: result.status, body: result.body, headers: result.headers };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
