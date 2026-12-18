@@ -10,7 +10,7 @@ const tool = (name, scope = 'atax:read') => ({
 });
 
 test('one stable public module tool is generated for every first-class UI tab', () => {
-  assert.equal(ATAX_MODULES.length, 7);
+  assert.equal(ATAX_MODULES.length, 9);
   assert.ok(!ATAX_MODULES.some((entry) => entry.id === 'systems'));
   const generated = createModuleTools({ tools: [], invokeTool: async () => ({}), canUseScope: () => true });
   assert.deepEqual(generated.map((entry) => entry.name), ATAX_MODULES.map((entry) => entry.toolName));
