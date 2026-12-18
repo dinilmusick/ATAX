@@ -455,7 +455,7 @@ test('device auto-enrollment: /api/local-workers/enroll/events delivers scoped t
         id: 1,
         method: 'tools/call',
         params: {
-          name: 'atax_module_workers',
+          name: 'atax_module_ferna',
           arguments: {
             operation: 'atax_compute_local_worker_enroll_approve',
             input: { userCode },
