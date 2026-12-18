@@ -57,6 +57,20 @@ interface HydraOverviewPayload {
     missingMirrorCategories: HydraCategory[];
     compliant: boolean;
   };
+  autoBackup?: {
+    enabled: boolean;
+    mandatory: boolean;
+    deterministic: boolean;
+    mode: string;
+  };
+  shardLinks?: Array<{
+    linkId: string;
+    category: HydraCategory;
+    primaryShardId: string;
+    mirrorShardId: string;
+    autoReplicate: boolean;
+    status: string;
+  }>;
   independence: {
     independent: boolean;
     primaryProviderFamilies: string[];
@@ -478,6 +492,12 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                       : `Mirror Missing: ${overview.mandatoryPolicy.missingMirrorCategories.join(', ') || 'unconfigured'}`}
                   </span>
                 )}
+                <span
+                  data-testid="hydra-auto-backup-badge"
+                  className="px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border border-violet-500/40 text-violet-300 bg-violet-500/10"
+                >
+                  Auto-Backup Linked ({overview.shardLinks?.length ?? 0})
+                </span>
                 </>
               )}
             </div>
