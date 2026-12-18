@@ -207,6 +207,14 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, accounts, byCategory });
     }
 
+    if ((url.pathname === '/api/hydra/drive' || /^\/api\/hydra\/drives\/[^/]+$/.test(url.pathname)) && method === 'DELETE') {
+      await runtime.service.deleteDrive(owner);
+      return safeResponse(409, {
+        error: 'Cannot delete mandatory Primary Hydrive.',
+        code: 'MANDATORY_PRIMARY_DRIVE',
+      });
+    }
+
     if (url.pathname === '/api/hydra/config' && (method === 'PUT' || method === 'PATCH')) {
       const body = await parseJsonBody(request);
       assertNoHydraCredentials(body, 'Hydrive config request');
