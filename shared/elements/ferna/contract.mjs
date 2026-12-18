@@ -252,3 +252,39 @@ export function calculateFurnaceUsage(shards = []) {
     usageState: measuredCount > 0 ? 'measured' : 'unavailable',
   };
 }
+
+
+export const FERNA_FURNACE_NODE_KIND = 'ferna_furnace';
+export const FERNA_FURNACE_NODE_OPERATIONS = Object.freeze([
+  'run',
+  'build',
+  'attach_repo',
+  'exec_script',
+  'inspect',
+]);
+export const FERNA_COMPATIBLE_INPUT_TYPES = Object.freeze([
+  'hydra_repo',
+  'hydra_folder',
+  'hydra_file',
+  'hydra_script',
+  'brain_context',
+  'repo_url',
+]);
+
+export function validateFernaFurnaceNode(node) {
+  const errors = [];
+  if (!node || typeof node !== 'object') {
+    return { valid: false, errors: ['Ferna Furnace node must be an object.'] };
+  }
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '(unnamed)';
+  const op = typeof node.operation === 'string' && node.operation.trim()
+    ? node.operation.trim().toLowerCase()
+    : 'run';
+  if (!FERNA_FURNACE_NODE_OPERATIONS.includes(op)) {
+    errors.push(`Ferna Furnace node "${id}" has invalid operation "${node.operation}". Expected one of: ${FERNA_FURNACE_NODE_OPERATIONS.join(', ')}.`);
+  }
+  if (op !== 'inspect' && !String(node.furnaceId || node.furnaceName || '').trim()) {
+    errors.push(`Ferna Furnace node "${id}" requires furnaceId or furnaceName.`);
+  }
+  return { valid: errors.length === 0, errors };
+}
