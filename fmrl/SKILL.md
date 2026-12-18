@@ -3,9 +3,9 @@ name: fmrl-cloud-dev
 description: Deterministic workload-aware FMRL development capability: routes standard CI/build/test to CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions, FMRL-* bridge), prioritizes connected online ATAX local workers FIRST over GitHub Codespaces for local-machine/CLI tasks to save Codespaces tokens, and coordinates preview deploys, Cloud Shell/browser debugging, and rotated AI repair.
 ---
 
-# FMRL Development Capability (`fmrl-cloud-dev`)
+# FMRL Development Capability — Part of Ferna / Furnace (`fmrl-cloud-dev`)
 
-Build, test, run local-machine CLI workflows, deploy previews, debug in headless Chromium / Cloud Shell, and repair applications with **deterministic workload-aware prioritization** across connected ATAX local workers and quota-rotated cloud providers.
+FMRL now operates inside **Ferna (Furnace)** — the ATAX development, build, compile, and testing element. Build, test, run local-machine CLI workflows, deploy previews, debug in headless Chromium / Cloud Shell, and repair applications with **deterministic workload-aware prioritization** and **GitHub account-safety guardrails**.
 
 ## Deterministic Workload Prioritization Matrix (Hardened)
 
@@ -13,7 +13,7 @@ ATAX strictly separates workloads into two deterministic execution tracks:
 
 1. **Standard CI / Build / Lint / Test (`workload_type: "ci_standard"`)**
    - For automated builds, linting, typechecks, unit/integration tests, and release checks that do **not** require an interactive local machine:
-   - Priority order: **External CI** (**CircleCI**, **GitLab**, **Azure DevOps**, **Bitbucket**) → **GitHub Actions** (public repos) → **Connected ATAX Local Worker** (`local_daemon`, if CI is unavailable) → **Disposable `FMRL-*` public CI bridge** (last resort for private repos, with mandatory HTTP 404 teardown verification).
+   - Priority order: **External CI across all accounts** (**CircleCI**, **GitLab**, **Azure DevOps**, **Bitbucket**) → **Direct GitHub Actions** (public and private repos across healthy accounts) → **Connected ATAX Local Worker / Cloud Sandbox** → **Disposable `FMRL-*` public CI bridge** (**strict last-ditch effort / lowest preference only**, because creating a public repo, cloning a private repo, running CI, and deleting it risks GitHub account suspension).
    - **Never** consumes GitHub Codespaces core-hours for standard CI.
 
 2. **Local-Machine / CLI / Interactive Coding (`workload_type: "local_machine_cli"` or `requires_local_machine: true`)**
@@ -36,7 +36,7 @@ ATAX strictly separates GitHub into three independent execution planes:
 2. Claim task → `atax_github_codespace_create` → wait for `Available`.
 3. Connect via SSH execution bridge (`atax_github_codespace_exec`) or `gh codespace ssh` to edit files, install dependencies, build/lint/test, and debug.
 4. Commit/push/open PR, run CI via existing CI allocator, deploy preview, and persist execution evidence in Supabase.
-5. **Always delete (never stop-only)** via `atax_github_codespace_delete` (`verify_deletion: true`) and independently verify HTTP 404 — stopped Codespaces still consume the 15 GB-month storage quota. Use `atax_github_codespace_reconcile` to reap orphaned workspaces after interrupted runs.
+5. **Stop after work — NEVER delete immediately.** Call `atax_github_codespace_stop` when finished. ATAX enforces a **minimum 3-day (72-hour) retention age** before any Codespace can be deleted (`atax_github_codespace_delete` and `atax_github_codespace_reconcile` automatically block deletion for Codespaces younger than 3 days) to prevent GitHub account create-and-delete flags.
 
 ## Execution Planes & Rotation Order
 
