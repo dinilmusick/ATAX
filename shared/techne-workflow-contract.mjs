@@ -318,4 +318,169 @@ function readNestedPath(root, pathStr) {
   return cur;
 }
 
+/**
+ * Applies typed inputMapping or outputMapping for a nested Workflow invocation.
+ * Each mapping entry maps targetKey -> string sourcePath OR
+ * { source?: string, type?: string, required?: boolean, default?: any }.
+ */
+export function applyTypedPortMapping({
+  mapping,
+  sourceData,
+  fallbackData = undefined,
+  direction = 'input',
+  nodeId = 'workflow_invoke',
+}) {
+  if (!isObj(mapping) || Object.keys(mapping).length === 0) {
+    return fallbackData !== undefined ? fallbackData : sourceData;
+  }
+
+  const out = {};
+  const errors = [];
+
+  for (const [targetKey, spec] of Object.entries(mapping)) {
+    let sourcePath = targetKey;
+    let expectedType = 'any';
+    let required = false;
+    let hasDefault = false;
+    let defaultValue;
+
+    if (typeof spec === 'string') {
+      sourcePath = spec;
+    } else if (isObj(spec)) {
+      if (typeof spec.source === 'string' && spec.source.trim()) sourcePath = spec.source.trim();
+      else if (typeof spec.from === 'string' && spec.from.trim()) sourcePath = spec.from.trim();
+      if (typeof spec.type === 'string' && spec.type.trim()) expectedType = spec.type.trim();
+      required = Boolean(spec.required);
+      if (Object.prototype.hasOwnProperty.call(spec, 'default')) {
+        hasDefault = true;
+        defaultValue = spec.default;
+      }
+    } else {
+      errors.push(`Node "${nodeId}" ${direction}Mapping.${targetKey} must be a path string or mapping descriptor.`);
+      continue;
+    }
+
+    let val = readNestedPath(sourceData, sourcePath);
+    if (val === undefined && hasDefault) {
+      val = cloneSafe(defaultValue);
+    }
+
+    if (val === undefined) {
+      if (required) {
+        errors.push(`Node "${nodeId}" ${direction}Mapping.${targetKey} (from "${sourcePath}") is required but missing.`);
+      }
+      continue;
+    }
+
+    if (!matchesPortType(val, expectedType)) {
+      errors.push(
+        `Node "${nodeId}" ${direction}Mapping.${targetKey} expected type "${expectedType}", received "${val === null ? 'null' : Array.isArray(val) ? 'array' : typeof val}".`
+      );
+      continue;
+    }
+
+    out[targetKey] = val;
+  }
+
+  if (errors.length > 0) {
+    const err = new Error(errors.join(' '));
+    err.code = direction === 'output' ? 'WORKFLOW_OUTPUT_MAPPING_ERROR' : 'WORKFLOW_INPUT_MAPPING_ERROR';
+    err.mappingErrors = errors;
+    throw err;
+  }
+
+  return out;
+}
+
+export function validateWorkflowInvokeNode(node, { calleeWorkflow = null } = {}) {
+  const errors = [];
+  const warnings = [];
+  if (!isObj(node)) {
+    return { valid: false, errors: ['Workflow invocation node must be an object.'], warnings };
+  }
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '(unnamed)';
+  const targetId = getTargetWorkflowId(node);
+  if (!targetId) {
+    errors.push(`Workflow invocation node "${id}" requires targetWorkflowId (or subWorkflowId).`);
+  }
+
+  if (node.pinnedRevision !== undefined && node.pinnedRevision !== null) {
+    if (!Number.isInteger(node.pinnedRevision) || node.pinnedRevision < 1) {
+      errors.push(`Workflow invocation node "${id}" pinnedRevision must be a positive integer or null.`);
+    }
+  }
+
+  const validateMappingSpec = (mapping, label) => {
+    if (mapping === undefined || mapping === null) return;
+    if (!isObj(mapping)) {
+      errors.push(`Workflow invocation node "${id}" ${label} must be an object.`);
+      return;
+    }
+    for (const [k, spec] of Object.entries(mapping)) {
+      if (typeof spec === 'string') continue;
+      if (!isObj(spec)) {
+        errors.push(`Workflow invocation node "${id}" ${label}.${k} must be a string path or descriptor object.`);
+        continue;
+      }
+      if (spec.type !== undefined && !PORT_PRIMITIVE_TYPES.includes(spec.type)) {
+        errors.push(`Workflow invocation node "${id}" ${label}.${k} has invalid port type "${spec.type}".`);
+      }
+    }
+  };
+
+  validateMappingSpec(node.inputMapping, 'inputMapping');
+  validateMappingSpec(node.outputMapping, 'outputMapping');
+
+  if (calleeWorkflow) {
+    const calleeDef = calleeWorkflow.definition || calleeWorkflow;
+    const calleeInputSchema = calleeDef?.inputSchema || null;
+    if (isObj(calleeInputSchema) && isObj(calleeInputSchema.properties) && isObj(node.inputMapping)) {
+      for (const [key, spec] of Object.entries(node.inputMapping)) {
+        const declaredType = isObj(spec) ? spec.type : null;
+        const calleeProp = calleeInputSchema.properties[key];
+        if (declaredType && declaredType !== 'any' && calleeProp?.type && calleeProp.type !== 'any' && declaredType !== calleeProp.type) {
+          errors.push(
+            `Workflow invocation node "${id}" inputMapping.${key} type "${declaredType}" does not match callee inputSchema.${key} type "${calleeProp.type}".`
+          );
+        }
+      }
+    }
+    const calleeOutputSchema = calleeDef?.outputSchema || null;
+    if (isObj(calleeOutputSchema) && isObj(calleeOutputSchema.properties) && isObj(node.outputMapping)) {
+      for (const [key, spec] of Object.entries(node.outputMapping)) {
+        const declaredType = isObj(spec) ? spec.type : null;
+        const srcPath = typeof spec === 'string' ? spec : (spec?.source || spec?.from || key);
+        const topField = String(srcPath).split('.')[0];
+        const calleeProp = calleeOutputSchema.properties[topField];
+        if (declaredType && declaredType !== 'any' && calleeProp?.type && calleeProp.type !== 'any' && declaredType !== calleeProp.type) {
+          errors.push(
+            `Workflow invocation node "${id}" outputMapping.${key} type "${declaredType}" does not match callee outputSchema.${topField} type "${calleeProp.type}".`
+          );
+        }
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors, warnings };
+}
+
+/**
+ * Extracts all nested Workflow references from a Workflow definition.
+ */
+export function extractReferencedWorkflows(definition) {
+  const refs = [];
+  if (!isObj(definition) || !Array.isArray(definition.nodes)) return refs;
+  for (const node of definition.nodes) {
+    if (!isWorkflowInvokeNode(node)) continue;
+    const targetWorkflowId = getTargetWorkflowId(node);
+    if (!targetWorkflowId) continue;
+    refs.push({
+      nodeId: typeof node.id === 'string' ? node.id.trim() : '',
+      targetWorkflowId,
+      pinnedRevision: Number.isInteger(node.pinnedRevision) ? node.pinnedRevision : null,
+    });
+  }
+  return refs;
+}
+
 // __NEXT_CHUNK__
