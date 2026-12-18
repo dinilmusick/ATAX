@@ -1,5 +1,7 @@
 import {
+  WORKFLOW_ENTITY_KIND,
   CAPABILITY_WORKFLOW_ENTITY_KIND,
+  isWorkflowEntityKind,
   createCapabilityWorkflowReference,
   createGoalGraphCapabilityWorkflowNode,
 } from './capability-workflow-identity-contract.mjs';
@@ -329,7 +331,7 @@ export function certifyMigration(input, result) {
     if (wf.kind === 'task' || 'taskId' in wf || 'task_id' in wf) {
       errors.push(`Migrated workflow "${wf.id}" retains prohibited legacy task fields.`);
     }
-    if (wf.entityKind !== CAPABILITY_WORKFLOW_ENTITY_KIND) {
+    if (!isWorkflowEntityKind(wf.entityKind)) {
       errors.push(`Migrated workflow "${wf.id}" is missing canonical entityKind.`);
     }
   }
@@ -354,3 +356,5 @@ export function certifyMigration(input, result) {
     },
   };
 }
+
+export const migrateLegacyRecordsToWorkflows = migrateLegacyRecordsToCapabilityWorkflows;
