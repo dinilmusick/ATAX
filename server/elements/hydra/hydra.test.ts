@@ -21,6 +21,7 @@ import {
   createHydraService,
   HydraServiceError,
   InMemoryHydraStore,
+  SupabaseHydraStore,
 } from './service.ts';
 import {
   createHydraRouteRuntime,
@@ -647,4 +648,46 @@ test('HTTP /api/hydra/accounts consolidates Git, Bucket, Database, and Physical 
   const byCat = resp.body.byCategory as Record<string, unknown[]>;
   assert.equal(byCat.database.length, 2);
   assert.equal(byCat.bucket.length, 1);
+});
+
+test('SupabaseHydraStore and LiveGitHydraAdapter never invoke fetchImpl with class instance `this` (Cloudflare Workers Illegal invocation guard)', async () => {
+  const strictFetch = (async function (this: unknown) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+    }
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+
+  const store = new SupabaseHydraStore('https://example.supabase.co', 'svc_key_test', strictFetch);
+  const drives = await store.listDrives();
+  assert.deepEqual(drives, []);
+
+  const adapter = new LiveGitHydraAdapter(
+    { GH_KEY_MAIN: 'ghp_testtoken1234567890' },
+    strictFetch,
+    () => 'ghp_testtoken1234567890'
+  );
+  const probe = await adapter.probe({
+    id: 'sh_1',
+    driveId: 'hd_1',
+    layoutId: 'ly_1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    providerFamily: 'github',
+    accountAlias: 'MAIN',
+    credentialRef: 'vault:github:MAIN',
+    name: 'Git Shard',
+    capacityBytes: 1024,
+    usedBytes: 0,
+    enabled: true,
+    healthStatus: 'healthy',
+    config: { repository: 'dinilmusick/test-repo', branch: 'main' },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(probe.healthy, true);
 });
