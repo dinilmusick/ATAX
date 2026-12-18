@@ -24,7 +24,12 @@ import {
   defaultAccountRotatorState,
   applyRotatorStateToAccounts,
 } from './account-rotator.mjs';
-import { CODESPACES_FREE_TIER_QUOTA, estimateCoreHoursPerHour } from './github-codespaces.mjs';
+import {
+  CODESPACE_MIN_DELETE_AGE_DAYS,
+  CODESPACE_MIN_DELETE_AGE_HOURS,
+  CODESPACES_FREE_TIER_QUOTA,
+  estimateCoreHoursPerHour,
+} from './github-codespaces.mjs';
 import { CODESPACE_LIFECYCLE_STAGES } from './github-codespaces-lifecycle.mjs';
 
 /**
@@ -43,9 +48,11 @@ export const GITHUB_EXECUTION_PLANES = Object.freeze({
   github_codespaces: {
     id: 'github_codespaces',
     label: 'GitHub Codespaces',
+    element: 'ferna',
+    furnaceUnit: 'Furnace',
     capability: 'codespaces',
     role: 'interactive_cloud_development',
-    description: 'Independently provisioned Linux development computers with remote SSH/bridge execution, file editing, dependency installation, local servers, port forwarding, and mandatory DELETE + HTTP 404 cleanup.',
+    description: 'Independently provisioned Linux development computers inside Ferna/Furnace with remote SSH/bridge execution. Stop after work; never delete until at least 3 days (72 hours) old to protect GitHub accounts.',
     freeTierAllowance: CODESPACES_FREE_TIER_QUOTA,
     operations: [
       'atax_github_codespace_create',
@@ -61,10 +68,13 @@ export const GITHUB_EXECUTION_PLANES = Object.freeze({
   },
   github_fmrl: {
     id: 'github_fmrl',
-    label: 'GitHub Disposable FMRL Bridge',
+    label: 'GitHub Disposable FMRL Bridge (Last-Ditch Only)',
+    element: 'ferna',
+    furnaceUnit: 'Furnace',
     capability: 'ci_cd',
     role: 'disposable_private_ci_bridge',
-    description: 'Last-resort disposable public FMRL-* bridge for private-repository CI verification with mandatory 404 teardown; never an interactive development computer.',
+    lastResortOnly: true,
+    description: 'Absolute last-ditch (lowest preference) disposable public FMRL-* CI bridge inside Ferna/Furnace. Use ONLY after local workers, external CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket), and direct GitHub Actions across all configured accounts are unavailable or exhausted.',
     operations: ['atax_fmrl_create_run_dispose', 'atax_fmrl_get_status'],
   },
 });
@@ -722,9 +732,11 @@ export function buildCodespacesWorkspacePlan(
       note: 'Codespaces REST API manages lifecycle only; shell/file/port execution runs over the SSH execution bridge or gh codespace ssh.',
     },
     cleanupPolicy: {
-      strategy: 'delete_not_stop',
+      strategy: 'stop_after_work_delete_after_72h',
+      minDeleteAgeDays: CODESPACE_MIN_DELETE_AGE_DAYS,
+      minDeleteAgeHours: CODESPACE_MIN_DELETE_AGE_HOURS,
       requireIndependent404Verification: true,
-      reason: 'Stopped Codespaces still consume 15 GB-month storage quota.',
+      reason: 'Stop Codespaces after work and retain for at least 3 days (72 hours) before deleting to avoid triggering GitHub account create-and-delete flags.',
     },
     lifecycleStages: CODESPACE_LIFECYCLE_STAGES,
     mcpInvocations: selection.selected
@@ -748,13 +760,21 @@ export function buildCodespacesWorkspacePlan(
               action: 'exec',
             },
           },
-          deleteAndVerify: {
+          stopAfterWork: {
+            module: 'atax_module_settings',
+            operation: 'atax_github_codespace_stop',
+            input: {
+              account: selection.selected.alias,
+            },
+          },
+          deleteAfterMinAge: {
             module: 'atax_module_settings',
             operation: 'atax_github_codespace_delete',
             input: {
               account: selection.selected.alias,
               verify_deletion: true,
             },
+            note: 'Blocked until Codespace is at least 3 days (72 hours) old.',
           },
           reconcileOrphans: {
             module: 'atax_module_settings',
