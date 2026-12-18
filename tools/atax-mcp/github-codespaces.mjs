@@ -19,11 +19,18 @@ const API = 'https://api.github.com';
 const FULL_NAME = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const CODESPACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/;
 
+export const CODESPACE_MIN_DELETE_AGE_DAYS = 3;
+export const CODESPACE_MIN_DELETE_AGE_HOURS = CODESPACE_MIN_DELETE_AGE_DAYS * 24;
+export const CODESPACE_MIN_DELETE_AGE_MINUTES = CODESPACE_MIN_DELETE_AGE_HOURS * 60;
+export const CODESPACE_MIN_DELETE_AGE_MS = CODESPACE_MIN_DELETE_AGE_MINUTES * 60 * 1000;
+
 export const CODESPACES_FREE_TIER_QUOTA = Object.freeze({
   plan: 'personal_free',
   compute_core_hours_monthly: 120,
   storage_gb_month: 15,
   default_idle_timeout_minutes: 30,
+  min_delete_age_days: CODESPACE_MIN_DELETE_AGE_DAYS,
+  min_delete_age_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
   payment_card_required: false,
   separate_from_github_actions: true,
   two_core_approx_active_hours: 60,
@@ -33,6 +40,47 @@ export const CODESPACES_FREE_TIER_QUOTA = Object.freeze({
     'Repository access to source repository',
   ],
 });
+
+export function evaluateCodespaceDeleteEligibility(
+  codespace,
+  { nowMs = Date.now(), minAgeMs = CODESPACE_MIN_DELETE_AGE_MS } = {}
+) {
+  const effectiveMinAgeMs = Math.max(CODESPACE_MIN_DELETE_AGE_MS, Number(minAgeMs) || 0);
+  const createdAtRaw = codespace?.created_at || null;
+  const createdMs = createdAtRaw ? Date.parse(createdAtRaw) : NaN;
+  if (!Number.isFinite(createdMs)) {
+    return {
+      eligible: false,
+      created_at: createdAtRaw,
+      age_hours: null,
+      remaining_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
+      earliest_delete_at: null,
+      reason: 'codespace_created_at_unknown_cannot_verify_min_delete_age',
+    };
+  }
+  const ageMs = Math.max(0, nowMs - createdMs);
+  const ageHours = Number((ageMs / 3_600_000).toFixed(2));
+  const earliestDeleteAt = new Date(createdMs + effectiveMinAgeMs).toISOString();
+  if (ageMs < effectiveMinAgeMs) {
+    const remainingHours = Number(((effectiveMinAgeMs - ageMs) / 3_600_000).toFixed(2));
+    return {
+      eligible: false,
+      created_at: new Date(createdMs).toISOString(),
+      age_hours: ageHours,
+      remaining_hours: remainingHours,
+      earliest_delete_at: earliestDeleteAt,
+      reason: 'codespace_below_minimum_delete_age_72h',
+    };
+  }
+  return {
+    eligible: true,
+    created_at: new Date(createdMs).toISOString(),
+    age_hours: ageHours,
+    remaining_hours: 0,
+    earliest_delete_at: earliestDeleteAt,
+    reason: 'codespace_meets_minimum_delete_age_72h',
+  };
+}
 
 export function validateRepositoryName(repo) {
   const value = String(repo || '').trim();
@@ -249,7 +297,7 @@ export async function createCodespace({
     http_status: res.status,
     codespace: normalizeCodespace(res.data),
     quota_policy: CODESPACES_FREE_TIER_QUOTA,
-    cleanup_reminder: 'Delete Codespace after work via DELETE /user/codespaces/{name} and independently verify HTTP 404. Stopped Codespaces still consume 15 GB-month storage quota.',
+    cleanup_reminder: 'Stop the Codespace after work via atax_github_codespace_stop. Do NOT delete immediately: ATAX enforces a minimum 3-day (72-hour) retention age before deletion to protect GitHub accounts from create-and-delete abuse flags.',
   };
 }
 
@@ -331,7 +379,7 @@ export async function stopCodespace({ fetcher, token, name }) {
     name: safeName,
     http_status: res.status,
     codespace: normalizeCodespace(res.data),
-    storage_quota_warning: 'Stopped Codespaces still consume monthly storage quota (15 GB-month on Free tier). Prefer deleting disposable agent Codespaces after work.',
+    storage_quota_warning: 'Stopped Codespaces still consume monthly storage quota (15 GB-month on Free tier), but ATAX requires keeping Codespaces for at least 3 days (72 hours) after creation before deleting them to prevent GitHub account flags.',
   };
 }
 
@@ -384,8 +432,60 @@ export async function verifyCodespaceDeleted({ fetcher, token, name, maxAttempts
   };
 }
 
-export async function deleteCodespace({ fetcher, token, name, verifyDeletion = true, verifyAttempts = 4, verifyDelayMs = 250, sleepFn = null }) {
+export async function deleteCodespace({
+  fetcher,
+  token,
+  name,
+  verifyDeletion = true,
+  verifyAttempts = 4,
+  verifyDelayMs = 250,
+  sleepFn = null,
+  nowMs = Date.now(),
+  minAgeMs = CODESPACE_MIN_DELETE_AGE_MS,
+}) {
   const safeName = validateCodespaceName(name);
+  const inspected = await inspectCodespace({ fetcher, token, name: safeName });
+  if (!inspected.found) {
+    return {
+      operation: 'codespace_delete',
+      execution_plane: 'github_codespaces',
+      name: safeName,
+      delete_http_status: 404,
+      deleted: true,
+      blocked_by_min_age_policy: false,
+      cleanup_verified: true,
+      verification: {
+        verified: true,
+        http_status: 404,
+        name: safeName,
+        attempts: [{ attempt: 1, http_status: 404, state: null }],
+        reason: 'already_absent_http_404',
+      },
+    };
+  }
+
+  const eligibility = evaluateCodespaceDeleteEligibility(inspected.codespace, { nowMs, minAgeMs });
+  if (!eligibility.eligible) {
+    return {
+      operation: 'codespace_delete',
+      execution_plane: 'github_codespaces',
+      name: safeName,
+      delete_http_status: null,
+      deleted: false,
+      blocked_by_min_age_policy: true,
+      cleanup_verified: false,
+      min_delete_age_days: CODESPACE_MIN_DELETE_AGE_DAYS,
+      min_delete_age_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
+      created_at: eligibility.created_at,
+      age_hours: eligibility.age_hours,
+      remaining_hours: eligibility.remaining_hours,
+      earliest_delete_at: eligibility.earliest_delete_at,
+      recommended_action: 'atax_github_codespace_stop',
+      reason: `Codespace "${safeName}" cannot be deleted yet: GitHub account-safety policy requires waiting at least ${CODESPACE_MIN_DELETE_AGE_DAYS} days (${CODESPACE_MIN_DELETE_AGE_HOURS} hours) after creation before deletion. Stop the Codespace instead and retry deletion after ${eligibility.earliest_delete_at || '3 days'}.`,
+      verification: null,
+    };
+  }
+
   const url = `${API}/user/codespaces/${encodeURIComponent(safeName)}`;
   const res = await codespacesRequest(fetcher, url, token, { method: 'DELETE' });
 
