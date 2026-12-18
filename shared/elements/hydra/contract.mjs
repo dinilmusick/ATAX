@@ -1047,3 +1047,66 @@ export function mapVaultProviderToHydraProviders(vaultProviderId) {
   const keys = map[cleaned] || [];
   return keys.map((k) => HYDRA_PROVIDER_CATALOG[k]).filter(Boolean);
 }
+
+export const HYDRA_PRIMARY_DRIVE_ALIAS = 'primary';
+
+export const HYDRA_MANDATORY_INVARIANTS = Object.freeze({
+  primaryDriveRequired: true,
+  primaryDriveDeletable: false,
+  mirrorRequired: true,
+  workflowDefaultDrive: HYDRA_PRIMARY_DRIVE_ALIAS,
+});
+
+export function resolveMandatoryDriveAlias(driveId) {
+  const cleaned = typeof driveId === 'string' ? driveId.trim() : '';
+  if (!cleaned || cleaned.toLowerCase() === 'main' || cleaned.toLowerCase() === 'default' || cleaned.toLowerCase() === 'primary') {
+    return HYDRA_PRIMARY_DRIVE_ALIAS;
+  }
+  return cleaned;
+}
+
+/**
+ * Evaluates mandatory primary-drive + mandatory provider-independent mirror compliance.
+ * Every active primary shard category must have at least one enabled mirror shard on an
+ * independent provider family (H1) so ATAX workflows always operate on a protected main drive.
+ */
+export function evaluateMandatoryMirrorCompliance(primaryShards = [], mirrorShards = []) {
+  const activePrimary = (primaryShards || []).filter((s) => s && s.enabled !== false);
+  const activeMirror = (mirrorShards || []).filter((s) => s && s.enabled !== false);
+  const primaryCategories = Array.from(new Set(activePrimary.map((s) => s.category).filter(Boolean)));
+  const mirrorCategories = new Set(activeMirror.map((s) => s.category).filter(Boolean));
+  const coveredMirrorCategories = primaryCategories.filter((c) => mirrorCategories.has(c));
+  const missingMirrorCategories = primaryCategories.filter((c) => !mirrorCategories.has(c));
+  const independence = validateProviderIndependence(activePrimary, activeMirror);
+
+  const warnings = [];
+  if (activePrimary.length === 0) {
+    warnings.push({
+      code: 'MANDATORY_PRIMARY_SHARDS_MISSING',
+      severity: 'error',
+      message: 'Mandatory Primary Hydrive has no enabled primary shards configured.',
+    });
+  }
+  for (const category of missingMirrorCategories) {
+    warnings.push({
+      code: 'MANDATORY_MIRROR_MISSING',
+      severity: 'warning',
+      category,
+      message: `Mandatory mirror shard missing for primary "${category}" category; add an independent ${category} mirror shard to achieve full mirror compliance.`,
+    });
+  }
+
+  return {
+    primaryDriveRequired: true,
+    primaryDriveDeletable: false,
+    mirrorRequired: true,
+    hasPrimaryShards: activePrimary.length > 0,
+    hasMirrorShards: activeMirror.length > 0,
+    providerIndependent: independence.independent,
+    primaryCategories,
+    coveredMirrorCategories,
+    missingMirrorCategories,
+    compliant: activePrimary.length > 0 && missingMirrorCategories.length === 0 && independence.independent,
+    warnings,
+  };
+}
