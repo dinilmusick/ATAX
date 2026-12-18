@@ -1,6 +1,8 @@
 import {
+  HYDRA_AUTO_BACKUP_POLICY,
   HYDRA_CATEGORIES,
   assertNoHydraCredentials,
+  computeDeterministicAnalogousLinks,
   classifyHydraAsset,
   computeHydraCapacitySummary,
   evaluateMandatoryMirrorCompliance,
@@ -205,6 +207,7 @@ async function hydraOverview(args, ctx) {
   const mirrorShards = shards.filter((s) => s.role === 'mirror');
   const independence = validateProviderIndependence(primaryShards, mirrorShards);
   const mandatoryPolicy = evaluateMandatoryMirrorCompliance(primaryShards, mirrorShards);
+  const analogousLinks = computeDeterministicAnalogousLinks(primaryShards, mirrorShards, drive?.drive_id || '');
   const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
 
   let connectedStorageAccounts = [];
@@ -251,6 +254,9 @@ async function hydraOverview(args, ctx) {
     shards,
     independence,
     mandatoryPolicy,
+    autoBackup: HYDRA_AUTO_BACKUP_POLICY,
+    shardLinks: analogousLinks.links,
+    unlinkedPrimaryShards: analogousLinks.unlinkedPrimaryShards,
     primaryDriveEnforced: true,
     capacity,
     connectedStorageAccounts,
