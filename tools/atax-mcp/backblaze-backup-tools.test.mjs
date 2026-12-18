@@ -174,5 +174,5 @@ test('backupGithubAccountToB2 handles suspended 403 GitHub account gracefully', 
   assert.equal(res.ok, false);
   assert.equal(res.status, 'account_unavailable');
   assert.equal(res.http_status, 403);
-  assert.equal(backblazeBackupTools.length, 4);
+  assert.equal(backblazeBackupTools.length, 5);
 });
