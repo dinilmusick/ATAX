@@ -15,6 +15,7 @@ import {
   classifyHydraAsset,
   computeHydraCapacitySummary,
   computeNextSyncAt,
+  evaluateMandatoryMirrorCompliance,
   HYDRA_CATEGORIES,
   HYDRA_PROVIDER_CATALOG,
   mapLogicalPathToBackendKey,
@@ -27,6 +28,7 @@ import {
   type HydraCategory,
   type HydraIndependenceReport,
   type HydraLayoutRole,
+  type HydraMandatoryMirrorCompliance,
   type HydraSensitivity,
   type HydraShardRecord,
   type HydraSyncScheduleMode,
@@ -45,6 +47,9 @@ export interface HydraDriveRecord {
   driveId: string;
   ownerSubject: string;
   name: string;
+  isPrimary?: boolean;
+  isMandatory?: boolean;
+  mirrorRequired?: boolean;
   status: 'healthy' | 'degraded' | 'unconfigured' | 'blocked' | 'syncing';
   syncScheduleMode: HydraSyncScheduleMode;
   syncIntervalMinutes: number;
@@ -218,6 +223,7 @@ export interface HydraOverview {
     mirror: HydraShardRecord[];
   };
   independence: HydraIndependenceReport;
+  mandatoryPolicy: HydraMandatoryMirrorCompliance;
   capacity: HydraCapacitySummary;
   folders: HydraFolderRecord[];
   assets: HydraAssetRecord[];
@@ -456,7 +462,7 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
 
   async getDriveByOwner(ownerSubject: string): Promise<HydraDriveRecord | null> {
     const rows = await this.request<Record<string, any>[]>('hydra_drives', {
-      query: `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=updated_at.desc&limit=1`,
+      query: `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=is_primary.desc,updated_at.desc&limit=1`,
     });
     return rows[0] ? mapDriveRow(rows[0]) : null;
   }
@@ -469,6 +475,9 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         drive_id: drive.driveId,
         owner_subject: drive.ownerSubject,
         name: drive.name,
+        is_primary: drive.isPrimary ?? true,
+        is_mandatory: drive.isMandatory ?? true,
+        mirror_required: drive.mirrorRequired ?? true,
         status: drive.status,
         sync_schedule_mode: drive.syncScheduleMode,
         sync_interval_minutes: drive.syncIntervalMinutes,
@@ -765,7 +774,10 @@ function mapDriveRow(r: Record<string, any>): HydraDriveRecord {
   return {
     driveId: r.drive_id,
     ownerSubject: r.owner_subject,
-    name: r.name,
+    name: r.name || 'Primary Hydrive',
+    isPrimary: r.is_primary !== undefined ? Boolean(r.is_primary) : true,
+    isMandatory: r.is_mandatory !== undefined ? Boolean(r.is_mandatory) : true,
+    mirrorRequired: r.mirror_required !== undefined ? Boolean(r.mirror_required) : true,
     status: r.status,
     syncScheduleMode: r.sync_schedule_mode,
     syncIntervalMinutes: Number(r.sync_interval_minutes ?? 1440),
@@ -1002,7 +1014,10 @@ export class HydraService {
       drive = await this.store.saveDrive({
         driveId: makeId('hdrv'),
         ownerSubject: cleanOwner,
-        name: 'Hydrive',
+        name: 'Primary Hydrive',
+        isPrimary: true,
+        isMandatory: true,
+        mirrorRequired: true,
         status: 'unconfigured',
         syncScheduleMode: 'daily',
         syncIntervalMinutes: 1440,
@@ -1012,8 +1027,26 @@ export class HydraService {
         nextSyncAt: computeNextSyncAt('daily', 1440, this.nowFn()),
         activeSyncLeaseId: null,
         activeSyncLeaseExpiresAt: null,
-        metadata: {},
+        metadata: {
+          mandatory_primary: true,
+          mandatory_mirror: true,
+          default_workflow_drive: true,
+        },
         createdAt: now,
+        updatedAt: now,
+      });
+    } else if (drive.isPrimary !== true || drive.isMandatory !== true || drive.mirrorRequired !== true) {
+      drive = await this.store.saveDrive({
+        ...drive,
+        isPrimary: true,
+        isMandatory: true,
+        mirrorRequired: true,
+        metadata: {
+          ...(drive.metadata || {}),
+          mandatory_primary: true,
+          mandatory_mirror: true,
+          default_workflow_drive: true,
+        },
         updatedAt: now,
       });
     }
@@ -1043,6 +1076,30 @@ export class HydraService {
       });
     }
     return { drive, primaryLayout, mirrorLayout };
+  }
+
+  async maintainPrimaryDrive(ownerSubject: string): Promise<{
+    drive: HydraDriveRecord;
+    primaryLayout: HydraLayoutRecord;
+    mirrorLayout: HydraLayoutRecord;
+    mandatoryPolicy: HydraMandatoryMirrorCompliance;
+  }> {
+    const { drive, primaryLayout, mirrorLayout } = await this.ensureDrive(ownerSubject);
+    const shards = await this.store.listShards(drive.driveId);
+    const primaryShards = shards.filter((s) => s.role === 'primary');
+    const mirrorShards = shards.filter((s) => s.role === 'mirror');
+    const mandatoryPolicy = evaluateMandatoryMirrorCompliance(primaryShards, mirrorShards);
+    return { drive, primaryLayout, mirrorLayout, mandatoryPolicy };
+  }
+
+  async deleteDrive(ownerSubject: string): Promise<never> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    throw new HydraServiceError(
+      `Cannot delete mandatory Primary Hydrive "${drive.name}" (${drive.driveId}) — ATAX requires a primary Hydrive with a mandatory mirror to be maintained during all operations.`,
+      'MANDATORY_PRIMARY_DRIVE',
+      409,
+      { driveId: drive.driveId, isPrimary: true, isMandatory: true, mirrorRequired: true }
+    );
   }
 
   private async discoverAccounts(): Promise<HydraConnectedAccountOption[]> {
@@ -1112,11 +1169,15 @@ export class HydraService {
     const primaryShards = allShards.filter((s) => s.role === 'primary');
     const mirrorShards = allShards.filter((s) => s.role === 'mirror');
     const independence = validateProviderIndependence(primaryShards, mirrorShards);
+    const mandatoryPolicy = evaluateMandatoryMirrorCompliance(primaryShards, mirrorShards);
     const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
 
     const warnings: HydraOverview['warnings'] = [];
     for (const v of independence.violations) {
       warnings.push({ code: v.code, severity: 'error', message: v.message });
+    }
+    for (const mw of mandatoryPolicy.warnings) {
+      warnings.push(mw);
     }
     for (const w of capacity.warnings) {
       warnings.push({ code: w.code, severity: w.severity, message: w.message, category: w.category });
@@ -1164,6 +1225,7 @@ export class HydraService {
       layouts: { primary: primaryLayout, mirror: mirrorLayout },
       shards: { primary: primaryShards, mirror: mirrorShards },
       independence,
+      mandatoryPolicy,
       capacity,
       folders,
       assets,
