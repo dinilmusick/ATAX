@@ -704,7 +704,7 @@ export function ProvidersAccountsView({
         </>
       ) : (
         <div className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm text-xs text-[#A89688]">
-          Unlock the instance passkey above to register accounts, probe identities, and inspect live quota balances.
+          Sign in to register accounts, probe identities, and inspect live quota balances.
         </div>
       )}
     </div>
