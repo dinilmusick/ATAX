@@ -463,12 +463,14 @@ export function BrowserWorkspaceView({
           <ShieldAlert className="w-5 h-5 text-[var(--atax-theme-accent)] shrink-0 mt-0.5" />
           <div>
             <h2 className="font-display text-sm uppercase tracking-wider font-semibold">
-              Authenticated Browser Workspace Locked
+              Session Expired
             </h2>
             <p className="text-xs text-[var(--atax-theme-text-muted)] mt-1">
-              Unlock your ATAX Settings session with the instance passkey to inspect active browser sessions,
-              open short-lived Live Views, and complete human-in-the-loop handoffs.
+              Your ATAX login session has expired. Reload the page to sign back in and resume browser sessions.
             </p>
+            <Button variant="secondary" className="mt-3" onClick={() => window.location.reload()}>
+              Reload to Sign In
+            </Button>
           </div>
         </div>
       </Surface>
