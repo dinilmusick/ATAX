@@ -1,5 +1,22 @@
 export const FERNA_SHARD_CATEGORIES = Object.freeze(['ci', 'container', 'worker']);
 
+export const FERNA_FMRL_POLICY = Object.freeze({
+  element: 'ferna',
+  unitName: 'Furnace',
+  fmrlIncludedInFurnace: true,
+  disposablePublicBridgePolicy: 'last_resort_only',
+  ciPreferenceOrder: Object.freeze([
+    'local_runtime',
+    'external_ci',
+    'github_actions_direct',
+    'fmrl_disposable_public_bridge',
+  ]),
+  codespaceMinDeleteAgeDays: 3,
+  codespaceMinDeleteAgeHours: 72,
+  codespaceMinDeleteAgeMinutes: 4320,
+  codespaceLifecycleStrategy: 'stop_after_work_delete_after_72h',
+});
+
 export const FERNA_FURNACE_STATUSES = Object.freeze([
   'ready',
   'building',
@@ -56,6 +73,17 @@ export const FERNA_PROVIDER_CATALOG = Object.freeze({
     supportsDualUse: false,
     description: 'Hybrid CI pipelines across cloud and self-hosted agents.',
   }),
+  fmrl_bridge: Object.freeze({
+    id: 'fmrl_bridge',
+    label: 'FMRL Public CI Bridge (Last Resort)',
+    category: 'ci',
+    vaultProviders: Object.freeze(['github']),
+    defaultUnit: 'runs',
+    supportsDualUse: false,
+    lastResortOnly: true,
+    preferenceRank: 999,
+    description: 'Last-ditch disposable public FMRL-* CI bridge inside Furnace. Lowest preference — only use after external CI and direct GitHub Actions across all accounts are exhausted.',
+  }),
   docker: Object.freeze({
     id: 'docker',
     label: 'Docker Engine',
@@ -72,7 +100,7 @@ export const FERNA_PROVIDER_CATALOG = Object.freeze({
     vaultProviders: Object.freeze(['github', 'codespaces']),
     defaultUnit: 'core_hours',
     supportsDualUse: false,
-    description: 'Cloud dev containers for editing and compiling code.',
+    description: 'Cloud dev containers for editing and compiling code. Stop after work; minimum 3-day (72h) age enforced before deletion.',
   }),
   gitpod: Object.freeze({
     id: 'gitpod',
@@ -145,6 +173,7 @@ export function normalizeFernaProvider(rawProvider, categoryHint = null) {
   if (!key) return null;
   if (FERNA_PROVIDER_CATALOG[key]) return key;
   if (key === 'github') return categoryHint === 'container' ? 'codespaces' : 'github_actions';
+  if (key === 'fmrl' || key === 'github_fmrl' || key === 'fmrl_bridge') return 'fmrl_bridge';
   if (key === 'gitlab') return 'gitlab_ci';
   if (key === 'dockerhub') return 'docker';
   if (key === 'remote' || key === 'local_worker' || key === 'remote_worker') return 'atax_remote';
