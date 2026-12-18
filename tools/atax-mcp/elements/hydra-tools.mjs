@@ -9,6 +9,10 @@ import {
   mapLogicalPathToBackendKey,
   resolveMandatoryDriveAlias,
   mapVaultProviderToHydraProviders,
+  buildHydraAssetLinks,
+  classifyHydraAssetKind,
+  deriveHydraAssetTags,
+  searchHydraAssets,
   validateProviderIndependence,
 } from '../../../shared/elements/hydra/contract.mjs';
 
@@ -624,6 +628,54 @@ const shardCategoryProp = {
     'Optional explicit Hydrive shard category (git for code/docs, bucket for media/binaries, database for structured DB/tabular data, physical for private/local-only). Omit for automatic classification.',
 };
 
+
+async function hydraAssetSearch(args, ctx) {
+  if (typeof ctx?.hydraExecutor === 'function') {
+    return ctx.hydraExecutor({ operation: 'search', ...args });
+  }
+  const owner = resolveOwnerSubject(ctx, args);
+  const { drive, shards } = await loadDriveAndShards(ctx, owner);
+  if (!drive) {
+    return { ok: true, operation: 'hydra_asset_search', driveId: null, query: String(args?.query || ''), total: 0, hits: [] };
+  }
+  const rows = await supabaseRest(
+    ctx,
+    `hydra_assets?drive_id=eq.${encodeURIComponent(drive.drive_id)}&order=updated_at.desc&limit=500`
+  );
+  const assets = (Array.isArray(rows) ? rows : []).map((r) => ({
+    assetId: r.asset_id,
+    driveId: r.drive_id,
+    logicalPath: r.logical_path,
+    filename: r.filename,
+    mimeType: r.mime_type,
+    sizeBytes: Number(r.size_bytes ?? 0),
+    classificationCategory: r.classification_category,
+    protectionStatus: r.protection_status,
+    primaryShardId: r.primary_shard_id,
+    primaryObjectKey: r.primary_object_key,
+    mirrorShardId: r.mirror_shard_id,
+    mirrorObjectKey: r.mirror_object_key,
+    sha256Checksum: r.sha256_checksum,
+    metadata: r.metadata || {},
+    updatedAt: r.updated_at,
+  }));
+  const hits = searchHydraAssets(assets, shards, {
+    query: args?.query || '',
+    category: args?.shard_category || null,
+    shardId: args?.shard_id || null,
+    tags: Array.isArray(args?.tags) ? args.tags : [],
+    limit: args?.limit || 25,
+  });
+  return {
+    ok: true,
+    operation: 'hydra_asset_search',
+    driveId: drive.drive_id,
+    query: String(args?.query || ''),
+    total: hits.length,
+    hits,
+  };
+}
+
 export const hydraTools = [
   tool(
     'atax_hydra_overview',
@@ -681,6 +733,21 @@ export const hydraTools = [
       owner_subject: { type: 'string', maxLength: 128 },
     }),
     hydraAssetList
+  ),
+  tool(
+    'atax_hydra_asset_search',
+    'Fuzzy and similarity search across Hydrive assets (documents, folders/repos, scripts, media) returning ranked hits with Primary and Mirror storage links and tags.',
+    'atax:hydra:read',
+    schema({
+      drive_id: { type: 'string', maxLength: 128 },
+      query: { type: 'string', maxLength: 256, description: 'Fuzzy or semantic search query (e.g. "resume", "my-app repo", "deploy script").' },
+      shard_category: shardCategoryProp,
+      shard_id: { type: 'string', maxLength: 128 },
+      tags: { type: 'array', items: { type: 'string', maxLength: 48 } },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      owner_subject: { type: 'string', maxLength: 128 },
+    }),
+    hydraAssetSearch
   ),
   tool(
     'atax_hydra_asset_delete',
