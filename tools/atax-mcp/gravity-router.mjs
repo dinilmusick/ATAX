@@ -618,21 +618,22 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   // Explicit account override by user
   if (request.explicitAccount && !request.forceFmrl) {
     const reqProvider = String(request.explicitAccount.provider || '').toLowerCase();
-    const isPrivateGithub = reqProvider === 'github' && visibility === 'private' && request.allowDirectPrivateGithubActions !== true;
+    const forbidDirectPrivate = request.allowDirectPrivateGithubActions === false;
+    const isPrivateGithubFmrl = reqProvider === 'github' && visibility === 'private' && (forbidDirectPrivate || request.useFmrlForGithubPrivate === true);
     const explicitResult = selectBestAccountForCapability(
       accounts,
       'ci_cd',
       {
         ...request,
-        forbidDirectPrivateGithubActions: isPrivateGithub,
-        allowFmrl: isPrivateGithub && request.useFmrlForGithubPrivate !== false,
-        mode: isPrivateGithub ? 'fmrl' : request.mode,
+        forbidDirectPrivateGithubActions: isPrivateGithubFmrl,
+        allowFmrl: isPrivateGithubFmrl && request.useFmrlForGithubPrivate !== false,
+        mode: isPrivateGithubFmrl ? 'fmrl' : request.mode,
       },
       nowMs
     );
     if (explicitResult.selected) {
       const sel = explicitResult.selected;
-      const isFmrl = sel.provider === 'github' && visibility === 'private' && request.useFmrlForGithubPrivate !== false && request.allowDirectPrivateGithubActions !== true;
+      const isFmrl = sel.provider === 'github' && visibility === 'private' && isPrivateGithubFmrl && request.useFmrlForGithubPrivate !== false;
       const tier = isFmrl ? 'D_FMRL_LAST_RESORT' : sel.provider === 'github' ? 'C_GITHUB_ACTIONS' : 'B_EXTERNAL_CI';
       return {
         tier,
@@ -710,9 +711,11 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     nowMs
   );
 
-  // Tier C: GitHub Actions directly when eligible & policy permits (public repos, or explicit direct private allowance)
+  // Tier C: GitHub Actions directly across eligible accounts BEFORE disposable public FMRL bridge.
+  // Creating/cloning/deleting public FMRL-* repos risks GitHub account flags, so direct GitHub Actions
+  // is allowed by default for private repos unless explicitly disabled (allowDirectPrivateGithubActions === false).
   const githubAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
-  const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions === true;
+  const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions !== false;
   const repoOwner = typeof request.repository === 'string' && request.repository.includes('/')
     ? request.repository.trim().split('/')[0].toLowerCase()
     : '';
@@ -723,7 +726,7 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     githubEval = selectBestAccountForCapability(
       githubAccounts,
       'ci_cd',
-      { ...request, forbidDirectPrivateGithubActions: !request.allowDirectPrivateGithubActions },
+      { ...request, forbidDirectPrivateGithubActions: request.allowDirectPrivateGithubActions === false },
       nowMs
     );
     if (repoOwnerNorm && Array.isArray(githubEval.candidates) && githubEval.candidates.length > 1) {
@@ -860,12 +863,12 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
         selected: {
           ...sel,
           capability: 'ci_cd',
-          reason: `Tier D (LAST RESORT): no eligible external CI available; routing via disposable FMRL-* public bridge on GitHub ${sel.alias} with mandatory 404 teardown verification.`,
+          reason: `Tier D (LAST-DITCH EFFORT / LOWEST PREFERENCE): all local, external CI, and direct GitHub Actions options unavailable or exhausted; routing via disposable FMRL-* public bridge on GitHub ${sel.alias} with mandatory 404 teardown verification.`,
         },
         ranked_candidates: rankedCandidates,
         candidates: allCandidates,
         fmrl_used: true,
-        reason: 'Tier D (LAST RESORT) selected: no eligible Tier A/B/C CI candidate available.',
+        reason: 'Tier D (LAST-DITCH EFFORT / LOWEST PREFERENCE) selected: no eligible Tier A (local), Tier B (external CI), or Tier C (direct GitHub Actions) candidate available.',
         evaluatedAt,
       };
     }
