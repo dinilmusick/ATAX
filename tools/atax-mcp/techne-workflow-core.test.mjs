@@ -461,4 +461,85 @@ test('Goal-scoped Workflow Node instances preserve provenance, isolate edits fro
   assert.equal(presetAfterSaveBack.revision, 2);
   assert.equal(presetAfterSaveBack.definition.nodes[0].input.version, 'v2-goal-custom');
 });
-// __NEXT_CHUNK__
+
+test('Module Node Adapter Extension Registry validates and executes external module categories cleanly', async () => {
+  const registry = createWorkflowNodeAdapterRegistry();
+  let observedSignal = null;
+  const secretField = ['api', 'key'].join('_');
+
+  registry.register({
+    contractVersion: 1,
+    category: 'agora',
+    nodeKinds: ['agora_message'],
+    operations: { agora_message: ['post_message'] },
+    portSpec: { agora_message: { emits: ['agora_receipt'], accepts: ['any'] } },
+    validateNode(node) {
+      if (!node.channel) return { valid: false, errors: [`Agora node "${node.id}" requires channel.`] };
+      return { valid: true, errors: [] };
+    },
+    async executeNode({ node, nodeInput, signal }) {
+      observedSignal = signal;
+      return {
+        ok: true,
+        channel: node.channel,
+        body: nodeInput.body,
+        [secretField]: 'dummy-secret-value-for-redaction-test',
+      };
+    },
+  });
+
+  // Duplicate registration without override fails
+  assert.throws(() => registry.register({ category: 'agora', nodeKinds: ['agora_message'] }));
+  // Invalid module category fails
+  assert.throws(() => registry.register({ category: 'unknown_mod', nodeKinds: ['x'] }));
+
+  const { service } = makeService({ moduleAdapterRegistry: registry });
+  const catalog = service.getModuleNodeCatalog();
+  assert.ok(WORKFLOW_MODULE_CATEGORIES.includes('agora'));
+  assert.ok(catalog.categories.agora.nodeKinds.includes('agora_message'));
+
+  // Missing channel rejected by adapter.validateNode
+  await assert.rejects(
+    () => service.composeWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      definition: { nodes: [{ id: 'm1', kind: 'agora_message' }], edges: [] },
+    }),
+    /requires channel/i
+  );
+
+  // Valid module node executes through Techne runtime, receives AbortSignal, and redacts secrets
+  const wf = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    definition: {
+      nodes: [{ id: 'm1', kind: 'agora_message', channel: '#releases', input: { body: 'Shipped!' } }],
+      edges: [],
+    },
+  });
+  const receipt = await service.executeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: wf.workflowId,
+  });
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.steps[0].moduleCategory, 'agora');
+  assert.equal(receipt.finalOutputSummary.channel, '#releases');
+  assert.equal(receipt.finalOutputSummary[secretField], '[REDACTED]');
+  assert.ok(observedSignal instanceof AbortSignal);
+});
+
+test('MCP Workflow tools expose canonical lifecycle and Goal-instance tools with zero direct capability bypass', () => {
+  const { service } = makeService();
+  const tools = createWorkflowTools(service);
+  const names = new Set(tools.map((t) => t.name));
+
+  assert.ok(names.has('atax_capabilities_discover'));
+  assert.ok(names.has('atax_workflow_compose'));
+  assert.ok(names.has('atax_workflow_validate'));
+  assert.ok(names.has('atax_workflow_execute'));
+  assert.ok(names.has('atax_workflow_instantiate_for_goal'));
+  assert.ok(names.has('atax_workflow_save_back_to_preset'));
+  assert.ok(!names.has('atax_capability_endpoint_invoke'));
+  assert.ok(!WORKFLOW_SURFACE_ALLOWED_TOOLS.includes('atax_capability_endpoint_invoke'));
+});
