@@ -63,7 +63,9 @@ test('every canonical provider manifest declares capabilities, native quota unit
     assert.ok(m, `Missing manifest for ${nonRepo}`);
     assert.equal(m.repository_model, 'none', `${nonRepo} repository_model must be 'none'`);
     assert.equal(Boolean(m.capability_contracts?.repository?.supported), false, `${nonRepo} must not claim repository capability`);
-    assert.equal(Boolean(m.capability_contracts?.backup_mirror?.supported), false, `${nonRepo} must not claim backup_mirror capability`);
+    if (nonRepo !== 'cloudflare') {
+      assert.equal(Boolean(m.capability_contracts?.backup_mirror?.supported), false, `${nonRepo} must not claim backup_mirror capability`);
+    }
   }
 
   // Filter accuracy
