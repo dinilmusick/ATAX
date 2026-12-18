@@ -223,8 +223,29 @@ export async function dispatchHydraRequest(
         syncScheduleMode: typeof body.syncScheduleMode === 'string' ? (body.syncScheduleMode as any) : undefined,
         syncIntervalMinutes: body.syncIntervalMinutes !== undefined ? Number(body.syncIntervalMinutes) : undefined,
         tombstoneRetentionDays: body.tombstoneRetentionDays !== undefined ? Number(body.tombstoneRetentionDays) : undefined,
+        autoBackupEnabled: typeof body.autoBackupEnabled === 'boolean' ? body.autoBackupEnabled : undefined,
       });
       return safeResponse(200, { ok: true, drive });
+    }
+
+    if (url.pathname === '/api/hydra/links' && method === 'GET') {
+      const linkState = await runtime.service.syncAnalogousShardLinks(owner);
+      return safeResponse(200, { ok: true, ...linkState });
+    }
+
+    if (url.pathname === '/api/hydra/links/replicate' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra linked replication request');
+      const result = await runtime.service.replicateLinkedMutation(owner, {
+        primaryShardId: String(body.primaryShardId || '').trim(),
+        logicalPath: String(body.logicalPath || '').trim(),
+        operation: body.operation === 'delete' ? 'delete' : 'write',
+        content: typeof body.content === 'string' ? body.content : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      return safeResponse(200, { ok: true, ...result });
     }
 
     if (url.pathname === '/api/hydra/shards' && method === 'POST') {
