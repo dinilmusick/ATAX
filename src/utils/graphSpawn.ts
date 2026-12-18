@@ -426,7 +426,7 @@ export function getCompatibleSpawnOptions(params: {
         label: wf.name,
         subtitle: wf.description
           ? (wf.description.length > 50 ? `${wf.description.slice(0, 48)}...` : wf.description)
-          : 'Capability workflow',
+          : 'Workflow',
         accentColor: '#A78BFA',
         targetWorkflowId: wf.id,
         newNodeHandleId: 'out-cap:capabilities',
@@ -449,7 +449,7 @@ export function getCompatibleSpawnOptions(params: {
         id: 'wf-opt-generic',
         category: 'workflow',
         actionType: 'spawn_attached_workflow',
-        label: 'Attach Capability Workflow...',
+        label: 'Attach Workflow...',
         subtitle: 'Connect workflow to input',
         accentColor: '#A78BFA',
         newNodeHandleId: 'out-cap:capabilities',

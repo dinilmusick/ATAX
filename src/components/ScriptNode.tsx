@@ -93,7 +93,7 @@ export const ScriptNode = React.memo(function ScriptNode({
             id="in-cap:capabilities"
             type="target"
             position={Position.Left}
-            title="Capability / Capability Workflow Input (Code-Mode bindings)"
+            title="Capability / Workflow Input (Code-Mode bindings)"
             style={{
               top: '80%',
               backgroundColor: HANDLE_ROLE_COLORS.capabilities,

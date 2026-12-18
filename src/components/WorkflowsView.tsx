@@ -41,6 +41,8 @@ import {
   StickyNote,
   Terminal,
   Trash2,
+  GitFork,
+  Layers,
   Workflow,
   X,
 } from 'lucide-react';
@@ -151,6 +153,25 @@ import {
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { DeletableEdge } from './DeletableEdge';
 import { useATAXTheme } from '../theme/ATAXTheme';
+import {
+  discoverWorkflowModuleCatalog,
+  type DiscoveredWorkflowOperation,
+} from '../utils/workflowModuleCatalog';
+import {
+  evaluateWorkflowGraphValidation,
+  type ValidatableWorkflowNode,
+} from '../utils/workflowValidationUx';
+import {
+  instantiateWorkflowForGoal,
+  isGoalWorkflowInstance,
+  isReusableWorkflow,
+  markGoalInstanceModified,
+  promoteGoalInstanceToNewReusableWorkflow,
+  saveGoalInstanceBackToPreset,
+  type WorkflowGraphSnapshot,
+} from '../utils/workflowInstanceModel';
+import { WorkflowModulePalette } from './WorkflowModulePalette';
+import { WorkflowValidationBar } from './WorkflowValidationBar';
 
 interface WorkflowsViewProps {
   refreshTick?: number;
@@ -333,6 +354,8 @@ interface WorkflowCanvasProps {
   onNavigateToTrailIndex: (index: number) => void;
   onOpenSubWorkflow: (targetWorkflowId: string) => void;
   onUpdateWorkflow: (updated: WorkflowDefinition) => void;
+  onSaveBackToPreset?: (instanceSnapshot: WorkflowGraphSnapshot) => void;
+  onPromoteToNewReusable?: (instanceSnapshot: WorkflowGraphSnapshot) => void;
 }
 
 function WorkflowCanvas({
@@ -344,6 +367,8 @@ function WorkflowCanvas({
   onNavigateToTrailIndex,
   onOpenSubWorkflow,
   onUpdateWorkflow,
+  onSaveBackToPreset,
+  onPromoteToNewReusable,
 }: WorkflowCanvasProps) {
   const scopeKey = `workflow:${workflow.id}`;
   const { screenToFlowPosition, fitView, setViewport, getViewport } = useReactFlow();
@@ -546,6 +571,7 @@ function WorkflowCanvas({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [addCapOpen, setAddCapOpen] = useState(false);
   const [addWorkflowOpen, setAddWorkflowOpen] = useState(false);
+  const [modulePaletteOpen, setModulePaletteOpen] = useState(false);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const initializedViewportScopeRef = useRef<string | null>(null);
@@ -1606,6 +1632,266 @@ function WorkflowCanvas({
     );
   };
 
+  const discoveredModuleCatalog = useMemo(
+    () =>
+      discoverWorkflowModuleCatalog({
+        capabilities,
+        workflows: allWorkflows,
+        currentWorkflowId: workflow.id,
+        allSubWorkflowNodes: allSubWorkflowNodesLive,
+      }),
+    [allSubWorkflowNodesLive, allWorkflows, capabilities, workflow.id]
+  );
+
+  const validatableNodes = useMemo<ValidatableWorkflowNode[]>(() => {
+    const list: ValidatableWorkflowNode[] = [];
+    for (const cn of capNodes) {
+      const cap = capabilitiesBySlug.get(cn.capabilitySlug);
+      list.push({
+        id: cn.id,
+        kind: 'capability_endpoint',
+        moduleId: 'techne',
+        operation: cn.capabilitySlug,
+        label: cn.label || cap?.name || cn.capabilitySlug,
+      });
+    }
+    for (const sw of subWorkflowNodes) {
+      list.push({
+        id: sw.id,
+        kind: 'sub_workflow',
+        moduleId: 'techne',
+        operation: 'invoke_workflow',
+        targetWorkflowId: sw.targetWorkflowId,
+        label: sw.label,
+      });
+    }
+    for (const hn of hydraDriveNodes) {
+      list.push({
+        id: hn.id,
+        kind: 'hydra_drive',
+        moduleId: 'hydra',
+        operation: hn.operation,
+        tags: hn.tags,
+        label: hn.label || 'Hydrive Storage',
+      });
+    }
+    for (const fn of fernaFurnaceNodes) {
+      list.push({
+        id: fn.id,
+        kind: 'ferna_furnace',
+        moduleId: 'ferna',
+        operation: fn.operation,
+        label: fn.label || fn.furnaceName || 'Ferna Furnace',
+      });
+    }
+    for (const tn of terraBurrowNodes) {
+      list.push({
+        id: tn.id,
+        kind: 'terra_burrow',
+        moduleId: 'terra',
+        operation: tn.operation,
+        label: tn.label || tn.burrowName || 'Terra Burrow',
+      });
+    }
+    for (const bn of brainContextNodes) {
+      list.push({
+        id: bn.id,
+        kind: 'brain_context',
+        moduleId: 'neura',
+        operation: bn.operation,
+        label: bn.label || 'Brain Context',
+      });
+    }
+    for (const br of branchingNodes) {
+      list.push({
+        id: br.id,
+        kind: 'branch',
+        moduleId: 'techne',
+        operation: br.kind,
+        label: br.title,
+      });
+    }
+    return list;
+  }, [
+    brainContextNodes,
+    branchingNodes,
+    capNodes,
+    capabilitiesBySlug,
+    fernaFurnaceNodes,
+    hydraDriveNodes,
+    subWorkflowNodes,
+    terraBurrowNodes,
+  ]);
+
+  const validationSummary = useMemo(
+    () =>
+      evaluateWorkflowGraphValidation({
+        workflowId: workflow.id,
+        nodes: validatableNodes,
+        edges: customEdges,
+        allSubWorkflowNodes: allSubWorkflowNodesLive,
+        allWorkflows,
+      }),
+    [allSubWorkflowNodesLive, allWorkflows, customEdges, validatableNodes, workflow.id]
+  );
+
+  const currentGraphSnapshot = useMemo<WorkflowGraphSnapshot>(
+    () => ({
+      capNodes,
+      aspectNodes,
+      subWorkflowNodes,
+      hydraNodes: hydraDriveNodes,
+      fernaNodes: fernaFurnaceNodes,
+      terraNodes: terraBurrowNodes,
+      brainNodes: brainContextNodes,
+      branchingNodes,
+      stickyNotes,
+      groupBoxes,
+      customEdges,
+    }),
+    [
+      aspectNodes,
+      brainContextNodes,
+      branchingNodes,
+      capNodes,
+      customEdges,
+      fernaFurnaceNodes,
+      groupBoxes,
+      hydraDriveNodes,
+      stickyNotes,
+      subWorkflowNodes,
+      terraBurrowNodes,
+    ]
+  );
+
+  const markInstanceEditedIfNeeded = useCallback(() => {
+    if (isGoalWorkflowInstance(workflow) && !workflow.provenance?.locallyModified) {
+      onUpdateWorkflow(markGoalInstanceModified(workflow));
+    }
+  }, [onUpdateWorkflow, workflow]);
+
+  const handleAddDiscoveredOperation = useCallback(
+    (op: DiscoveredWorkflowOperation) => {
+      if (op.nodeKind === 'capability_endpoint' && op.capabilitySlug) {
+        const cap = capabilitiesBySlug.get(op.capabilitySlug);
+        if (cap) {
+          handleAddCapabilityNode(
+            cap,
+            160 + (capNodes.length % 4) * 360,
+            120 + Math.floor(capNodes.length / 4) * 240
+          );
+          markInstanceEditedIfNeeded();
+        }
+        return;
+      }
+      if (op.nodeKind === 'sub_workflow' && op.targetWorkflowId) {
+        const targetWf = workflowsById.get(op.targetWorkflowId);
+        if (targetWf) {
+          handleAddSubWorkflowNode(
+            targetWf,
+            180 + (subWorkflowNodes.length % 4) * 340,
+            180 + Math.floor(subWorkflowNodes.length / 4) * 220
+          );
+          markInstanceEditedIfNeeded();
+        }
+        return;
+      }
+      if (op.nodeKind === 'branch' && op.branchKind) {
+        handleAddBranching(op.branchKind, 240 + branchingNodes.length * 40, 240);
+        markInstanceEditedIfNeeded();
+        return;
+      }
+      if (op.nodeKind === 'hydra_drive') {
+        const idx = hydraDriveNodes.length;
+        setHydraDriveNodes((prev) => [
+          ...prev,
+          {
+            id: `hydra_${Date.now().toString(36)}`,
+            label: op.label,
+            driveId: 'default',
+            operation: op.operation as HydraDriveWorkflowNodeData['operation'],
+            shardCategory: 'auto',
+            logicalPath: '',
+            sensitivity: 'standard',
+            x: 240 + (idx % 3) * 340,
+            y: 220 + Math.floor(idx / 3) * 220,
+          },
+        ]);
+        markInstanceEditedIfNeeded();
+        return;
+      }
+      if (op.nodeKind === 'ferna_furnace') {
+        const idx = fernaFurnaceNodes.length;
+        setFernaFurnaceNodes((prev) => [
+          ...prev,
+          {
+            id: `ferna_${Date.now().toString(36)}`,
+            label: op.label,
+            furnaceName: '',
+            operation: op.operation as FernaFurnaceWorkflowNodeData['operation'],
+            command: '',
+            x: 580 + (idx % 3) * 340,
+            y: 220 + Math.floor(idx / 3) * 220,
+          },
+        ]);
+        markInstanceEditedIfNeeded();
+        return;
+      }
+      if (op.nodeKind === 'terra_burrow') {
+        const idx = terraBurrowNodes.length;
+        setTerraBurrowNodes((prev) => [
+          ...prev,
+          {
+            id: `terra_${Date.now().toString(36)}`,
+            label: op.label,
+            burrowName: '',
+            operation: op.operation as TerraBurrowWorkflowNodeData['operation'],
+            x: 920 + (idx % 3) * 340,
+            y: 220 + Math.floor(idx / 3) * 220,
+          },
+        ]);
+        markInstanceEditedIfNeeded();
+        return;
+      }
+      if (op.nodeKind === 'brain_context') {
+        const idx = brainContextNodes.length;
+        setBrainContextNodes((prev) => [
+          ...prev,
+          {
+            id: `brain_${Date.now().toString(36)}`,
+            label: op.label,
+            brainId: '',
+            operation: op.operation as BrainContextWorkflowNodeData['operation'],
+            query: '',
+            x: 240 + (idx % 3) * 340,
+            y: 440 + Math.floor(idx / 3) * 220,
+          },
+        ]);
+        markInstanceEditedIfNeeded();
+      }
+    },
+    [
+      brainContextNodes.length,
+      branchingNodes.length,
+      capNodes.length,
+      capabilitiesBySlug,
+      fernaFurnaceNodes.length,
+      handleAddBranching,
+      handleAddCapabilityNode,
+      handleAddSubWorkflowNode,
+      hydraDriveNodes.length,
+      markInstanceEditedIfNeeded,
+      subWorkflowNodes.length,
+      terraBurrowNodes.length,
+      workflowsById,
+    ]
+  );
+
+  const sourcePresetExists = Boolean(
+    workflow.provenance?.sourceWorkflowId &&
+      workflowsById.has(workflow.provenance.sourceWorkflowId)
+  );
+
   return (
     <div className="flex flex-col h-[calc(100vh-7.5rem)] border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas)] rounded-sm overflow-hidden relative">
       {/* Top Breadcrumb Bar (Full-Width) */}
@@ -1695,6 +1981,21 @@ function WorkflowCanvas({
         </nav>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            type="button"
+            variant="softAccent"
+            size="xs"
+            data-testid="open-module-palette-btn"
+            onClick={() => {
+              setAddCapOpen(false);
+              setAddWorkflowOpen(false);
+              setModulePaletteOpen((v) => !v);
+            }}
+            className="text-[11px] font-mono uppercase px-2.5 py-1 gap-1.5"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Module Nodes</span>
+          </Button>
           <div className="relative">
             <IconButton
               label="Add Capability"
@@ -1871,6 +2172,29 @@ function WorkflowCanvas({
           </IconButton>
         </div>
       </div>
+
+      {modulePaletteOpen && (
+        <WorkflowModulePalette
+          categories={discoveredModuleCatalog}
+          onSelectOperation={handleAddDiscoveredOperation}
+          onClose={() => setModulePaletteOpen(false)}
+        />
+      )}
+
+      <WorkflowValidationBar
+        workflow={workflow}
+        graphNodeCount={validatableNodes.length}
+        validation={validationSummary}
+        sourcePresetExists={sourcePresetExists}
+        onSaveBackToPreset={
+          onSaveBackToPreset ? () => onSaveBackToPreset(currentGraphSnapshot) : undefined
+        }
+        onPromoteToNewReusable={
+          onPromoteToNewReusable
+            ? () => onPromoteToNewReusable(currentGraphSnapshot)
+            : undefined
+        }
+      />
 
       {/* Canvas + Inspector */}
       <div className="flex-1 flex min-h-0 relative">
@@ -2625,6 +2949,75 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [creating, setCreating] = useState(false);
+  const [instantiatingSource, setInstantiatingSource] = useState<WorkflowDefinition | null>(null);
+  const [instanceGoalTitle, setInstanceGoalTitle] = useState('');
+  const [instanceNotice, setInstanceNotice] = useState<string | null>(null);
+
+  const readWorkflowGraphSnapshot = useCallback((workflowId: string): WorkflowGraphSnapshot => {
+    const scopeKey = `workflow:${workflowId}`;
+    const readLocal = <T,>(key: string): T[] => {
+      try {
+        const raw = localStorage.getItem(key);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? (parsed as T[]) : [];
+      } catch {
+        return [];
+      }
+    };
+    return {
+      capNodes: loadWorkflowCapabilityNodes().filter((n) => n.workflowId === workflowId),
+      aspectNodes: loadWorkflowAspectNodes().filter((n) => n.workflowId === workflowId),
+      subWorkflowNodes: loadWorkflowSubWorkflowNodes().filter((n) => n.workflowId === workflowId),
+      hydraNodes: readLocal(`atax_wf_hydra_nodes_${workflowId}`),
+      fernaNodes: readLocal(`atax_wf_ferna_nodes_${workflowId}`),
+      terraNodes: readLocal(`atax_wf_terra_nodes_${workflowId}`),
+      brainNodes: readLocal(`atax_wf_brain_nodes_${workflowId}`),
+      branchingNodes: loadBranchingNodes().filter((b) => b.scopeKey === scopeKey),
+      stickyNotes: loadStickyNotes().filter((s) => s.scopeKey === scopeKey),
+      groupBoxes: loadGroupingBoxes().filter((g) => g.scopeKey === scopeKey),
+      customEdges: loadCustomEdges().filter((e) => e.scopeKey === scopeKey),
+    };
+  }, []);
+
+  const persistWorkflowGraphSnapshot = useCallback((workflowId: string, snap: WorkflowGraphSnapshot) => {
+    const scopeKey = `workflow:${workflowId}`;
+    saveWorkflowCapabilityNodes([
+      ...loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== workflowId),
+      ...snap.capNodes,
+    ]);
+    saveWorkflowAspectNodes([
+      ...loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflowId),
+      ...snap.aspectNodes,
+    ]);
+    saveWorkflowSubWorkflowNodes([
+      ...loadWorkflowSubWorkflowNodes().filter((n) => n.workflowId !== workflowId),
+      ...snap.subWorkflowNodes,
+    ]);
+    saveBranchingNodes([
+      ...loadBranchingNodes().filter((b) => b.scopeKey !== scopeKey),
+      ...snap.branchingNodes,
+    ]);
+    saveStickyNotes([
+      ...loadStickyNotes().filter((s) => s.scopeKey !== scopeKey),
+      ...snap.stickyNotes,
+    ]);
+    saveGroupingBoxes([
+      ...loadGroupingBoxes().filter((g) => g.scopeKey !== scopeKey),
+      ...snap.groupBoxes,
+    ]);
+    saveCustomEdges([
+      ...loadCustomEdges().filter((e) => e.scopeKey !== scopeKey),
+      ...snap.customEdges,
+    ]);
+    try {
+      localStorage.setItem(`atax_wf_hydra_nodes_${workflowId}`, JSON.stringify(snap.hydraNodes));
+      localStorage.setItem(`atax_wf_ferna_nodes_${workflowId}`, JSON.stringify(snap.fernaNodes));
+      localStorage.setItem(`atax_wf_terra_nodes_${workflowId}`, JSON.stringify(snap.terraNodes));
+      localStorage.setItem(`atax_wf_brain_nodes_${workflowId}`, JSON.stringify(snap.brainNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   const fetchCapabilitiesAndState = useCallback(
     async (signal?: AbortSignal) => {
@@ -2730,6 +3123,41 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             setWorkflows(next);
             saveWorkflows(next);
           }}
+          onSaveBackToPreset={(instanceSnapshot) => {
+            const sourceId = activeWorkflow.provenance?.sourceWorkflowId;
+            const sourceWf = sourceId ? workflows.find((w) => w.id === sourceId) : null;
+            if (!sourceWf) return;
+            const res = saveGoalInstanceBackToPreset({
+              instanceWorkflow: activeWorkflow,
+              sourceWorkflow: sourceWf,
+              instanceSnapshot,
+            });
+            persistWorkflowGraphSnapshot(sourceWf.id, res.updatedSourceSnapshot);
+            const next = workflows.map((w) => {
+              if (w.id === res.updatedSourceWorkflow.id) return res.updatedSourceWorkflow;
+              if (w.id === res.updatedInstanceWorkflow.id) return res.updatedInstanceWorkflow;
+              return w;
+            });
+            setWorkflows(next);
+            saveWorkflows(next);
+            setInstanceNotice(
+              `Saved "${activeWorkflow.name}" back to reusable preset "${res.updatedSourceWorkflow.name}" (rev ${res.updatedSourceWorkflow.revision}).`
+            );
+          }}
+          onPromoteToNewReusable={(instanceSnapshot) => {
+            const res = promoteGoalInstanceToNewReusableWorkflow({
+              instanceWorkflow: activeWorkflow,
+              newName: `${activeWorkflow.name} (Preset)`,
+              instanceSnapshot,
+            });
+            persistWorkflowGraphSnapshot(res.newReusableWorkflow.id, res.newReusableSnapshot);
+            const next = [...workflows, res.newReusableWorkflow];
+            setWorkflows(next);
+            saveWorkflows(next);
+            setInstanceNotice(
+              `Created reusable Techne Workflow "${res.newReusableWorkflow.name}" from Goal instance.`
+            );
+          }}
         />
       </ReactFlowProvider>
     );
@@ -2738,9 +3166,14 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4 border-b border-[var(--atax-theme-grid)] pb-4">
-        <h2 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
-          Capability Workflows
-        </h2>
+        <div>
+          <h2 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
+            Techne · Workflows
+          </h2>
+          <p className="text-xs font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
+            Goal → Workflow Nodes → Workflow Node Graph → Graph Nodes
+          </p>
+        </div>
 
         <IconButton
           label="Create workflow"
@@ -2816,18 +3249,151 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
         }}
       />
 
+      {instanceNotice && (
+        <div
+          data-testid="workflow-instance-notice"
+          className="flex items-center justify-between gap-2 rounded-xs border border-violet-600/60 bg-violet-950/40 px-3 py-2 text-xs font-mono text-violet-200"
+        >
+          <span>{instanceNotice}</span>
+          <button
+            type="button"
+            onClick={() => setInstanceNotice(null)}
+            className="text-violet-300 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {instantiatingSource && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const goalLabel = instanceGoalTitle.trim() || 'Active Goal';
+            const goalId = `goal-${goalLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default'}`;
+            const sourceSnap = readWorkflowGraphSnapshot(instantiatingSource.id);
+            const { instanceWorkflow, instanceSnapshot } = instantiateWorkflowForGoal({
+              sourceWorkflow: instantiatingSource,
+              goalId,
+              goalTitle: goalLabel,
+              sourceSnapshot: sourceSnap,
+            });
+            persistWorkflowGraphSnapshot(instanceWorkflow.id, instanceSnapshot);
+            const next = [...workflows, instanceWorkflow];
+            setWorkflows(next);
+            saveWorkflows(next);
+            setInstantiatingSource(null);
+            setInstanceGoalTitle('');
+            setInstanceNotice(
+              `Instantiated Goal Workflow Node "${instanceWorkflow.name}" from "${instantiatingSource.name}" (rev ${instantiatingSource.revision ?? 1}). Edits remain isolated from the source preset.`
+            );
+            setWorkflowStack([instanceWorkflow.id]);
+          }}
+          data-testid="instantiate-goal-workflow-form"
+          className="bg-[var(--atax-theme-canvas-panel)] border border-violet-500/70 p-4 rounded-sm space-y-3 max-w-xl"
+        >
+          <div className="text-xs font-mono font-bold uppercase text-violet-300">
+            Instantiate Reusable Workflow for Goal
+          </div>
+          <div className="text-xs text-[var(--atax-theme-text-muted)]">
+            Source preset: <span className="text-[var(--atax-theme-text)] font-semibold">{instantiatingSource.name}</span> (rev {instantiatingSource.revision ?? 1}). Editing the Goal instance will not mutate the reusable preset unless explicitly saved back.
+          </div>
+          <TextInput
+            type="text"
+            required
+            value={instanceGoalTitle}
+            onChange={(e) => setInstanceGoalTitle(e.target.value)}
+            placeholder="Target Goal name or ID (e.g. Q4 Release Goal)"
+            className="w-full text-xs px-3 py-2 rounded-xs"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setInstantiatingSource(null);
+                setInstanceGoalTitle('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="softAccent" size="xs">
+              <GitFork className="w-3.5 h-3.5 mr-1" />
+              Create Goal Instance
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {workflows.some(isGoalWorkflowInstance) && (
+        <section aria-label="Goal Workflow Instances" data-testid="goal-workflow-instances-section" className="space-y-3">
+          <div className="flex items-center gap-2">
+            <GitFork className="w-4 h-4 text-violet-400" aria-hidden="true" />
+            <h3 className="atax-text-label font-semibold uppercase tracking-wider text-[var(--atax-theme-text)]">
+              Goal Workflow Instances
+            </h3>
+            <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+              independently editable · {workflows.filter(isGoalWorkflowInstance).length}
+            </span>
+          </div>
+          <Surface variant="section" className="border-[var(--atax-theme-grid)] p-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {workflows.filter(isGoalWorkflowInstance).map((inst) => (
+                <div
+                  key={inst.id}
+                  onClick={() => setWorkflowStack([inst.id])}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setWorkflowStack([inst.id]);
+                  }}
+                  className="rounded-xs border border-violet-700/50 bg-[var(--atax-theme-canvas-panel-strong)] hover:border-violet-400 p-3 space-y-1.5 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs bg-violet-950/70 text-violet-200 border border-violet-700/60">
+                      Goal: {inst.goalTitle || inst.goalId}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <StatusLed status={inst.status} size="sm" />
+                      <button
+                        type="button"
+                        aria-label={`Delete workflow instance ${inst.name}`}
+                        onClick={(e) => handleDeleteWorkflow(inst.id, e)}
+                        className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#B91C1C] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+                    {inst.name}
+                  </div>
+                  {inst.provenance && (
+                    <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
+                      From {inst.provenance.sourceWorkflowName} (rev {inst.provenance.sourceWorkflowRevision})
+                      {inst.provenance.locallyModified ? ' · Modified locally' : ''}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Surface>
+        </section>
+      )}
+
       <section aria-label="Saved Workflows" className="space-y-3">
         <div className="flex items-center gap-2">
           <Workflow className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
           <h3 className="atax-text-label font-semibold uppercase tracking-wider text-[var(--atax-theme-text)]">
-            Saved Workflows
+            Reusable Workflows
           </h3>
           <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
-            reusable · {workflows.length}
+            Techne presets · {workflows.filter(isReusableWorkflow).length}
           </span>
         </div>
 
-      {workflows.length === 0 ? (
+      {workflows.filter(isReusableWorkflow).length === 0 ? (
         <Surface variant="section" themeSurface={false} className="p-12 flex flex-col items-center justify-center gap-3">
           <Workflow className="w-10 h-10 text-[var(--atax-theme-accent)]" aria-hidden="true" />
           <div className="font-display text-base font-semibold text-[var(--atax-theme-text)]">
@@ -2847,7 +3413,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
       ) : (
         <Surface variant="section" className="border-[var(--atax-theme-grid)]">
           <DndTileGrid
-            items={workflows}
+            items={workflows.filter(isReusableWorkflow)}
             ariaLabel="Workflow tiles"
             onReorder={(reorderedIds) => {
               const byId = new Map(workflows.map((w) => [w.id, w]));
@@ -2888,6 +3454,27 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                     <div className="relative h-full w-full flex flex-row items-center gap-2 px-2 py-1">
                       <span className="absolute top-1 left-1 z-10">
                         <StatusLed status={wf.status} size="sm" testId={`saved-wf-led-${wf.id}`} />
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Instantiate ${wf.name} for Goal`}
+                        title={`Instantiate "${wf.name}" for a Goal`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInstantiatingSource(wf);
+                          setInstanceGoalTitle('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.stopPropagation();
+                            setInstantiatingSource(wf);
+                            setInstanceGoalTitle('');
+                          }
+                        }}
+                        className="absolute bottom-0.5 right-0.5 z-10 p-0.5 text-violet-300 hover:text-violet-100 cursor-pointer"
+                      >
+                        <GitFork className="w-3 h-3" />
                       </span>
                       <span
                         role="button"

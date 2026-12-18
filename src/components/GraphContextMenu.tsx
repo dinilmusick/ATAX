@@ -355,7 +355,7 @@ export function GraphContextMenu({
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Workflow className="w-4 h-4 text-[#A78BFA] shrink-0" />
-                  <span className="font-semibold truncate">Add Capability Workflow</span>
+                  <span className="font-semibold truncate">Add Workflow</span>
                 </span>
                 <span className="inline-flex items-center gap-1 text-[10px] text-[var(--atax-theme-text-muted)] shrink-0">
                   <span>{workflows.length}</span>
@@ -481,7 +481,7 @@ export function GraphContextMenu({
                             category: 'workflow',
                             actionType: 'spawn_attached_workflow',
                             label: wf.name,
-                            subtitle: wf.description || 'Capability workflow',
+                            subtitle: wf.description || 'Workflow',
                             accentColor: '#A78BFA',
                             targetWorkflowId: wf.id,
                             newNodeHandleId: 'out-cap:capabilities',

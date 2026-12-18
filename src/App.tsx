@@ -1,21 +1,22 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  BookOpen,
   Brain,
   Droplets,
   Flame,
-  Gauge,
   LogOut,
   MessageSquare,
   Monitor,
   Mountain,
   RefreshCw,
-  Server,
   Settings,
   Workflow,
 } from 'lucide-react';
-import type { ActiveTab } from './types/substrate';
-import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
+import type { ActiveTab, AtaxModuleId } from './types/substrate';
+import {
+  ATAX_FRONTEND_MODULES,
+  getAtaxModuleForTab,
+  resolveModuleTabParam,
+} from './utils/ataxModuleTaxonomy';
 import { IconButton } from './components/IconButton';
 import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
@@ -30,17 +31,14 @@ import { FernaView } from './components/elements/ferna/FernaView';
 import { TerraView } from './components/elements/terra/TerraView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
-const TAB_ICONS = {
-  brains: Brain,
+const MODULE_ICONS: Record<AtaxModuleId, React.ComponentType<{ className?: string }>> = {
+  techne: Workflow,
+  neura: Brain,
   hydra: Droplets,
-  ferna: Flame,
   terra: Mountain,
-  deployments: Server,
-  intelligence: Gauge,
-  skills: BookOpen,
-  workflows: Workflow,
-  settings: Settings,
-} as const;
+  ferna: Flame,
+  agora: MessageSquare,
+};
 
 function HayateCrest() {
   return (
@@ -76,7 +74,17 @@ const VALID_TABS: readonly ActiveTab[] = [
 
 function readInitialUrlDeepLink() {
   if (typeof window === 'undefined') {
-    return { tab: 'brains' as ActiveTab | 'local', session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null, isRemote: false, remoteWorkerId: null as string | null, remotePlatform: null as string | null, localUiUrl: null as string | null };
+    return {
+      tab: 'brains' as ActiveTab | 'local',
+      session: null,
+      autolive: null as 'view' | 'interact' | null,
+      providerSessionId: null,
+      startUrl: null,
+      isRemote: false,
+      remoteWorkerId: null as string | null,
+      remotePlatform: null as string | null,
+      localUiUrl: null as string | null,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const rawParam = params.get('tab');
@@ -84,21 +92,15 @@ function readInitialUrlDeepLink() {
   const remoteWorkerId = params.get('workerId') || null;
   const remotePlatform = params.get('platform') || null;
   const localUiUrl = params.get('localUiUrl') || null;
-  const normalizedParam =
-    rawParam === 'visions'
-      ? 'brains'
-      : rawParam === 'worksockets'
-        ? 'ferna'
-        : rawParam === 'browser'
-          ? 'messages'
-          : rawParam;
-  const rawTab = normalizedParam as ActiveTab | 'local' | null;
+  const rawTab = resolveModuleTabParam(rawParam);
   const session = params.get('session');
   const rawAuto = params.get('autolive');
   const autolive: 'view' | 'interact' | null =
     rawAuto === 'interact' ? 'interact' : rawAuto === 'view' ? 'view' : null;
   const tab: ActiveTab | 'local' =
-    rawTab && (VALID_TABS.includes(rawTab as ActiveTab) || (rawTab === 'local' && (isRemote || Boolean(localUiUrl))))
+    rawTab &&
+    (VALID_TABS.includes(rawTab as ActiveTab) ||
+      (rawTab === 'local' && (isRemote || Boolean(localUiUrl))))
       ? rawTab
       : session
         ? 'messages'
@@ -123,6 +125,9 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
   const [activeTab, setActiveTab] = useState<ActiveTab | 'local'>(deepLink.tab);
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const activeModule = useMemo(() => getAtaxModuleForTab(activeTab), [activeTab]);
+
   const handleRefresh = useCallback(() => {
     setIsRefreshing(true);
     setRefreshTick((t) => t + 1);
@@ -134,9 +139,9 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
 
   return (
     <div className={`${activeTab === 'messages' ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen'} bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col`}>
-      {/* Top Bar: Wordmark — Icon-Only Tab Navigation — Icon-Only Primary Action */}
+      {/* Top Bar: Wordmark — 6 Canonical ATAX 3.0 Modules — Actions */}
       <header className="shrink-0 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] sticky top-0 z-40">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-8">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6">
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <HayateCrest />
             <span className="font-display text-base sm:text-lg font-bold tracking-[0.14em] uppercase text-[var(--atax-theme-node-text)] whitespace-nowrap hidden sm:inline">
@@ -144,31 +149,33 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
             </span>
           </div>
 
-          <nav aria-label="Primary Substrate Views" className="flex items-center gap-1.5 sm:gap-2">
-            {ATAX_MODULES.filter((m) => m.id !== 'settings').map((module) => {
-              const Icon = TAB_ICONS[module.id as keyof typeof TAB_ICONS];
-              if (!Icon) return null;
+          <nav
+            aria-label="ATAX 3.0 Modules"
+            data-testid="atax-module-nav"
+            className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto"
+          >
+            {ATAX_FRONTEND_MODULES.map((mod) => {
+              const Icon = MODULE_ICONS[mod.id];
+              const isSelected = activeModule?.id === mod.id;
               return (
-                <IconButton
-                  key={module.id}
-                  label={module.label}
-                  active={activeTab === module.id}
-                  variant="accent"
-                  onClick={() => setActiveTab(module.id as ActiveTab)}
+                <button
+                  key={mod.id}
+                  type="button"
+                  data-testid={`module-nav-${mod.id}`}
+                  aria-current={isSelected ? 'page' : undefined}
+                  title={`${mod.name} — ${mod.tagline}`}
+                  onClick={() => setActiveTab(mod.defaultTab)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xs border text-xs font-mono uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
+                    isSelected
+                      ? 'bg-[var(--atax-theme-accent)]/15 border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] font-semibold'
+                      : 'border-transparent text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:border-[var(--atax-theme-node-border)]'
+                  }`}
                 >
-                  <Icon className="w-4 h-4" />
-                </IconButton>
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">{mod.name}</span>
+                </button>
               );
             })}
-            <IconButton
-              key="messages"
-              label="Worker Messages"
-              active={activeTab === 'messages'}
-              variant="accent"
-              onClick={() => setActiveTab('messages')}
-            >
-              <MessageSquare className="w-4 h-4" />
-            </IconButton>
             {(deepLink.isRemote || deepLink.localUiUrl) && (
               <IconButton
                 key="local"
@@ -180,21 +187,15 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
                 <Monitor className="w-4 h-4" />
               </IconButton>
             )}
-            {ATAX_MODULES.filter((m) => m.id === 'settings').map((module) => {
-              const Icon = TAB_ICONS[module.id as keyof typeof TAB_ICONS];
-              if (!Icon) return null;
-              return (
-                <IconButton
-                  key={module.id}
-                  label={module.label}
-                  active={activeTab === module.id}
-                  variant="accent"
-                  onClick={() => setActiveTab(module.id as ActiveTab)}
-                >
-                  <Icon className="w-4 h-4" />
-                </IconButton>
-              );
-            })}
+            <IconButton
+              key="settings"
+              label="Settings & Accounts"
+              active={activeTab === 'settings'}
+              variant="accent"
+              onClick={() => setActiveTab('settings')}
+            >
+              <Settings className="w-4 h-4" />
+            </IconButton>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -214,6 +215,49 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
             </IconButton>
           </div>
         </div>
+
+        {/* Module Sub-View Switcher (shown when a module owns multiple views, e.g. Techne, Neura, Terra) */}
+        {activeModule && activeModule.subViews.length > 1 && (
+          <div
+            data-testid={`module-subnav-${activeModule.id}`}
+            className="border-t border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas)]/70"
+          >
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-10 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+                <span
+                  className="font-semibold uppercase tracking-wider"
+                  style={{ color: activeModule.accentColor }}
+                >
+                  {activeModule.name}
+                </span>
+                <span className="hidden sm:inline">· {activeModule.tagline}</span>
+              </div>
+              <div className="flex items-center gap-1" role="tablist" aria-label={`${activeModule.name} views`}>
+                {activeModule.subViews.map((sv) => {
+                  const isSubActive = activeTab === sv.tab;
+                  return (
+                    <button
+                      key={sv.tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSubActive}
+                      data-testid={`subnav-${sv.tab}`}
+                      title={sv.description}
+                      onClick={() => setActiveTab(sv.tab)}
+                      className={`px-2.5 py-1 rounded-xs text-[11px] font-mono uppercase tracking-wider transition-colors cursor-pointer ${
+                        isSubActive
+                          ? 'bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] border border-[var(--atax-theme-accent)]'
+                          : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] border border-transparent'
+                      }`}
+                    >
+                      {sv.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Main Content */}

@@ -10,6 +10,19 @@ export type ActiveTab =
   | 'messages'
   | 'settings';
 
+export type AtaxModuleId = 'techne' | 'neura' | 'hydra' | 'terra' | 'ferna' | 'agora';
+
+export type WorkflowScopeKind = 'reusable' | 'goal_instance';
+
+export interface WorkflowInstanceProvenance {
+  sourceWorkflowId: string;
+  sourceWorkflowName: string;
+  sourceWorkflowRevision: number;
+  instantiatedAt: string;
+  detachedFromSource?: boolean;
+  locallyModified?: boolean;
+}
+
 export type BranchingNodeKind = 'multi_in_single_out' | 'single_in_multi_out' | 'fan_out';
 
 export type NodeTypeKey =
@@ -1297,6 +1310,11 @@ export interface WorkflowDefinition {
   name: string;
   description: string;
   kind?: 'temporary' | 'saved';
+  scope?: WorkflowScopeKind;
+  ownerModule?: AtaxModuleId;
+  goalId?: string | null;
+  goalTitle?: string | null;
+  provenance?: WorkflowInstanceProvenance | null;
   revision?: number;
   status: 'draft' | 'active' | 'archived' | 'queued' | 'running' | 'completed' | 'failed' | 'blocked' | 'expired';
   lastRunId?: string | null;
