@@ -416,7 +416,10 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
   constructor(supabaseUrl: string, serviceKey: string, fetchImpl: typeof fetch = fetch) {
     this.baseUrl = supabaseUrl.replace(/\/+$/, '');
     this.serviceKey = serviceKey;
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl =
+      fetchImpl === globalThis.fetch
+        ? (input, init) => globalThis.fetch(input, init)
+        : (input, init) => fetchImpl(input, init);
   }
 
   private async request<T>(
@@ -1045,7 +1048,7 @@ export class HydraService {
   private async discoverAccounts(): Promise<HydraConnectedAccountOption[]> {
     if (this.discoverAccountsFn) return this.discoverAccountsFn();
     try {
-      const vault = createVaultService(this.env, fetch);
+      const vault = createVaultService(this.env, (input, init) => globalThis.fetch(input, init));
       const snap = (await vault.getComputeEnvironmentSnapshot()) as {
         providers?: Array<{ id?: string; label?: string; accounts?: Array<{ alias?: string; healthy?: boolean; status?: string }> }>;
       };
