@@ -83,10 +83,35 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
       INFERENCE_PROVIDERS.has(account.provider)?'AI_KEY_'+account.provider.replace(/-/g,'_')+'__':
       'FRNES_KEY_'+account.provider.replace(/-/g,'_')+'__';
     resolved[prefix+account.alias]=account.token;
-    if(account.provider==='cloudflare'&&obj(account.metadata)&&typeof account.metadata.user_token==='string'){
-      const cfUserToken=account.metadata.user_token.trim();
-      if(cfUserToken.length>0&&cfUserToken.length<=8192){
-        resolved['CF_USER_TOKEN_'+account.alias]=cfUserToken;
+    if(account.provider==='cloudflare'&&obj(account.metadata)){
+      if(typeof account.metadata.user_token==='string'){
+        const cfUserToken=account.metadata.user_token.trim();
+        if(cfUserToken.length>0&&cfUserToken.length<=8192){
+          resolved['CF_USER_TOKEN_'+account.alias]=cfUserToken;
+        }
+      }
+      const cfR2AccessKeyId=typeof account.metadata.r2_access_key_id==='string'?account.metadata.r2_access_key_id.trim():'';
+      if(cfR2AccessKeyId.length>0&&cfR2AccessKeyId.length<=512){
+        resolved['CF_R2_ACCESS_KEY_ID_'+account.alias]=cfR2AccessKeyId;
+      }
+      const cfR2SecretAccessKey=typeof account.metadata.r2_secret_access_key==='string'?account.metadata.r2_secret_access_key.trim():'';
+      if(cfR2SecretAccessKey.length>0&&cfR2SecretAccessKey.length<=4096){
+        resolved['CF_R2_SECRET_ACCESS_KEY_'+account.alias]=cfR2SecretAccessKey;
+      }
+      const cfR2Bucket=typeof account.metadata.r2_bucket_name==='string'?account.metadata.r2_bucket_name.trim():'';
+      if(cfR2Bucket.length>0&&cfR2Bucket.length<=256){
+        resolved['CF_R2_BUCKET_'+account.alias]=cfR2Bucket;
+      }
+      const cfR2Jurisdiction=typeof account.metadata.r2_jurisdiction==='string'?account.metadata.r2_jurisdiction.trim().toLowerCase():'';
+      if(cfR2Jurisdiction==='default'||cfR2Jurisdiction==='eu'||cfR2Jurisdiction==='fedramp'){
+        resolved['CF_R2_JURISDICTION_'+account.alias]=cfR2Jurisdiction;
+      }
+      const cfR2Endpoint=typeof account.metadata.r2_s3_endpoint==='string'?account.metadata.r2_s3_endpoint.trim():'';
+      if(cfR2Endpoint.length>0&&cfR2Endpoint.length<=512){
+        resolved['CF_R2_ENDPOINT_'+account.alias]=cfR2Endpoint;
+      }else if(typeof account.accountId==='string'&&account.accountId.trim()&&(cfR2AccessKeyId||cfR2SecretAccessKey||cfR2Bucket)){
+        const jurPrefix=cfR2Jurisdiction&&cfR2Jurisdiction!=='default'?'.'+cfR2Jurisdiction:'';
+        resolved['CF_R2_ENDPOINT_'+account.alias]=`https://${account.accountId.trim()}${jurPrefix}.r2.cloudflarestorage.com`;
       }
     }
     if(account.accountId!==null&&account.accountId!==undefined){
