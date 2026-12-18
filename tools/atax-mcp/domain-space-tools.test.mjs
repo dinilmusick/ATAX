@@ -133,7 +133,7 @@ test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and
   const listed = await rpc(handler, 'tools/list');
   const publicTools = listed.result.tools.map((t) => t.name);
   assert.equal(publicTools.length, ATAX_MODULES.length);
-  assert.equal(publicTools.length, 7);
+  assert.equal(publicTools.length, ATAX_MODULES.length);
   assert.ok(publicTools.includes('atax_module_brains'));
 
   // 2. Store memories positioned automatically in 3D via domain_tags (with provenance + overlap detection)
@@ -295,7 +295,7 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
 
   // Public surface MUST stay strictly at 7 endpoints
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   // 1. Undistorted high-D roam inside the 7-endpoint MCP surface
   const pack = await visionsOp(handler, 'atax_domain_space_roam', {

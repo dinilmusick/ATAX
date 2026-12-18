@@ -25,12 +25,18 @@ export interface DiscoveredWorkflowOperation {
   moduleId: AtaxModuleId;
   nodeKind:
     | 'capability_endpoint'
+    | 'workflow_invoke'
     | 'sub_workflow'
     | 'branch'
     | 'brain_context'
+    | 'neura_brain_context'
+    | 'neura_model_rank'
+    | 'neura_llm_inference'
+    | 'neura_intelligence'
     | 'hydra_drive'
     | 'ferna_furnace'
-    | 'terra_burrow';
+    | 'terra_burrow'
+    | 'agora_message';
   operation: string;
   label: string;
   description: string;

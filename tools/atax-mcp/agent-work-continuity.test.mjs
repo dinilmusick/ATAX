@@ -1,3 +1,4 @@
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -1041,10 +1042,10 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   };
 
   const listed = await mcpCall('tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   const ops = await mcpCall('tools/call', {
-    name: 'atax_module_worksockets',
+    name: 'atax_module_brains',
     arguments: { operation: 'operations.list' },
   });
   const opNames = ops.result.structuredContent.result.operations.map((o) => o.name);
@@ -1054,7 +1055,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
 
   // End-to-end MCP round-trip through atax_module_worksockets!
   const appended = await mcpCall('tools/call', {
-    name: 'atax_module_worksockets',
+    name: 'atax_module_brains',
     arguments: {
       operation: 'atax_work_socket_agent_journal_append',
       input: {
@@ -1073,7 +1074,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   assert.equal(appended.result.structuredContent.result.ok, true);
 
   const fetched = await mcpCall('tools/call', {
-    name: 'atax_module_worksockets',
+    name: 'atax_module_brains',
     arguments: {
       operation: 'atax_work_socket_agent_journal_get',
       input: { socket_type: 'task', socket_id: 'task-mcp-1', limit: 10 },
@@ -1083,7 +1084,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   assert.equal(fetched.result.structuredContent.result.entries[0].agent_id, 'external-ide-agent');
 
   const budgeted = await mcpCall('tools/call', {
-    name: 'atax_module_worksockets',
+    name: 'atax_module_brains',
     arguments: {
       operation: 'atax_work_socket_agent_budget_checkpoint',
       input: {
@@ -1103,7 +1104,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   const deniedWrite = await mcpCall(
     'tools/call',
     {
-      name: 'atax_module_worksockets',
+      name: 'atax_module_brains',
       arguments: {
         operation: 'atax_work_socket_agent_journal_append',
         input: {

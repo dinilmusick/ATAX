@@ -324,8 +324,8 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
     assert.ok(ataxRemoteTools.some((t) => t.name === opName), `Source tool ${opName} must exist`);
   }
 
-  // 2. Module registry maps atax_compute_* to atax_module_workers
-  const workersMod = ATAX_MODULES.find((m) => m.toolName === 'atax_module_workers');
+  // 2. Module registry maps atax_compute_* to ferna
+  const workersMod = ATAX_MODULES.find((m) => m.id === 'ferna');
   assert.ok(workersMod && workersMod.toolPrefixes.includes('atax_compute_'));
 
   // 3. Consolidated MCP surface includes them on atax_work_socket

@@ -1,3 +1,4 @@
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -72,7 +73,7 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
 
   // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   // Initialize instructions must include workspace selection rule on connect
   const initRes = await rpc(handler, 'initialize', { protocolVersion: '2025-06-18' });

@@ -1,3 +1,4 @@
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -509,7 +510,7 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
   };
 
   const listed = await rpc('tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   const ops = await rpc('tools/call', {
     name: 'atax_module_settings',

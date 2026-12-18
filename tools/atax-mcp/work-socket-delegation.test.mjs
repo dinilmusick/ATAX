@@ -751,7 +751,7 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     jsonrpc: '2.0',
     id: 101,
     method: 'tools/call',
-    params: { name: 'atax_module_worksockets', arguments: { operation: 'operations.list', input: {} } },
+    params: { name: 'atax_module_brains', arguments: { operation: 'operations.list', input: {} } },
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   const opNames = (listOps.result.structuredContent.result.operations || []).map((o) => o.name);
   assert.ok(opNames.includes('atax_work_socket_delegation_inspect'));
@@ -766,7 +766,7 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     id: 102,
     method: 'tools/call',
     params: {
-      name: 'atax_module_worksockets',
+      name: 'atax_module_brains',
       arguments: {
         operation: 'atax_work_socket_delegation_inspect',
         input: { socketId: '11111111-1111-4111-8111-111111111111', workingBrainId: wsdWb.id },

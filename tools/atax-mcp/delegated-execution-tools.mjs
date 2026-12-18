@@ -661,6 +661,7 @@ export const delegatedExecutionTools = [
 
   {
     name: 'atax_worker_telemetry_summary',
+    scope: 'atax:read',
     description:
       'Inspect Cloudflare Worker execution telemetry: latency percentiles (p50/p95/p99), subrequest counts, execution mode breakdown, and classified 503 root causes (secret-redacted).',
     inputSchema: {
@@ -672,6 +673,9 @@ export const delegatedExecutionTools = [
         onlyErrors: { type: 'boolean' },
         limit: { type: 'number', minimum: 1, maximum: 200 },
       },
+    },
+    async invoke(args = {}) {
+      return this.execute(args);
     },
     async execute(args = {}) {
       const summary = globalWorkerTelemetry.summarize({

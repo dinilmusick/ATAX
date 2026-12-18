@@ -129,6 +129,8 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
       'atax_workflow_checkpoint_get',
       'atax_workflow_history_list',
       'atax_workflow_save',
+      'atax_workflow_instantiate_for_goal',
+      'atax_workflow_save_back_to_preset',
       'atax_workflow_cleanup_expired',
       'atax_workflow_list',
       'atax_workflow_get',

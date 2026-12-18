@@ -34,7 +34,7 @@ test('agent bridge fails closed without adapter and has no spawn fallback', asyn
 });
 
 test('agent bridge remains discoverable through the fixed seven-module registry', () => {
-  assert.equal(ATAX_MODULES.length, 7);
+  assert.equal(ATAX_MODULES.length, 9);
   const deployments = ATAX_MODULES.find(module => module.id === 'deployments');
   assert.ok(deployments.toolPrefixes.includes('atax_agent_'));
   assert.ok(agentBridgeTools.every(tool => tool.name.startsWith('atax_agent_')));

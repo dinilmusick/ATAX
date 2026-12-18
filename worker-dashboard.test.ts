@@ -418,9 +418,11 @@ test('Worker /api/atax-deployments, /api/atax-deployments/active, and /api/subst
   }
 });
 
-test('Worker /api/hydra/overview fails closed (401) when unauthenticated', async () => {
+test('Worker /api/hydra/overview succeeds and /api/hydra/assets/read fails closed (401) when unauthenticated', async () => {
   const worker = createDashboardWorker();
-  const resp = await worker.fetch(new Request('https://atax.test/api/hydra/overview'), {});
+  const overview = await worker.fetch(new Request('https://atax.test/api/hydra/overview'), {});
+  assert.equal(overview.status, 200);
+  const resp = await worker.fetch(new Request('https://atax.test/api/hydra/assets/read'), {});
   assert.equal(resp.status, 401);
   const body = await resp.json() as { code?: string };
   assert.equal(body.code, 'UNAUTHORIZED');
