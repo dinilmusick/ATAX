@@ -159,9 +159,43 @@ test('Capability Workflow executes hydra_drive nodes with shard routing (git, bu
 
   assert.equal(result.status, 'completed');
   assert.equal(recordedCalls.length, 3);
+  assert.equal(recordedCalls[0].driveId, 'primary');
+  assert.equal(recordedCalls[0].mandatoryPrimaryDrive, true);
   assert.equal(recordedCalls[0].shardCategory, 'git');
   assert.equal(recordedCalls[1].shardCategory, 'database');
   assert.equal(recordedCalls[1].shardId, 'shard_neon_1');
   assert.equal(recordedCalls[2].operation, 'read');
   assert.equal(result.finalOutputSummary.contentText, '{"orderId":"ord_42"}');
+});
+
+test('evaluateMandatoryMirrorCompliance enforces independent mirror coverage for every primary category', async () => {
+  const { evaluateMandatoryMirrorCompliance } = await import('../../../shared/elements/hydra/contract.mjs');
+  const partial = evaluateMandatoryMirrorCompliance(
+    [
+      { role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', enabled: true },
+      { role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', enabled: true },
+    ],
+    [
+      { role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', enabled: true },
+    ]
+  );
+  assert.equal(partial.primaryDriveRequired, true);
+  assert.equal(partial.mirrorRequired, true);
+  assert.equal(partial.providerIndependent, true);
+  assert.deepEqual(partial.coveredMirrorCategories, ['git']);
+  assert.deepEqual(partial.missingMirrorCategories, ['bucket']);
+  assert.equal(partial.compliant, false);
+
+  const full = evaluateMandatoryMirrorCompliance(
+    [
+      { role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', enabled: true },
+      { role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', enabled: true },
+    ],
+    [
+      { role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', enabled: true },
+      { role: 'mirror', category: 'bucket', provider: 'cloudflare_r2', providerFamily: 'cloudflare', enabled: true },
+    ]
+  );
+  assert.equal(full.compliant, true);
+  assert.deepEqual(full.missingMirrorCategories, []);
 });
