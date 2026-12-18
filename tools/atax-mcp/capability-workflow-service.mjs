@@ -1541,14 +1541,30 @@ export function createCapabilityWorkflowService({
                 return unwrapInnerResult(rawRes);
               }, nodeTimeout, `Custom endpoint ${node.capabilityId}/${node.endpointId}`);
             }
-          } else if (kind === 'sub_workflow') {
-            if (_visitedSubworkflows.has(node.subWorkflowId) || node.subWorkflowId === workflow.id) {
-              const err = new Error(`Sub-workflow cycle detected on "${node.subWorkflowId}".`);
-              err.code = 'SUBWORKFLOW_CYCLE';
+          } else if (isWorkflowInvokeNode(node)) {
+            const targetWorkflowId = getTargetWorkflowId(node);
+            if (!targetWorkflowId) {
+              const err = new Error(`Workflow invocation node "${node.id}" is missing targetWorkflowId.`);
+              err.code = 'VALIDATION_FAILED';
               throw err;
             }
+            if (_visitedSubworkflows.has(targetWorkflowId) || targetWorkflowId === workflow.id) {
+              const err = new Error(`Transitive workflow cycle detected on "${targetWorkflowId}" (chain: ${[...currentCallChain, targetWorkflowId].join(' -> ')}).`);
+              err.code = 'TRANSITIVE_WORKFLOW_CYCLE';
+              throw err;
+            }
+            budgetTracker.checkDepth(_depth + 1);
+
+            const mappedInputs = applyTypedPortMapping({
+              mapping: node.inputMapping,
+              sourceData: nodeInput,
+              fallbackData: nodeInput,
+              direction: 'input',
+              nodeId: node.id,
+            });
+
             const childFmrlRes = spawnChildEnvelope(fmrlEnvelope, {
-              subtaskKey: node.subWorkflowId,
+              subtaskKey: targetWorkflowId,
               requestedTier: effectiveNodePlacement.scarcityTierCap || null,
             });
             if (!childFmrlRes.ok) {
@@ -1558,31 +1574,68 @@ export function createCapabilityWorkflowService({
             }
             const nextVisited = new Set(_visitedSubworkflows);
             nextVisited.add(workflow.id);
+            const childTimeout = Math.max(250, Math.min(nodeTimeout, budgetTracker.remainingMs()));
             const subReceipt = await executeWorkflow({
               db,
               principal,
               env,
               fetcher,
-              workflowId: node.subWorkflowId,
-              inputs: nodeInput,
+              workflowId: targetWorkflowId,
+              inputs: mappedInputs,
               confirmed,
-              timeoutMs: nodeTimeout,
+              timeoutMs: childTimeout,
               nowMs: Date.now(),
               context: { ...context, fmrlEnvelope: childFmrlRes.envelope, dispatcher: activeDispatcher },
               _depth: _depth + 1,
               _visitedSubworkflows: nextVisited,
+              _budgetTracker: budgetTracker,
+              _abortSignal: runAbortController.signal,
+              _callProvenanceParent: {
+                workflowId: workflow.id,
+                workflowRevision: workflow.revision ?? 1,
+                runId: run.id,
+                callerNodeId: node.id,
+              },
+              _callChain: currentCallChain,
             });
+            nestedRuns.push({
+              callerNodeId: node.id,
+              calleeWorkflowId: subReceipt.workflowId,
+              calleeWorkflowRevision: subReceipt.workflowRevision,
+              calleeRunId: subReceipt.runId,
+              status: subReceipt.status,
+              durationMs: subReceipt.durationMs,
+              callProvenance: subReceipt.callProvenance || null,
+              ...(subReceipt.failure ? { failure: subReceipt.failure } : {}),
+            });
+            nestedStepMeta = {
+              targetWorkflowId: subReceipt.workflowId,
+              calleeRunId: subReceipt.runId,
+              calleeRevision: subReceipt.workflowRevision,
+            };
             if (subReceipt.status !== 'completed') {
-              const err = new Error(subReceipt.failure?.message || `Sub-workflow "${node.subWorkflowId}" ended with status ${subReceipt.status}.`);
+              const err = new Error(
+                subReceipt.failure?.message || `Nested workflow "${targetWorkflowId}" ended with status ${subReceipt.status}.`
+              );
               err.code = subReceipt.failure?.code || 'SUBWORKFLOW_FAILED';
+              err.calleeWorkflowId = subReceipt.workflowId;
+              err.calleeRunId = subReceipt.runId;
+              err.calleeNodeId = subReceipt.failure?.nodeId || null;
               throw err;
             }
-            output = subReceipt.finalOutputSummary;
+            const rawChildOutput = subReceipt.finalOutputSummary;
+            output = applyTypedPortMapping({
+              mapping: node.outputMapping,
+              sourceData: rawChildOutput,
+              fallbackData: rawChildOutput,
+              direction: 'output',
+              nodeId: node.id,
+            });
             fmrlChildren.push(
               subReceipt.fmrl || buildRecursiveReceipt({
                 envelope: childFmrlRes.envelope,
                 status: 'completed',
-                verificationEvidence: [`subworkflow:${node.subWorkflowId}`, `run:${subReceipt.runId}`],
+                verificationEvidence: [`workflow_invoke:${targetWorkflowId}@r${subReceipt.workflowRevision}`, `run:${subReceipt.runId}`],
               })
             );
           } else if (kind === 'branch') {
