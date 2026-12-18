@@ -1,8 +1,8 @@
 /**
- * Canonical Goal-Graph Capability Workflow projection helpers.
+ * Canonical Goal-Graph Workflow projection helpers.
  *
  * Replaces legacy task-specific internal graph projections and numbered
- * actions lists with direct Capability Workflow node references.
+ * actions lists with direct Workflow node references.
  */
 
 import type { CustomEdgeItem } from '../types/substrate';
