@@ -691,3 +691,87 @@ test('SupabaseHydraStore and LiveGitHydraAdapter never invoke fetchImpl with cla
   });
   assert.equal(probe.healthy, true);
 });
+
+test('Mandatory Primary Hydrive + Mandatory Mirror enforcement and Cloudflare R2 credential resolution', async () => {
+  const { resolveCloudflareR2CredentialsFromEnv } = await import('./adapters.ts');
+  const { HydraService } = await import('./service.ts');
+  const store = new InMemoryHydraStore();
+  const service = new HydraService({ store });
+
+  const maintained = await service.maintainPrimaryDrive('owner-mandatory');
+  assert.equal(maintained.drive.isPrimary, true);
+  assert.equal(maintained.drive.isMandatory, true);
+  assert.equal(maintained.drive.mirrorRequired, true);
+
+  // Deleting the mandatory primary Hydrive must be rejected
+  await assert.rejects(
+    () => service.deleteDrive('owner-mandatory'),
+    (err: any) => err?.code === 'MANDATORY_PRIMARY_DRIVE' && err?.statusCode === 409
+  );
+
+  // Route-level DELETE /api/hydra/drive must also reject with 409
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-mandatory' }),
+  });
+  const delRes = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/drive', {
+      method: 'DELETE',
+      headers: { origin: 'https://atax.local' },
+    }),
+    runtime
+  );
+  assert.equal(delRes.status, 409);
+  assert.equal(delRes.body.code, 'MANDATORY_PRIMARY_DRIVE');
+
+  // Attach GitHub primary + Backblaze B2 primary + GitLab mirror -> bucket mirror still missing
+  await service.upsertShard('owner-mandatory', {
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-hydrive',
+  });
+  await service.upsertShard('owner-mandatory', {
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-primary',
+  });
+  await service.upsertShard('owner-mandatory', {
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-hydrive-mirror',
+  });
+
+  const partialOverview = await service.getOverview('owner-mandatory');
+  assert.equal(partialOverview.mandatoryPolicy.compliant, false);
+  assert.deepEqual(partialOverview.mandatoryPolicy.missingMirrorCategories, ['bucket']);
+  assert.ok(partialOverview.warnings.some((w) => w.code === 'MANDATORY_MIRROR_MISSING'));
+
+  // Attach Cloudflare R2 mirror -> full mandatory mirror compliance achieved
+  await service.upsertShard('owner-mandatory', {
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-mirror',
+  });
+  const fullOverview = await service.getOverview('owner-mandatory');
+  assert.equal(fullOverview.mandatoryPolicy.compliant, true);
+  assert.deepEqual(fullOverview.mandatoryPolicy.missingMirrorCategories, []);
+
+  // Verify Cloudflare R2 credentials resolution from env
+  const r2 = resolveCloudflareR2CredentialsFromEnv('TODADJP', {
+    CLOUDFLARE_ACCOUNT_ID_TODADJP: 'acct123456',
+    CF_R2_ACCESS_KEY_ID_TODADJP: 'ak_r2_123',
+    CF_R2_SECRET_ACCESS_KEY_TODADJP: 'sk_r2_secret_123456',
+    CF_R2_BUCKET_TODADJP: 'atax-hydrive-mirror',
+  });
+  assert.equal(r2.configured, true);
+  assert.equal(r2.endpoint, 'https://acct123456.r2.cloudflarestorage.com');
+  assert.equal(r2.bucketName, 'atax-hydrive-mirror');
+});
