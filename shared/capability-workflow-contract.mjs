@@ -592,7 +592,12 @@ export function validateWorkflowDefinition(definition, options = {}) {
   const maxEdges = options.maxEdges ?? MAX_WORKFLOW_EDGES;
   const maxFanOut = options.maxFanOut ?? MAX_WORKFLOW_FAN_OUT;
   const maxSubworkflowDepth = options.maxSubworkflowDepth ?? MAX_SUBWORKFLOW_DEPTH;
+  const maxTotalNodes = options.maxTotalNodes ?? MAX_TOTAL_EXECUTION_NODES;
+  const requireSubworkflowTargetsExist = Boolean(options.requireSubworkflowTargetsExist);
   const endpointResolver = typeof options.endpointResolver === 'function' ? options.endpointResolver : null;
+  const adapterRegistry = options.adapterRegistry && typeof options.adapterRegistry.getByNodeKind === 'function'
+    ? options.adapterRegistry
+    : null;
   const knownWorkflowsById = options.knownWorkflowsById instanceof Map ? options.knownWorkflowsById : null;
   const selfWorkflowId = options.selfWorkflowId || definition?.id || null;
 
@@ -676,9 +681,13 @@ export function validateWorkflowDefinition(definition, options = {}) {
     nodeMap.set(id, node);
 
     const kind = node.kind || 'capability_endpoint';
-    if (!WORKFLOW_NODE_KINDS.includes(kind)) {
+    const registeredAdapter = adapterRegistry ? adapterRegistry.getByNodeKind(kind) : null;
+    if (!WORKFLOW_NODE_KINDS.includes(kind) && !registeredAdapter) {
       errors.push(`Node "${id}" has unsupported kind "${kind}".`);
       continue;
+    }
+    if (node.moduleCategory !== undefined && !WORKFLOW_MODULE_CATEGORIES.includes(node.moduleCategory)) {
+      errors.push(`Node "${id}" has invalid moduleCategory "${node.moduleCategory}". Allowed: ${WORKFLOW_MODULE_CATEGORIES.join(', ')}.`);
     }
 
     if (node.checkpoints !== undefined) {
@@ -732,15 +741,15 @@ export function validateWorkflowDefinition(definition, options = {}) {
           }
         }
       }
-    } else if (kind === 'sub_workflow') {
-      const subId = typeof node.subWorkflowId === 'string' ? node.subWorkflowId.trim() : '';
-      if (!subId) {
-        errors.push(`Sub-workflow node "${id}" requires subWorkflowId.`);
-      } else if (selfWorkflowId && subId === selfWorkflowId) {
-        errors.push(`Sub-workflow node "${id}" creates a direct self-cycle on workflow "${selfWorkflowId}".`);
-      } else if (knownWorkflowsById) {
-        const cycleErr = detectSubworkflowCycle(subId, new Set(selfWorkflowId ? [selfWorkflowId] : []), knownWorkflowsById, 1, maxSubworkflowDepth);
-        if (cycleErr) errors.push(`Sub-workflow node "${id}": ${cycleErr}`);
+    } else if (isWorkflowInvokeNode(node)) {
+      const targetId = getTargetWorkflowId(node);
+      const calleeRecord = knownWorkflowsById && targetId ? knownWorkflowsById.get(targetId) || null : null;
+      const invokeValidation = validateWorkflowInvokeNode(node, { calleeWorkflow: calleeRecord });
+      if (!invokeValidation.valid) {
+        errors.push(...invokeValidation.errors);
+      }
+      if (invokeValidation.warnings.length > 0) {
+        warnings.push(...invokeValidation.warnings);
       }
     } else if (kind === STORAGE_VOLUME_NODE_KIND) {
       const volValidation = validateStorageVolumeNode(node);
@@ -766,6 +775,14 @@ export function validateWorkflowDefinition(definition, options = {}) {
       const brainValidation = validateBrainContextNode(node);
       if (!brainValidation.valid) {
         errors.push(...brainValidation.errors);
+      }
+    } else if (registeredAdapter && adapterRegistry) {
+      const adapterRes = adapterRegistry.validateNode(node, { definition, edges: rawEdges });
+      if (!adapterRes.valid) {
+        errors.push(...adapterRes.errors);
+      }
+      if (adapterRes.warnings.length > 0) {
+        warnings.push(...adapterRes.warnings);
       }
     }
   }
@@ -850,14 +867,36 @@ export function validateWorkflowDefinition(definition, options = {}) {
     errors.push('Workflow graph contains a dependency cycle.');
   }
 
+  if (definition.inputSchema !== undefined && (definition.inputSchema === null || typeof definition.inputSchema !== 'object' || Array.isArray(definition.inputSchema))) {
+    errors.push('Workflow definition inputSchema must be an object.');
+  }
+  if (definition.outputSchema !== undefined && (definition.outputSchema === null || typeof definition.outputSchema !== 'object' || Array.isArray(definition.outputSchema))) {
+    errors.push('Workflow definition outputSchema must be an object.');
+  }
+
+  const transitiveGraph = validateTransitiveWorkflowGraph({
+    rootWorkflowId: selfWorkflowId,
+    rootDefinition: definition,
+    knownWorkflowsById: knownWorkflowsById || new Map(),
+    maxDepth: maxSubworkflowDepth,
+    maxTotalNodes,
+    requireTargetsExist: requireSubworkflowTargetsExist,
+  });
+  if (!transitiveGraph.valid) {
+    errors.push(...transitiveGraph.errors);
+  }
+
   return {
     valid: errors.length === 0,
     errors,
     warnings,
     topologicalOrder,
+    transitiveGraph,
     stats: {
       nodeCount: nodeMap.size,
       edgeCount: rawEdges.length,
+      maxNestedDepth: transitiveGraph.maxObservedDepth,
+      estimatedTotalNodes: transitiveGraph.estimatedTotalNodes,
     },
   };
 }
@@ -893,6 +932,10 @@ export function buildBoundedExecutionReceipt({
   failure = null,
   distributed = null,
   fmrl = null,
+  callProvenance = null,
+  nestedRuns = null,
+  budget = null,
+  resolvedRevisions = null,
 }) {
   const startedMs = Date.parse(run.startedAt || '');
   const completedMs = run.completedAt ? Date.parse(run.completedAt) : Date.now();
@@ -901,16 +944,23 @@ export function buildBoundedExecutionReceipt({
     : 0;
 
   return {
+    entityKind: WORKFLOW_ENTITY_KIND,
     workflowId: workflow.id,
     runId: run.id,
     workflowKind: workflow.kind || 'temporary',
+    ...(workflow.scope ? { workflowScope: workflow.scope } : {}),
+    ...(workflow.provenance ? { provenance: workflow.provenance } : {}),
     workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
     status: run.status,
     steps: nodeSummaries.map((step) => ({
       nodeId: step.nodeId,
       kind: step.kind,
+      ...(step.moduleCategory ? { moduleCategory: step.moduleCategory } : {}),
       ...(step.capabilityId ? { capabilityId: step.capabilityId } : {}),
       ...(step.endpointId ? { endpointId: step.endpointId } : {}),
+      ...(step.targetWorkflowId ? { targetWorkflowId: step.targetWorkflowId } : {}),
+      ...(step.calleeRunId ? { calleeRunId: step.calleeRunId } : {}),
+      ...(Number.isInteger(step.calleeRevision) ? { calleeRevision: step.calleeRevision } : {}),
       status: step.status,
       durationMs: step.durationMs ?? 0,
       ...(step.placement ? { placement: step.placement } : {}),
@@ -941,6 +991,10 @@ export function buildBoundedExecutionReceipt({
     completedAt: run.completedAt,
     durationMs,
     expiresAt: workflow.expiresAt ?? null,
+    ...(callProvenance ? { callProvenance } : {}),
+    ...(Array.isArray(nestedRuns) && nestedRuns.length > 0 ? { nestedRuns } : {}),
+    ...(budget ? { budget } : {}),
+    ...(resolvedRevisions && Object.keys(resolvedRevisions).length > 0 ? { resolvedRevisions } : {}),
     ...(distributed ? { distributed } : {}),
     ...(fmrl ? { fmrl } : {}),
   };
