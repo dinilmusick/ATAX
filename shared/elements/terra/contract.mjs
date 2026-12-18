@@ -245,3 +245,41 @@ export function calculateBurrowUsage(shards = []) {
     usageState: measuredCount > 0 ? 'measured' : 'unavailable',
   };
 }
+
+
+export const TERRA_BURROW_NODE_KIND = 'terra_burrow';
+export const TERRA_BURROW_NODE_OPERATIONS = Object.freeze([
+  'deploy',
+  'redeploy',
+  'health_check',
+  'invoke',
+  'restart',
+  'pause',
+  'resume',
+  'inspect',
+]);
+export const TERRA_COMPATIBLE_INPUT_TYPES = Object.freeze([
+  'hydra_repo',
+  'hydra_folder',
+  'furnace_artifact',
+  'repo_url',
+  'brain_context',
+]);
+
+export function validateTerraBurrowNode(node) {
+  const errors = [];
+  if (!node || typeof node !== 'object') {
+    return { valid: false, errors: ['Terra Burrow node must be an object.'] };
+  }
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '(unnamed)';
+  const op = typeof node.operation === 'string' && node.operation.trim()
+    ? node.operation.trim().toLowerCase()
+    : 'deploy';
+  if (!TERRA_BURROW_NODE_OPERATIONS.includes(op)) {
+    errors.push(`Terra Burrow node "${id}" has invalid operation "${node.operation}". Expected one of: ${TERRA_BURROW_NODE_OPERATIONS.join(', ')}.`);
+  }
+  if (op !== 'inspect' && !String(node.burrowId || node.burrowName || '').trim()) {
+    errors.push(`Terra Burrow node "${id}" requires burrowId or burrowName.`);
+  }
+  return { valid: errors.length === 0, errors };
+}
