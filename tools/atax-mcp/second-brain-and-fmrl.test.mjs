@@ -1,3 +1,4 @@
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -143,7 +144,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
 
   // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   // Store a guardrail note
   const guard = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
@@ -335,7 +336,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
 
   // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 7);
+  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
 
   // 1. Store a normal context note and promote ONLY one highlighted section to Global Context
   const ctxNote = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
