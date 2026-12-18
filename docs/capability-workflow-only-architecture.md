@@ -1,6 +1,8 @@
-# Capability Workflow-Only Architecture
+# Workflow-Only Architecture (ATAX 3.0 Techne Workflows)
 
-Status: **Implemented (ATAX v2 — Capability Workflow-Only Architecture)**
+Status: **Evolved in ATAX 3.0 (Techne Workflow-First Architecture; supersedes v2 "Capability Workflow" terminology)**
+
+> **ATAX 3.0 Terminology & Architecture Update:** Techne owns ATAX's primary execution system, and the canonical executable artifact is now **Workflow** (replacing **Capability Workflow** in client-facing docs, prompts, and discovery metadata; legacy internal compatibility keys such as `entityKind: "capability_workflow"` are retained only per Techne Core's migration policy). Workflow graphs are heterogeneous across six module node categories (**Techne**, **Neura**, **Hydra**, **Ferna**, **Terra**, **Agora**), support non-recursive nested Workflow invocation (`sub_workflow` with transitive cycle detection at compose/save/publish and execution revalidation), and preserve `Goal -> Workflow Nodes -> Workflow Node Graph -> Graph Nodes` where Goal-scoped instances retain source Workflow/revision provenance while remaining independently editable without mutating reusable presets unless explicitly saved back. Capabilities are exposed exclusively as Techne-category `capability_endpoint` nodes and cannot be directly invoked as an alternate execution path. See [`docs/atax-3-mcp-workflow-first-contract.md`](./atax-3-mcp-workflow-first-contract.md) for the authoritative MCP client contract.
 
 ## Decision
 
