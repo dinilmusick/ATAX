@@ -110,7 +110,7 @@ test('Nested Workflow invocation executes with typed input/output mapping, schem
         {
           id: 'format',
           kind: 'script',
-          input: { summary: 'Result for ', score: 42 },
+          input: { summary: 'Result for ' + '$' + 'inputs.query', score: 42 },
         },
       ],
       edges: [],
