@@ -98,7 +98,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
     onLoadingChange?.(true);
     setError(null);
     try {
-      const res = await fetch('/api/ferna/overview', { cache: 'no-store' });
+      const res = await fetch('/api/ferna/overview', { credentials: 'include', cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Ferna overview failed (${res.status})`);
       setOverview(data as FernaOverviewPayload);
@@ -148,6 +148,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
     try {
       const res = await fetch('/api/ferna/furnaces', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newName.trim(),
@@ -175,6 +176,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
     try {
       const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(selectedFurnace.id)}`, {
         method: 'PATCH',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           attachedRepoUrl: repoInput.trim() || null,
@@ -192,7 +194,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
   const handleDeleteFurnace = async (id: string) => {
     setError(null);
     try {
-      const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete Furnace');
       await loadOverview();
@@ -216,6 +218,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
     try {
       const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(payload.furnaceId)}/shards`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -232,7 +235,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
   const handleRemoveShard = async (shardId: string) => {
     setError(null);
     try {
-      const res = await fetch(`/api/ferna/shards/${encodeURIComponent(shardId)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/ferna/shards/${encodeURIComponent(shardId)}`, { method: 'DELETE', credentials: 'include' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to remove Ferna Shard');
       await loadOverview();
