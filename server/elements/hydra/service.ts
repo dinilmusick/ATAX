@@ -2233,6 +2233,7 @@ export class HydraService {
     servedFromRole: HydraLayoutRole;
     shardId: string;
     provider: string;
+    healedShards: string[];
   }> {
     const { drive } = await this.ensureDrive(ownerSubject);
     const [shards, assets] = await Promise.all([
@@ -2251,36 +2252,153 @@ export class HydraService {
     }
 
     const adapter = this.adapters.get(asset.classificationCategory);
-    const candidates: Array<{ role: HydraLayoutRole; shardId: string | null; key: string | null }> = [
-      { role: 'primary', shardId: asset.primaryShardId, key: asset.primaryObjectKey },
-      { role: 'mirror', shardId: asset.mirrorShardId, key: asset.mirrorObjectKey },
-    ];
+    const candidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
+    const seenShardIds = new Set<string>();
+    const pushCandidate = (role: HydraLayoutRole, shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seenShardIds.has(shardId)) return;
+      seenShardIds.add(shardId);
+      candidates.push({ role, shardId, key });
+    };
+
+    pushCandidate('primary', asset.primaryShardId, asset.primaryObjectKey);
+    pushCandidate('mirror', asset.mirrorShardId, asset.mirrorObjectKey);
+    const storedReplicas = this.extractReplicas(asset);
+    for (const r of storedReplicas.filter((entry) => entry.role === 'mirror')) {
+      pushCandidate(r.role, r.shardId, r.objectKey);
+    }
+    for (const r of storedReplicas.filter((entry) => entry.role === 'primary')) {
+      pushCandidate(r.role, r.shardId, r.objectKey);
+    }
 
     let lastErr: Error | null = null;
+    const damagedCandidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
     for (const candidate of candidates) {
-      if (!candidate.shardId || !candidate.key) continue;
       const shard = shards.find((s) => s.shardId === candidate.shardId);
-      if (!shard || !shard.enabled) continue;
+      if (!shard || !shard.enabled) {
+        damagedCandidates.push(candidate);
+        continue;
+      }
       try {
         const result = await adapter.readObject(shard, candidate.key);
-        if (!result) continue;
+        if (!result) {
+          damagedCandidates.push(candidate);
+          continue;
+        }
         const actualChecksum = await sha256Hex(result.content);
         if (actualChecksum !== asset.sha256Checksum) {
+          damagedCandidates.push(candidate);
           throw new HydraServiceError(
             `Checksum mismatch reading "${asset.logicalPath}" from ${candidate.role} shard "${shard.shardId}".`,
             'CHECKSUM_MISMATCH',
             502
           );
         }
+
+        // Hydra Self-Healing ("Regrow a Head"): if an earlier head (e.g. primary) was missing or
+        // corrupted and is currently writable/healthy, automatically regrow it from this verified copy.
+        const healedShards: string[] = [];
+        let updatedAsset = asset;
+        if (damagedCandidates.length > 0) {
+          const replicasMap = new Map<string, HydraReplicaEntry>(
+            this.extractReplicas(updatedAsset).map((r) => [r.shardId, r])
+          );
+          for (const damaged of damagedCandidates) {
+            const targetShard = shards.find((s) => s.shardId === damaged.shardId);
+            if (!targetShard || !targetShard.enabled || !targetShard.writable || targetShard.healthStatus !== 'healthy') {
+              continue;
+            }
+            try {
+              const healWrite = await adapter.writeObject({
+                shard: targetShard,
+                logicalPath: updatedAsset.logicalPath,
+                content: result.content,
+                mimeType: updatedAsset.mimeType,
+                expectedSha256: actualChecksum,
+              });
+              const healVerify = await adapter.verifyObject(
+                targetShard,
+                healWrite.objectKey,
+                actualChecksum,
+                result.content.byteLength
+              );
+              if (healVerify.exists && healVerify.checksumMatches && healVerify.sizeMatches) {
+                healedShards.push(targetShard.shardId);
+                replicasMap.set(targetShard.shardId, {
+                  shardId: targetShard.shardId,
+                  role: targetShard.role,
+                  provider: targetShard.provider,
+                  objectKey: healWrite.objectKey,
+                  sha256Checksum: actualChecksum,
+                  sizeBytes: result.content.byteLength,
+                  verifiedAt: healVerify.verifiedAt,
+                });
+                const nowIso = this.nowIso();
+                updatedAsset = await this.store.saveAsset({
+                  ...updatedAsset,
+                  primaryObjectKey:
+                    targetShard.shardId === updatedAsset.primaryShardId
+                      ? healWrite.objectKey
+                      : updatedAsset.primaryObjectKey,
+                  primaryVerifiedAt:
+                    targetShard.shardId === updatedAsset.primaryShardId
+                      ? healVerify.verifiedAt
+                      : updatedAsset.primaryVerifiedAt,
+                  mirrorObjectKey:
+                    targetShard.shardId === updatedAsset.mirrorShardId
+                      ? healWrite.objectKey
+                      : updatedAsset.mirrorObjectKey,
+                  mirrorVerifiedAt:
+                    targetShard.shardId === updatedAsset.mirrorShardId
+                      ? healVerify.verifiedAt
+                      : updatedAsset.mirrorVerifiedAt,
+                  metadata: {
+                    ...(updatedAsset.metadata || {}),
+                    hydraReplicas: Array.from(replicasMap.values()),
+                    hydraReplicaCount: replicasMap.size,
+                    lastHealedAt: nowIso,
+                  },
+                  updatedAt: nowIso,
+                });
+                await this.store.saveReplication({
+                  replicationId: makeId('hrep'),
+                  driveId: drive.driveId,
+                  assetId: updatedAsset.assetId,
+                  ownerSubject,
+                  sourceShardId: shard.shardId,
+                  targetShardId: targetShard.shardId,
+                  operation: 'restore',
+                  status: 'verified',
+                  expectedChecksum: actualChecksum,
+                  verifiedChecksum: healVerify.sha256Checksum,
+                  verifiedSizeBytes: healVerify.sizeBytes,
+                  attemptCount: 1,
+                  maxAttempts: 5,
+                  nextRetryAt: null,
+                  idempotencyKey: null,
+                  errorCode: null,
+                  errorMessage: null,
+                  checkpoint: { selfHealedOnRead: true, sourceRole: candidate.role },
+                  startedAt: nowIso,
+                  completedAt: nowIso,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+              }
+            } catch {
+              // Shard may still be offline/faulted; keep serving from surviving head
+            }
+          }
+        }
+
         const isText =
-          asset.mimeType.startsWith('text/') ||
-          asset.mimeType === 'application/json' ||
-          asset.mimeType === 'application/sql' ||
-          asset.mimeType === 'application/x-ndjson' ||
-          asset.mimeType === 'application/xml' ||
-          asset.mimeType === 'application/javascript';
+          updatedAsset.mimeType.startsWith('text/') ||
+          updatedAsset.mimeType === 'application/json' ||
+          updatedAsset.mimeType === 'application/sql' ||
+          updatedAsset.mimeType === 'application/x-ndjson' ||
+          updatedAsset.mimeType === 'application/xml' ||
+          updatedAsset.mimeType === 'application/javascript';
         return {
-          asset,
+          asset: updatedAsset,
           contentBase64: Buffer.from(result.content).toString('base64'),
           contentText: isText ? new TextDecoder().decode(result.content) : null,
           verifiedChecksum: actualChecksum,
@@ -2288,17 +2406,217 @@ export class HydraService {
           servedFromRole: candidate.role,
           shardId: shard.shardId,
           provider: shard.provider,
+          healedShards,
         };
       } catch (err) {
+        damagedCandidates.push(candidate);
         lastErr = err instanceof Error ? err : new Error(String(err));
       }
     }
 
     throw new HydraServiceError(
-      lastErr ? `Unable to read asset "${asset.logicalPath}": ${lastErr.message}` : `Asset "${asset.logicalPath}" could not be read from primary or mirror shards.`,
+      lastErr ? `Unable to read asset "${asset.logicalPath}": ${lastErr.message}` : `Asset "${asset.logicalPath}" could not be read from any Hydra replica shard.`,
       'ASSET_UNREADABLE',
       503
     );
+  }
+
+  async healAsset(
+    ownerSubject: string,
+    assetId: string
+  ): Promise<{
+    asset: HydraAssetRecord;
+    sourceShardId: string;
+    verifiedCount: number;
+    healedShards: string[];
+    failedShards: string[];
+    replicaCount: number;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [shards, asset] = await Promise.all([
+      this.store.listShards(drive.driveId),
+      this.store.getAsset(drive.driveId, assetId),
+    ]);
+    if (!asset || asset.protectionStatus === 'tombstoned') {
+      throw new HydraServiceError(`Asset "${assetId}" not found.`, 'NOT_FOUND', 404);
+    }
+
+    const adapter = this.adapters.get(asset.classificationCategory);
+    const sourceCandidates: Array<{ shardId: string; key: string }> = [];
+    const seen = new Set<string>();
+    const pushSource = (shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seen.has(shardId)) return;
+      seen.add(shardId);
+      sourceCandidates.push({ shardId, key });
+    };
+    pushSource(asset.primaryShardId, asset.primaryObjectKey);
+    pushSource(asset.mirrorShardId, asset.mirrorObjectKey);
+    for (const r of this.extractReplicas(asset)) {
+      pushSource(r.shardId, r.objectKey);
+    }
+
+    let intactBytes: Uint8Array | null = null;
+    let sourceShardId: string | null = null;
+    for (const cand of sourceCandidates) {
+      const shard = shards.find((s) => s.shardId === cand.shardId && s.enabled);
+      if (!shard) continue;
+      try {
+        const readRes = await adapter.readObject(shard, cand.key);
+        if (!readRes) continue;
+        const hash = await sha256Hex(readRes.content);
+        if (hash === asset.sha256Checksum && readRes.content.byteLength === asset.sizeBytes) {
+          intactBytes = readRes.content;
+          sourceShardId = shard.shardId;
+          break;
+        }
+      } catch {
+        // Try next surviving head
+      }
+    }
+
+    if (!intactBytes || !sourceShardId) {
+      throw new HydraServiceError(
+        `Cannot heal asset "${asset.logicalPath}": no verified intact Hydra replica is currently reachable.`,
+        'NO_INTACT_REPLICA',
+        503
+      );
+    }
+
+    // Build target head set: primary + linked mirror + all healthy mirrors + up to 2 extra primaries
+    const categoryShards = shards.filter(
+      (s) => s.category === asset.classificationCategory && s.enabled && s.writable && s.healthStatus === 'healthy'
+    );
+    const desiredShards: HydraShardRecord[] = [];
+    const desiredIds = new Set<string>();
+    const addDesired = (s: HydraShardRecord | undefined) => {
+      if (!s || desiredIds.has(s.shardId)) return;
+      desiredIds.add(s.shardId);
+      desiredShards.push(s);
+    };
+    addDesired(categoryShards.find((s) => s.shardId === asset.primaryShardId));
+    addDesired(categoryShards.find((s) => s.shardId === asset.mirrorShardId));
+    for (const m of categoryShards.filter((s) => s.role === 'mirror').sort((a, b) => a.priority - b.priority)) {
+      addDesired(m);
+    }
+    const extraPrimaries = categoryShards
+      .filter((s) => s.role === 'primary' && s.shardId !== asset.primaryShardId)
+      .sort((a, b) => a.priority - b.priority)
+      .slice(0, 2);
+    for (const p of extraPrimaries) addDesired(p);
+
+    const existingMap = new Map<string, HydraReplicaEntry>(
+      this.extractReplicas(asset).map((r) => [r.shardId, r])
+    );
+    const healedShards: string[] = [];
+    const failedShards: string[] = [];
+    const nextReplicas: HydraReplicaEntry[] = [];
+    let primaryObjectKey = asset.primaryObjectKey;
+    let primaryVerifiedAt = asset.primaryVerifiedAt;
+    let mirrorShardId = asset.mirrorShardId;
+    let mirrorObjectKey = asset.mirrorObjectKey;
+    let mirrorVerifiedAt = asset.mirrorVerifiedAt;
+
+    for (const target of desiredShards) {
+      const existingKey =
+        target.shardId === asset.primaryShardId
+          ? asset.primaryObjectKey
+          : target.shardId === asset.mirrorShardId
+            ? asset.mirrorObjectKey
+            : existingMap.get(target.shardId)?.objectKey || null;
+
+      let alreadyIntact = false;
+      if (existingKey) {
+        try {
+          const check = await adapter.verifyObject(target, existingKey, asset.sha256Checksum, asset.sizeBytes);
+          if (check.exists && check.checksumMatches && check.sizeMatches) {
+            alreadyIntact = true;
+            nextReplicas.push({
+              shardId: target.shardId,
+              role: target.role,
+              provider: target.provider,
+              objectKey: existingKey,
+              sha256Checksum: asset.sha256Checksum,
+              sizeBytes: asset.sizeBytes,
+              verifiedAt: check.verifiedAt,
+            });
+          }
+        } catch {
+          alreadyIntact = false;
+        }
+      }
+
+      if (!alreadyIntact) {
+        try {
+          const writeRes = await adapter.writeObject({
+            shard: target,
+            logicalPath: asset.logicalPath,
+            content: intactBytes,
+            mimeType: asset.mimeType,
+            expectedSha256: asset.sha256Checksum,
+          });
+          const verifyRes = await adapter.verifyObject(
+            target,
+            writeRes.objectKey,
+            asset.sha256Checksum,
+            asset.sizeBytes
+          );
+          if (verifyRes.exists && verifyRes.checksumMatches && verifyRes.sizeMatches) {
+            healedShards.push(target.shardId);
+            nextReplicas.push({
+              shardId: target.shardId,
+              role: target.role,
+              provider: target.provider,
+              objectKey: writeRes.objectKey,
+              sha256Checksum: asset.sha256Checksum,
+              sizeBytes: asset.sizeBytes,
+              verifiedAt: verifyRes.verifiedAt,
+            });
+            if (target.shardId === asset.primaryShardId) {
+              primaryObjectKey = writeRes.objectKey;
+              primaryVerifiedAt = verifyRes.verifiedAt;
+            }
+            if (target.role === 'mirror' && (!mirrorVerifiedAt || target.shardId === asset.mirrorShardId)) {
+              mirrorShardId = target.shardId;
+              mirrorObjectKey = writeRes.objectKey;
+              mirrorVerifiedAt = verifyRes.verifiedAt;
+            }
+          } else {
+            failedShards.push(target.shardId);
+          }
+        } catch {
+          failedShards.push(target.shardId);
+        }
+      }
+    }
+
+    const nowIso = this.nowIso();
+    const hasVerifiedPrimary = nextReplicas.some((r) => r.role === 'primary');
+    const hasVerifiedMirror = nextReplicas.some((r) => r.role === 'mirror');
+    const updatedAsset = await this.store.saveAsset({
+      ...asset,
+      primaryObjectKey,
+      primaryVerifiedAt,
+      mirrorShardId,
+      mirrorObjectKey,
+      mirrorVerifiedAt,
+      protectionStatus: hasVerifiedPrimary && hasVerifiedMirror ? 'protected' : 'degraded_mirror_pending',
+      metadata: {
+        ...(asset.metadata || {}),
+        hydraReplicas: nextReplicas,
+        hydraReplicaCount: nextReplicas.length,
+        lastHealedAt: nowIso,
+      },
+      updatedAt: nowIso,
+    });
+
+    return {
+      asset: updatedAsset,
+      sourceShardId,
+      verifiedCount: nextReplicas.length,
+      healedShards,
+      failedShards,
+      replicaCount: nextReplicas.length,
+    };
   }
 
   async deleteAsset(
@@ -2371,8 +2689,24 @@ export class HydraService {
     const shards = await this.store.listShards(drive.driveId);
     const adapter = this.adapters.get(asset.classificationCategory);
 
-    const mirrorShard = shards.find((s) => s.shardId === asset.mirrorShardId) || null;
-    if (!mirrorShard || !asset.mirrorObjectKey) {
+    const restoreCandidates: Array<{ shard: HydraShardRecord; key: string }> = [];
+    const seenRestore = new Set<string>();
+    const pushRestore = (shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seenRestore.has(shardId)) return;
+      const sh = shards.find((s) => s.shardId === shardId && s.enabled);
+      if (!sh) return;
+      seenRestore.add(shardId);
+      restoreCandidates.push({ shard: sh, key });
+    };
+    pushRestore(asset.mirrorShardId, asset.mirrorObjectKey);
+    for (const r of this.extractReplicas(asset)) {
+      if (r.role === 'mirror') pushRestore(r.shardId, r.objectKey);
+    }
+    for (const r of this.extractReplicas(asset)) {
+      if (r.role === 'primary' && r.shardId !== asset.primaryShardId) pushRestore(r.shardId, r.objectKey);
+    }
+
+    if (restoreCandidates.length === 0) {
       throw new HydraServiceError(
         'Cannot restore asset: no verified mirror copy is recorded.',
         'MIRROR_COPY_MISSING',
@@ -2380,14 +2714,32 @@ export class HydraService {
       );
     }
 
-    const mirrorRead = await adapter.readObject(mirrorShard, asset.mirrorObjectKey);
-    if (
-      mirrorRead.sha256Checksum !== asset.sha256Checksum ||
-      mirrorRead.sizeBytes !== asset.sizeBytes
-    ) {
+    let mirrorShard: HydraShardRecord | null = null;
+    let mirrorRead: Awaited<ReturnType<typeof adapter.readObject>> | null = null;
+    let sawChecksumMismatch = false;
+    for (const cand of restoreCandidates) {
+      try {
+        const readRes = await adapter.readObject(cand.shard, cand.key);
+        if (
+          readRes.sha256Checksum === asset.sha256Checksum &&
+          readRes.sizeBytes === asset.sizeBytes
+        ) {
+          mirrorShard = cand.shard;
+          mirrorRead = readRes;
+          break;
+        }
+        sawChecksumMismatch = true;
+      } catch {
+        // Try next surviving Hydra replica
+      }
+    }
+
+    if (!mirrorShard || !mirrorRead) {
       throw new HydraServiceError(
-        'Restore aborted: mirror copy failed SHA-256 checksum or size verification.',
-        'RESTORE_CHECKSUM_MISMATCH',
+        sawChecksumMismatch
+          ? 'Restore aborted: mirror copy failed SHA-256 checksum or size verification.'
+          : 'Restore aborted: no surviving Hydra replica is reachable.',
+        sawChecksumMismatch ? 'RESTORE_CHECKSUM_MISMATCH' : 'MIRROR_COPY_MISSING',
         409
       );
     }
