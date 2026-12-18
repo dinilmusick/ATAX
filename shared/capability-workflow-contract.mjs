@@ -5,11 +5,81 @@
  * Persistence, authorization, and execution are supplied by the server adapters.
  */
 
-import { CAPABILITY_WORKFLOW_ENTITY_KIND } from './capability-workflow-identity-contract.mjs';
+import {
+  WORKFLOW_ENTITY_KIND,
+  CAPABILITY_WORKFLOW_ENTITY_KIND,
+  GOAL_WORKFLOW_NODE_TYPE,
+  isWorkflowEntityKind,
+  createWorkflowReference,
+  assertWorkflowReference,
+  createGoalWorkflowNode,
+} from './capability-workflow-identity-contract.mjs';
+import {
+  WORKFLOW_INVOKE_NODE_KIND,
+  LEGACY_SUBWORKFLOW_NODE_KIND,
+  WORKFLOW_SCOPE_KINDS,
+  WORKFLOW_MODULE_CATEGORIES,
+  WORKFLOW_MODULE_ADAPTER_CONTRACT_VERSION,
+  MAX_TOTAL_EXECUTION_NODES,
+  HARD_MAX_NESTING_DEPTH,
+  DEFAULT_MAX_NESTING_DEPTH,
+  PORT_PRIMITIVE_TYPES,
+  BUILT_IN_NODE_KIND_TO_CATEGORY,
+  isWorkflowInvokeNode,
+  getTargetWorkflowId,
+  resolveNodeModuleCategory,
+  createWorkflowNodeAdapterRegistry,
+  matchesPortType,
+  validateValueAgainstPortSchema,
+  applyTypedPortMapping,
+  validateWorkflowInvokeNode,
+  extractReferencedWorkflows,
+  validateTransitiveWorkflowGraph,
+  createExecutionBudgetTracker,
+  createWorkflowCallProvenance,
+  createGoalWorkflowInstanceProvenance,
+  createGoalWorkflowNodeInstance,
+  saveGoalWorkflowInstanceBackToPreset,
+} from './techne-workflow-contract.mjs';
 import { STORAGE_VOLUME_NODE_KIND, validateStorageVolumeNode } from './storage-volume-contract.mjs';
 import { HYDRA_DRIVE_NODE_KIND, validateHydraDriveNode } from './elements/hydra/contract.mjs';
 import { FERNA_FURNACE_NODE_KIND, validateFernaFurnaceNode } from './elements/ferna/contract.mjs';
 import { TERRA_BURROW_NODE_KIND, validateTerraBurrowNode } from './elements/terra/contract.mjs';
+
+export {
+  WORKFLOW_ENTITY_KIND,
+  CAPABILITY_WORKFLOW_ENTITY_KIND,
+  GOAL_WORKFLOW_NODE_TYPE,
+  isWorkflowEntityKind,
+  createWorkflowReference,
+  assertWorkflowReference,
+  createGoalWorkflowNode,
+  WORKFLOW_INVOKE_NODE_KIND,
+  LEGACY_SUBWORKFLOW_NODE_KIND,
+  WORKFLOW_SCOPE_KINDS,
+  WORKFLOW_MODULE_CATEGORIES,
+  WORKFLOW_MODULE_ADAPTER_CONTRACT_VERSION,
+  MAX_TOTAL_EXECUTION_NODES,
+  HARD_MAX_NESTING_DEPTH,
+  DEFAULT_MAX_NESTING_DEPTH,
+  PORT_PRIMITIVE_TYPES,
+  BUILT_IN_NODE_KIND_TO_CATEGORY,
+  isWorkflowInvokeNode,
+  getTargetWorkflowId,
+  resolveNodeModuleCategory,
+  createWorkflowNodeAdapterRegistry,
+  matchesPortType,
+  validateValueAgainstPortSchema,
+  applyTypedPortMapping,
+  validateWorkflowInvokeNode,
+  extractReferencedWorkflows,
+  validateTransitiveWorkflowGraph,
+  createExecutionBudgetTracker,
+  createWorkflowCallProvenance,
+  createGoalWorkflowInstanceProvenance,
+  createGoalWorkflowNodeInstance,
+  saveGoalWorkflowInstanceBackToPreset,
+};
 
 export const BRAIN_CONTEXT_NODE_KIND = 'brain_context';
 export const BRAIN_CONTEXT_NODE_OPERATIONS = Object.freeze([
@@ -87,7 +157,8 @@ export const WORKFLOW_STATUSES = Object.freeze([
 ]);
 export const WORKFLOW_NODE_KINDS = Object.freeze([
   'capability_endpoint',
-  'sub_workflow',
+  WORKFLOW_INVOKE_NODE_KIND,
+  LEGACY_SUBWORKFLOW_NODE_KIND,
   'branch',
   'script',
   'eval',
@@ -338,8 +409,9 @@ export function createTemporaryWorkflowRecord({
   const createdAt = new Date(nowMs).toISOString();
   return {
     id,
-    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
+    entityKind: WORKFLOW_ENTITY_KIND,
     kind: 'temporary',
+    scope: 'temporary',
     ownerId,
     stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
     annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
@@ -359,6 +431,10 @@ export function createSavedWorkflowRecord({
   ownerId,
   definition,
   slug = null,
+  scope = 'reusable',
+  goalId = null,
+  goalNodeId = null,
+  provenance = null,
   nowMs = Date.now(),
   idFactory = createTemporaryWorkflowId,
 }) {
@@ -372,8 +448,12 @@ export function createSavedWorkflowRecord({
   const createdAt = new Date(nowMs).toISOString();
   return {
     id,
-    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
+    entityKind: WORKFLOW_ENTITY_KIND,
     kind: 'saved',
+    scope: WORKFLOW_SCOPE_KINDS.includes(scope) ? scope : 'reusable',
+    ...(goalId ? { goalId } : {}),
+    ...(goalNodeId ? { goalNodeId } : {}),
+    ...(provenance ? { provenance } : {}),
     ownerId,
     stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
     annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
@@ -417,12 +497,14 @@ export function applyWorkflowEdit({
     ...(patch.edges !== undefined ? { edges: patch.edges } : {}),
     ...(patch.outputNodeId !== undefined ? { outputNodeId: patch.outputNodeId } : {}),
     ...(patch.policy !== undefined ? { policy: patch.policy } : {}),
+    ...(patch.inputSchema !== undefined ? { inputSchema: patch.inputSchema } : {}),
+    ...(patch.outputSchema !== undefined ? { outputSchema: patch.outputSchema } : {}),
     ...(patch.definition && typeof patch.definition === 'object' ? patch.definition : {}),
   };
   const nextRevision = (Number.isInteger(workflow.revision) ? workflow.revision : 1) + 1;
   return {
     ...workflow,
-    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
+    entityKind: WORKFLOW_ENTITY_KIND,
     ...(patch.stickyNotes !== undefined ? { stickyNotes: Array.isArray(patch.stickyNotes) ? [...patch.stickyNotes] : [] } : {}),
     ...(patch.annotations !== undefined ? { annotations: Array.isArray(patch.annotations) ? [...patch.annotations] : [] } : {}),
     ...(patch.dependencies !== undefined ? { dependencies: Array.isArray(patch.dependencies) ? [...patch.dependencies] : [] } : {}),
