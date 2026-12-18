@@ -14,19 +14,31 @@ import {
   assertNoHydraCredentials,
   classifyHydraAsset,
   computeHydraCapacitySummary,
+  computeDeterministicAnalogousLinks,
   computeNextSyncAt,
+  evaluateMandatoryMirrorCompliance,
+  HYDRA_AUTO_BACKUP_POLICY,
   HYDRA_CATEGORIES,
   HYDRA_PROVIDER_CATALOG,
   mapLogicalPathToBackendKey,
   normalizeHydraProvider,
+  resolveLinkedMirrorShard,
+  buildHydraAssetLinks,
+  classifyHydraAssetKind,
+  deriveHydraAssetTags,
+  evaluateHydraMirrorCapacityParity,
+  searchHydraAssets,
+  type HydraMirrorCapacityParityReport,
   resolveProviderFamily,
   resolveScheduleIntervalMinutes,
   validateHydraShardInput,
   validateProviderIndependence,
+  type HydraAutoBackupPolicy,
   type HydraCapacitySummary,
   type HydraCategory,
   type HydraIndependenceReport,
   type HydraLayoutRole,
+  type HydraMandatoryMirrorCompliance,
   type HydraSensitivity,
   type HydraShardRecord,
   type HydraSyncScheduleMode,
@@ -45,6 +57,11 @@ export interface HydraDriveRecord {
   driveId: string;
   ownerSubject: string;
   name: string;
+  isPrimary?: boolean;
+  isMandatory?: boolean;
+  mirrorRequired?: boolean;
+  autoBackupEnabled?: boolean;
+  autoBackupMode?: 'automatic_deterministic';
   status: 'healthy' | 'degraded' | 'unconfigured' | 'blocked' | 'syncing';
   syncScheduleMode: HydraSyncScheduleMode;
   syncIntervalMinutes: number;
@@ -207,18 +224,42 @@ export interface HydraRemoteWorkerOption {
   lastHeartbeatAt: string | null;
 }
 
+export interface HydraShardLinkRecord {
+  linkId: string;
+  driveId: string;
+  ownerSubject: string;
+  category: HydraCategory;
+  primaryShardId: string;
+  mirrorShardId: string;
+  autoReplicate: boolean;
+  replicationMode: 'automatic_deterministic';
+  isMandatory: boolean;
+  status: 'active' | 'degraded' | 'pending_mirror';
+  lastReplicatedAt: string | null;
+  lastVerifiedChecksum: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface HydraOverview {
   drive: HydraDriveRecord;
   layouts: {
     primary: HydraLayoutRecord;
     mirror: HydraLayoutRecord;
+    physicalMirror?: HydraLayoutRecord;
   };
   shards: {
     primary: HydraShardRecord[];
     mirror: HydraShardRecord[];
+    physicalMirror?: HydraShardRecord[];
   };
   independence: HydraIndependenceReport;
+  mandatoryPolicy: HydraMandatoryMirrorCompliance;
+  autoBackup: HydraAutoBackupPolicy;
+  shardLinks: HydraShardLinkRecord[];
   capacity: HydraCapacitySummary;
+  capacityParity?: HydraMirrorCapacityParityReport;
   folders: HydraFolderRecord[];
   assets: HydraAssetRecord[];
   tombstones: HydraTombstoneRecord[];
@@ -268,6 +309,9 @@ export interface HydraPersistenceStore {
   saveTombstone(tombstone: HydraTombstoneRecord): Promise<HydraTombstoneRecord>;
   listSyncRuns(driveId: string, limit?: number): Promise<HydraSyncRunRecord[]>;
   saveSyncRun(run: HydraSyncRunRecord): Promise<HydraSyncRunRecord>;
+  listShardLinks?(driveId: string): Promise<HydraShardLinkRecord[]>;
+  saveShardLink?(link: HydraShardLinkRecord): Promise<HydraShardLinkRecord>;
+  deleteShardLink?(driveId: string, linkId: string): Promise<boolean>;
 }
 
 function makeId(prefix: string): string {
@@ -285,6 +329,7 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
   private readonly replications = new Map<string, HydraReplicationRecord>();
   private readonly tombstones = new Map<string, HydraTombstoneRecord>();
   private readonly syncRuns = new Map<string, HydraSyncRunRecord>();
+  private readonly shardLinks = new Map<string, HydraShardLinkRecord>();
 
   async getDriveByOwner(ownerSubject: string): Promise<HydraDriveRecord | null> {
     for (const d of this.drives.values()) {
@@ -406,6 +451,25 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
     this.syncRuns.set(run.runId, copy);
     return { ...copy };
   }
+
+  async listShardLinks(driveId: string): Promise<HydraShardLinkRecord[]> {
+    return [...this.shardLinks.values()]
+      .filter((l) => l.driveId === driveId)
+      .sort((a, b) => a.category.localeCompare(b.category) || a.linkId.localeCompare(b.linkId))
+      .map((l) => ({ ...l }));
+  }
+
+  async saveShardLink(link: HydraShardLinkRecord): Promise<HydraShardLinkRecord> {
+    const copy = { ...link };
+    this.shardLinks.set(link.linkId, copy);
+    return { ...copy };
+  }
+
+  async deleteShardLink(driveId: string, linkId: string): Promise<boolean> {
+    const existing = this.shardLinks.get(linkId);
+    if (!existing || existing.driveId !== driveId) return false;
+    return this.shardLinks.delete(linkId);
+  }
 }
 
 export class SupabaseHydraStore implements HydraPersistenceStore {
@@ -456,7 +520,7 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
 
   async getDriveByOwner(ownerSubject: string): Promise<HydraDriveRecord | null> {
     const rows = await this.request<Record<string, any>[]>('hydra_drives', {
-      query: `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=updated_at.desc&limit=1`,
+      query: `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=is_primary.desc,updated_at.desc&limit=1`,
     });
     return rows[0] ? mapDriveRow(rows[0]) : null;
   }
@@ -469,6 +533,11 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         drive_id: drive.driveId,
         owner_subject: drive.ownerSubject,
         name: drive.name,
+        is_primary: drive.isPrimary ?? true,
+        is_mandatory: drive.isMandatory ?? true,
+        mirror_required: drive.mirrorRequired ?? true,
+        auto_backup_enabled: drive.autoBackupEnabled ?? true,
+        auto_backup_mode: drive.autoBackupMode ?? 'automatic_deterministic',
         status: drive.status,
         sync_schedule_mode: drive.syncScheduleMode,
         sync_interval_minutes: drive.syncIntervalMinutes,
@@ -759,13 +828,79 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
     });
     return rows[0] ? mapSyncRunRow(rows[0]) : run;
   }
+
+  async listShardLinks(driveId: string): Promise<HydraShardLinkRecord[]> {
+    const rows = await this.request<Record<string, any>[]>('hydra_shard_links', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&order=category.asc,link_id.asc`,
+    });
+    return rows.map(mapShardLinkRow);
+  }
+
+  async saveShardLink(link: HydraShardLinkRecord): Promise<HydraShardLinkRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_shard_links', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        link_id: link.linkId,
+        drive_id: link.driveId,
+        owner_subject: link.ownerSubject,
+        category: link.category,
+        primary_shard_id: link.primaryShardId,
+        mirror_shard_id: link.mirrorShardId,
+        auto_replicate: true,
+        replication_mode: 'automatic_deterministic',
+        is_mandatory: true,
+        status: link.status,
+        last_replicated_at: link.lastReplicatedAt,
+        last_verified_checksum: link.lastVerifiedChecksum,
+        metadata: link.metadata,
+        created_at: link.createdAt,
+        updated_at: link.updatedAt,
+      },
+    });
+    return rows[0] ? mapShardLinkRow(rows[0]) : link;
+  }
+
+  async deleteShardLink(driveId: string, linkId: string): Promise<boolean> {
+    const rows = await this.request<Record<string, any>[]>('hydra_shard_links', {
+      method: 'DELETE',
+      prefer: 'return=representation',
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&link_id=eq.${encodeURIComponent(linkId)}`,
+    });
+    return rows.length > 0;
+  }
+}
+
+function mapShardLinkRow(r: Record<string, any>): HydraShardLinkRecord {
+  return {
+    linkId: r.link_id,
+    driveId: r.drive_id,
+    ownerSubject: r.owner_subject,
+    category: r.category,
+    primaryShardId: r.primary_shard_id,
+    mirrorShardId: r.mirror_shard_id,
+    autoReplicate: r.auto_replicate !== undefined ? Boolean(r.auto_replicate) : true,
+    replicationMode: 'automatic_deterministic',
+    isMandatory: r.is_mandatory !== undefined ? Boolean(r.is_mandatory) : true,
+    status: r.status || 'active',
+    lastReplicatedAt: r.last_replicated_at ?? null,
+    lastVerifiedChecksum: r.last_verified_checksum ?? null,
+    metadata: r.metadata || {},
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
 }
 
 function mapDriveRow(r: Record<string, any>): HydraDriveRecord {
   return {
     driveId: r.drive_id,
     ownerSubject: r.owner_subject,
-    name: r.name,
+    name: r.name || 'Primary Hydrive',
+    isPrimary: r.is_primary !== undefined ? Boolean(r.is_primary) : true,
+    isMandatory: r.is_mandatory !== undefined ? Boolean(r.is_mandatory) : true,
+    mirrorRequired: r.mirror_required !== undefined ? Boolean(r.mirror_required) : true,
+    autoBackupEnabled: r.auto_backup_enabled !== undefined ? Boolean(r.auto_backup_enabled) : true,
+    autoBackupMode: 'automatic_deterministic',
     status: r.status,
     syncScheduleMode: r.sync_schedule_mode,
     syncIntervalMinutes: Number(r.sync_interval_minutes ?? 1440),
@@ -957,6 +1092,16 @@ export interface HydraServiceOptions {
   discoverRemoteWorkers?: () => Promise<HydraRemoteWorkerOption[]>;
 }
 
+export interface HydraReplicaEntry {
+  shardId: string;
+  role: HydraLayoutRole;
+  provider: string;
+  objectKey: string;
+  sha256Checksum: string;
+  sizeBytes: number;
+  verifiedAt: string;
+}
+
 export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
@@ -991,6 +1136,7 @@ export class HydraService {
     drive: HydraDriveRecord;
     primaryLayout: HydraLayoutRecord;
     mirrorLayout: HydraLayoutRecord;
+    physicalMirrorLayout: HydraLayoutRecord;
   }> {
     const cleanOwner = ownerSubject.trim();
     if (!cleanOwner) {
@@ -1002,7 +1148,12 @@ export class HydraService {
       drive = await this.store.saveDrive({
         driveId: makeId('hdrv'),
         ownerSubject: cleanOwner,
-        name: 'Hydrive',
+        name: 'Primary Hydrive',
+        isPrimary: true,
+        isMandatory: true,
+        mirrorRequired: true,
+        autoBackupEnabled: true,
+        autoBackupMode: 'automatic_deterministic',
         status: 'unconfigured',
         syncScheduleMode: 'daily',
         syncIntervalMinutes: 1440,
@@ -1012,8 +1163,33 @@ export class HydraService {
         nextSyncAt: computeNextSyncAt('daily', 1440, this.nowFn()),
         activeSyncLeaseId: null,
         activeSyncLeaseExpiresAt: null,
-        metadata: {},
+        metadata: {
+          mandatory_primary: true,
+          mandatory_mirror: true,
+          default_workflow_drive: true,
+        },
         createdAt: now,
+        updatedAt: now,
+      });
+    } else if (
+      drive.isPrimary !== true ||
+      drive.isMandatory !== true ||
+      drive.mirrorRequired !== true ||
+      drive.autoBackupEnabled !== true
+    ) {
+      drive = await this.store.saveDrive({
+        ...drive,
+        isPrimary: true,
+        isMandatory: true,
+        mirrorRequired: true,
+        autoBackupEnabled: true,
+        autoBackupMode: 'automatic_deterministic',
+        metadata: {
+          ...(drive.metadata || {}),
+          mandatory_primary: true,
+          mandatory_mirror: true,
+          default_workflow_drive: true,
+        },
         updatedAt: now,
       });
     }
@@ -1042,7 +1218,211 @@ export class HydraService {
         updatedAt: now,
       });
     }
-    return { drive, primaryLayout, mirrorLayout };
+    let physicalMirrorLayout = layouts.find((l) => l.role === 'physical_mirror') || null;
+    if (!physicalMirrorLayout) {
+      physicalMirrorLayout = await this.store.saveLayout({
+        layoutId: `${drive.driveId}_physical_mirror`,
+        driveId: drive.driveId,
+        ownerSubject: cleanOwner,
+        role: 'physical_mirror',
+        label: 'Third Mirror (Physical ATAX Remote Backup)',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return { drive, primaryLayout, mirrorLayout, physicalMirrorLayout };
+  }
+
+  async maintainPrimaryDrive(ownerSubject: string): Promise<{
+    drive: HydraDriveRecord;
+    primaryLayout: HydraLayoutRecord;
+    mirrorLayout: HydraLayoutRecord;
+    mandatoryPolicy: HydraMandatoryMirrorCompliance;
+  }> {
+    const { drive, primaryLayout, mirrorLayout } = await this.ensureDrive(ownerSubject);
+    const shards = await this.store.listShards(drive.driveId);
+    const primaryShards = shards.filter((s) => s.role === 'primary');
+    const mirrorShards = shards.filter((s) => s.role === 'mirror');
+    const mandatoryPolicy = evaluateMandatoryMirrorCompliance(primaryShards, mirrorShards);
+    return { drive, primaryLayout, mirrorLayout, mandatoryPolicy };
+  }
+
+  async deleteDrive(ownerSubject: string): Promise<never> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    throw new HydraServiceError(
+      `Cannot delete mandatory Primary Hydrive "${drive.name}" (${drive.driveId}) — ATAX requires a primary Hydrive with a mandatory mirror to be maintained during all operations.`,
+      'MANDATORY_PRIMARY_DRIVE',
+      409,
+      { driveId: drive.driveId, isPrimary: true, isMandatory: true, mirrorRequired: true }
+    );
+  }
+
+  /**
+   * Deterministically reconciles analogous primary -> mirror shard linkages
+   * (git <-> git, bucket <-> bucket, database <-> database, physical <-> physical)
+   * and persists them so automatic mirror replication is always active and deterministic.
+   */
+  async syncAnalogousShardLinks(
+    ownerSubject: string,
+    preloaded?: { drive: HydraDriveRecord; shards: HydraShardRecord[] }
+  ): Promise<{
+    links: HydraShardLinkRecord[];
+    unlinkedPrimaryShards: Array<{ shardId: string; category: HydraCategory; provider: string; accountAlias: string | null; reason: string }>;
+    fullyLinked: boolean;
+    policy: HydraAutoBackupPolicy;
+  }> {
+    const drive = preloaded ? preloaded.drive : (await this.ensureDrive(ownerSubject)).drive;
+    const allShards = preloaded ? preloaded.shards : await this.store.listShards(drive.driveId);
+    const primaryShards = allShards.filter((s) => s.role === 'primary');
+    const mirrorShards = allShards.filter((s) => s.role === 'mirror');
+    const plan = computeDeterministicAnalogousLinks(primaryShards, mirrorShards, drive.driveId);
+    const now = this.nowIso();
+
+    const existingLinks = this.store.listShardLinks ? await this.store.listShardLinks(drive.driveId) : [];
+    const existingById = new Map(existingLinks.map((l) => [l.linkId, l]));
+    const desiredIds = new Set(plan.links.map((l) => l.linkId));
+
+    const persistedLinks: HydraShardLinkRecord[] = [];
+    for (const desired of plan.links) {
+      const prev = existingById.get(desired.linkId);
+      const record: HydraShardLinkRecord = {
+        linkId: desired.linkId,
+        driveId: drive.driveId,
+        ownerSubject: drive.ownerSubject,
+        category: desired.category,
+        primaryShardId: desired.primaryShardId,
+        mirrorShardId: desired.mirrorShardId,
+        autoReplicate: true,
+        replicationMode: 'automatic_deterministic',
+        isMandatory: true,
+        status: desired.status,
+        lastReplicatedAt: prev?.lastReplicatedAt ?? null,
+        lastVerifiedChecksum: prev?.lastVerifiedChecksum ?? null,
+        metadata: {
+          ...(prev?.metadata || {}),
+          primaryProvider: desired.primaryProvider,
+          primaryAccountAlias: desired.primaryAccountAlias,
+          mirrorProvider: desired.mirrorProvider,
+          mirrorAccountAlias: desired.mirrorAccountAlias,
+          deterministicRule: 'category_analogous_round_robin',
+        },
+        createdAt: prev?.createdAt || now,
+        updatedAt: now,
+      };
+      if (this.store.saveShardLink) {
+        persistedLinks.push(await this.store.saveShardLink(record));
+      } else {
+        persistedLinks.push(record);
+      }
+    }
+
+    // Remove stale links whose primary or mirror shard was removed or reassigned
+    if (this.store.deleteShardLink) {
+      for (const old of existingLinks) {
+        if (!desiredIds.has(old.linkId)) {
+          await this.store.deleteShardLink(drive.driveId, old.linkId);
+        }
+      }
+    }
+
+    return {
+      links: persistedLinks,
+      unlinkedPrimaryShards: plan.unlinkedPrimaryShards,
+      fullyLinked: plan.fullyLinked,
+      policy: plan.policy,
+    };
+  }
+
+  /**
+   * Automatically propagates a repository (git) or bucket (bucket) mutation from a
+   * primary shard to its deterministically linked analogous mirror shard.
+   */
+  async getCapacityParity(ownerSubject: string): Promise<HydraMirrorCapacityParityReport> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const allShards = await this.store.listShards(drive.driveId);
+    return evaluateHydraMirrorCapacityParity(
+      allShards.filter((s) => s.role === 'primary'),
+      allShards.filter((s) => s.role === 'mirror'),
+      allShards.filter((s) => s.role === 'physical_mirror')
+    );
+  }
+
+  async replicateLinkedMutation(
+    ownerSubject: string,
+    input: {
+      primaryShardId: string;
+      logicalPath: string;
+      operation: 'write' | 'delete';
+      content?: Uint8Array | string;
+      mimeType?: string;
+      idempotencyKey?: string;
+      reason?: string;
+    }
+  ): Promise<{
+    replicated: boolean;
+    operation: 'write' | 'delete';
+    link: HydraShardLinkRecord | null;
+    primaryShardId: string;
+    mirrorShardId: string | null;
+    checksum: string | null;
+    degraded: boolean;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const shards = await this.store.listShards(drive.driveId);
+    const primaryShard = shards.find((s) => s.shardId === input.primaryShardId && s.role === 'primary');
+    if (!primaryShard) {
+      throw new HydraServiceError(
+        `Primary shard "${input.primaryShardId}" not found on Primary Hydrive.`,
+        'PRIMARY_SHARD_NOT_FOUND',
+        404
+      );
+    }
+
+    const synced = await this.syncAnalogousShardLinks(ownerSubject, { drive, shards });
+    const link = synced.links.find((l) => l.primaryShardId === primaryShard.shardId) || null;
+    const mirrorShards = shards.filter((s) => s.role === 'mirror');
+    const mirrorShard = resolveLinkedMirrorShard(primaryShard, mirrorShards, synced.links);
+
+    if (input.operation === 'write') {
+      if (input.content === undefined) {
+        throw new HydraServiceError('content is required for linked write replication.', 'INVALID_INPUT', 400);
+      }
+      const res = await this.writeAsset(ownerSubject, {
+        logicalPath: input.logicalPath,
+        content: input.content,
+        mimeType: input.mimeType,
+        explicitCategory: primaryShard.category,
+        targetShardId: primaryShard.shardId,
+        idempotencyKey: input.idempotencyKey,
+      });
+      return {
+        replicated: res.protected,
+        operation: 'write',
+        link,
+        primaryShardId: primaryShard.shardId,
+        mirrorShardId: res.asset.mirrorShardId,
+        checksum: res.asset.sha256Checksum,
+        degraded: res.degraded,
+      };
+    }
+
+    // Delete operation: safely tombstone primary & propagate linked mirror tombstone record
+    const existing = await this.store.getAssetByPath(
+      drive.driveId,
+      normalizeVolumePath(input.logicalPath, { allowEmpty: false })
+    );
+    if (existing) {
+      await this.deleteAsset(ownerSubject, existing.assetId, { reason: input.reason || 'linked_primary_mutation' });
+    }
+    return {
+      replicated: Boolean(mirrorShard),
+      operation: 'delete',
+      link,
+      primaryShardId: primaryShard.shardId,
+      mirrorShardId: mirrorShard?.shardId ?? null,
+      checksum: existing?.sha256Checksum ?? null,
+      degraded: !mirrorShard,
+    };
   }
 
   private async discoverAccounts(): Promise<HydraConnectedAccountOption[]> {
@@ -1097,7 +1477,7 @@ export class HydraService {
   }
 
   async getOverview(ownerSubject: string): Promise<HydraOverview> {
-    const { drive, primaryLayout, mirrorLayout } = await this.ensureDrive(ownerSubject);
+    const { drive, primaryLayout, mirrorLayout, physicalMirrorLayout } = await this.ensureDrive(ownerSubject);
     const [allShards, folders, assets, tombstones, recentSyncRuns, connectedAccounts, remoteWorkers] =
       await Promise.all([
         this.store.listShards(drive.driveId),
@@ -1111,15 +1491,25 @@ export class HydraService {
 
     const primaryShards = allShards.filter((s) => s.role === 'primary');
     const mirrorShards = allShards.filter((s) => s.role === 'mirror');
+    const physicalMirrorShards = allShards.filter((s) => s.role === 'physical_mirror');
     const independence = validateProviderIndependence(primaryShards, mirrorShards);
+    const mandatoryPolicy = evaluateMandatoryMirrorCompliance(primaryShards, mirrorShards);
+    const linkState = await this.syncAnalogousShardLinks(ownerSubject, { drive, shards: allShards });
     const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
+    const capacityParity = evaluateHydraMirrorCapacityParity(primaryShards, mirrorShards, physicalMirrorShards);
 
     const warnings: HydraOverview['warnings'] = [];
     for (const v of independence.violations) {
       warnings.push({ code: v.code, severity: 'error', message: v.message });
     }
+    for (const mw of mandatoryPolicy.warnings) {
+      warnings.push(mw);
+    }
     for (const w of capacity.warnings) {
       warnings.push({ code: w.code, severity: w.severity, message: w.message, category: w.category });
+    }
+    for (const a of capacityParity.alerts) {
+      warnings.push({ code: a.code, severity: a.severity, message: a.message, category: a.category });
     }
     for (const s of allShards) {
       if (s.enabled && s.healthStatus === 'offline') {
@@ -1161,10 +1551,14 @@ export class HydraService {
     const updatedDrive: HydraDriveRecord = { ...drive, status: computedStatus };
     return {
       drive: updatedDrive,
-      layouts: { primary: primaryLayout, mirror: mirrorLayout },
-      shards: { primary: primaryShards, mirror: mirrorShards },
+      layouts: { primary: primaryLayout, mirror: mirrorLayout, physicalMirror: physicalMirrorLayout },
+      shards: { primary: primaryShards, mirror: mirrorShards, physicalMirror: physicalMirrorShards },
       independence,
+      mandatoryPolicy,
+      autoBackup: HYDRA_AUTO_BACKUP_POLICY,
+      shardLinks: linkState.links,
       capacity,
+      capacityParity,
       folders,
       assets,
       tombstones,
@@ -1183,9 +1577,17 @@ export class HydraService {
       syncScheduleMode?: HydraSyncScheduleMode;
       syncIntervalMinutes?: number;
       tombstoneRetentionDays?: number;
+      autoBackupEnabled?: boolean;
     }
   ): Promise<HydraDriveRecord> {
     assertNoHydraCredentials(patch, 'Hydrive config');
+    if (patch.autoBackupEnabled === false) {
+      throw new HydraServiceError(
+        'Cannot disable automatic backup — mandatory deterministic mirror replication is always active on the Primary Hydrive.',
+        'MANDATORY_AUTO_BACKUP',
+        409
+      );
+    }
     const { drive } = await this.ensureDrive(ownerSubject);
     const scheduleMode = patch.syncScheduleMode || drive.syncScheduleMode;
     const interval = resolveScheduleIntervalMinutes(
@@ -1231,7 +1633,7 @@ export class HydraService {
       priority?: number;
       metadata?: Record<string, unknown>;
     }
-  ): Promise<{ shard: HydraShardRecord; independence: HydraIndependenceReport; capacity: HydraCapacitySummary }> {
+  ): Promise<{ shard: HydraShardRecord; independence: HydraIndependenceReport; capacity: HydraCapacitySummary; capacityParity: HydraMirrorCapacityParityReport }> {
     assertNoHydraCredentials(input, 'Hydra shard');
     const validation = validateHydraShardInput(input);
     if (!validation.valid) {
@@ -1240,7 +1642,7 @@ export class HydraService {
       });
     }
 
-    const { drive, primaryLayout, mirrorLayout } = await this.ensureDrive(ownerSubject);
+    const { drive, primaryLayout, mirrorLayout, physicalMirrorLayout } = await this.ensureDrive(ownerSubject);
     const existingShards = await this.store.listShards(drive.driveId);
     const existing = input.shardId ? existingShards.find((s) => s.shardId === input.shardId) : null;
 
@@ -1251,7 +1653,12 @@ export class HydraService {
     const candidateShard: HydraShardRecord = {
       shardId: existing?.shardId || input.shardId || makeId('hshd'),
       driveId: drive.driveId,
-      layoutId: input.role === 'primary' ? primaryLayout.layoutId : mirrorLayout.layoutId,
+      layoutId:
+        input.role === 'primary'
+          ? primaryLayout.layoutId
+          : input.role === 'physical_mirror'
+            ? physicalMirrorLayout.layoutId
+            : mirrorLayout.layoutId,
       ownerSubject,
       role: input.role,
       category: input.category,
@@ -1304,8 +1711,11 @@ export class HydraService {
     }
 
     const saved = await this.store.saveShard(candidateShard);
+    await this.syncAnalogousShardLinks(ownerSubject, { drive, shards: nextShards });
+    const physicalMirrorShards = nextShards.filter((s) => s.role === 'physical_mirror');
     const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
-    return { shard: saved, independence, capacity };
+    const capacityParity = evaluateHydraMirrorCapacityParity(primaryShards, mirrorShards, physicalMirrorShards);
+    return { shard: saved, independence, capacity, capacityParity };
   }
 
   async deleteShard(ownerSubject: string, shardId: string): Promise<{ deleted: boolean }> {
@@ -1314,6 +1724,7 @@ export class HydraService {
     if (!deleted) {
       throw new HydraServiceError(`Shard "${shardId}" not found.`, 'NOT_FOUND', 404);
     }
+    await this.syncAnalogousShardLinks(ownerSubject);
     return { deleted: true };
   }
 
@@ -1395,6 +1806,19 @@ export class HydraService {
     return fits[0];
   }
 
+  private extractReplicas(asset: HydraAssetRecord): HydraReplicaEntry[] {
+    const raw = (asset.metadata as Record<string, unknown> | undefined)?.hydraReplicas;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (r): r is HydraReplicaEntry =>
+        Boolean(r) &&
+        typeof r === 'object' &&
+        typeof (r as any).shardId === 'string' &&
+        typeof (r as any).objectKey === 'string' &&
+        typeof (r as any).sha256Checksum === 'string'
+    );
+  }
+
   async writeAsset(
     ownerSubject: string,
     input: {
@@ -1408,6 +1832,8 @@ export class HydraService {
       tableName?: string | null;
       idempotencyKey?: string;
       requireVerifiedCapacity?: boolean;
+      tags?: string[];
+      description?: string;
     }
   ): Promise<{
     asset: HydraAssetRecord;
@@ -1415,6 +1841,8 @@ export class HydraService {
     degraded: boolean;
     replication: HydraReplicationRecord;
     idempotentHit: boolean;
+    replicas?: HydraReplicaEntry[];
+    replicaCount?: number;
   }> {
     const safePath = normalizeVolumePath(input.logicalPath, { allowEmpty: false });
     const bytes =
@@ -1550,12 +1978,24 @@ export class HydraService {
       );
     }
 
-    const mirrorShard = this.selectShardForCategory(
-      shards,
-      'mirror',
-      classification.category,
-      bytes.byteLength
-    );
+    const linkState = await this.syncAnalogousShardLinks(ownerSubject, { drive, shards });
+    const linkedMirrorCandidate = resolveLinkedMirrorShard(primaryShard, mirrorShards, linkState.links);
+    const linkedMirrorFits =
+      linkedMirrorCandidate &&
+      linkedMirrorCandidate.enabled &&
+      linkedMirrorCandidate.writable &&
+      linkedMirrorCandidate.healthStatus === 'healthy' &&
+      (linkedMirrorCandidate.capacityStatus !== 'verified' ||
+        linkedMirrorCandidate.quotaAvailableBytes === null ||
+        linkedMirrorCandidate.quotaAvailableBytes >= bytes.byteLength);
+    const mirrorShard = linkedMirrorFits
+      ? linkedMirrorCandidate
+      : this.selectShardForCategory(
+          shards,
+          'mirror',
+          classification.category,
+          bytes.byteLength
+        );
     if (
       input.requireVerifiedCapacity &&
       (primaryShard.capacityStatus !== 'verified' || !mirrorShard || mirrorShard.capacityStatus !== 'verified')
@@ -1629,6 +2069,154 @@ export class HydraService {
       }
     }
 
+    const verifiedReplicas: HydraReplicaEntry[] = [
+      {
+        shardId: primaryShard.shardId,
+        role: 'primary',
+        provider: primaryShard.provider,
+        objectKey: primaryWrite.objectKey,
+        sha256Checksum: sha256,
+        sizeBytes: bytes.byteLength,
+        verifiedAt: primaryVerify.verifiedAt,
+      },
+    ];
+    let effectiveMirrorShardId: string | null = mirrorShard?.shardId || null;
+    if (mirrorShard && mirrorVerifiedAt && mirrorObjectKey) {
+      verifiedReplicas.push({
+        shardId: mirrorShard.shardId,
+        role: 'mirror',
+        provider: mirrorShard.provider,
+        objectKey: mirrorObjectKey,
+        sha256Checksum: sha256,
+        sizeBytes: bytes.byteLength,
+        verifiedAt: mirrorVerifiedAt,
+      });
+    }
+
+    // Hydra Multi-Head Fan-Out: replicate to all additional healthy mirror shards
+    // and up to 2 additional healthy primary shards in the same category so data cannot be lost.
+    const extraMirrorTargets = shards
+      .filter(
+        (s) =>
+          s.role === 'mirror' &&
+          s.category === classification.category &&
+          s.shardId !== mirrorShard?.shardId &&
+          s.enabled &&
+          s.writable &&
+          s.healthStatus === 'healthy' &&
+          (s.capacityStatus !== 'verified' ||
+            s.quotaAvailableBytes === null ||
+            s.quotaAvailableBytes >= bytes.byteLength)
+      )
+      .sort((a, b) => a.priority - b.priority);
+
+    const extraPrimaryTargets = shards
+      .filter(
+        (s) =>
+          s.role === 'primary' &&
+          s.category === classification.category &&
+          s.shardId !== primaryShard.shardId &&
+          s.enabled &&
+          s.writable &&
+          s.healthStatus === 'healthy' &&
+          (s.capacityStatus !== 'verified' ||
+            s.quotaAvailableBytes === null ||
+            s.quotaAvailableBytes >= bytes.byteLength)
+      )
+      .sort((a, b) => a.priority - b.priority)
+      .slice(0, 2);
+
+    for (const extraShard of [...extraMirrorTargets, ...extraPrimaryTargets]) {
+      try {
+        const extraWrite = await adapter.writeObject({
+          shard: extraShard,
+          logicalPath: safePath,
+          content: bytes,
+          mimeType: input.mimeType,
+          expectedSha256: sha256,
+          idempotencyKey: input.idempotencyKey,
+        });
+        const extraVerify = await adapter.verifyObject(
+          extraShard,
+          extraWrite.objectKey,
+          sha256,
+          bytes.byteLength
+        );
+        if (extraVerify.exists && extraVerify.checksumMatches && extraVerify.sizeMatches) {
+          verifiedReplicas.push({
+            shardId: extraShard.shardId,
+            role: extraShard.role,
+            provider: extraShard.provider,
+            objectKey: extraWrite.objectKey,
+            sha256Checksum: sha256,
+            sizeBytes: bytes.byteLength,
+            verifiedAt: extraVerify.verifiedAt,
+          });
+          // If the preferred linked mirror failed, promote a verified fallback mirror head
+          if (extraShard.role === 'mirror' && (!mirrorVerifiedAt || !mirrorObjectKey)) {
+            effectiveMirrorShardId = extraShard.shardId;
+            mirrorObjectKey = extraWrite.objectKey;
+            mirrorVerifiedAt = extraVerify.verifiedAt;
+            mirrorErrorCode = null;
+            mirrorErrorMessage = null;
+          }
+        }
+      } catch {
+        // Non-fatal on bonus Hydra heads; healAsset / runSync will regrow them when healthy
+      }
+    }
+
+    // Third Mirror (Physical ATAX Remote Backup): replicate every stored asset to healthy
+    // enrolled physical_mirror ATAX Remote workspace directories as an offline-resilient 3rd tier.
+    const thirdMirrorTargets = shards
+      .filter(
+        (s) =>
+          s.role === 'physical_mirror' &&
+          s.category === 'physical' &&
+          s.enabled &&
+          s.writable &&
+          s.healthStatus === 'healthy' &&
+          (s.capacityStatus !== 'verified' ||
+            s.quotaAvailableBytes === null ||
+            s.quotaAvailableBytes >= bytes.byteLength)
+      )
+      .sort((a, b) => a.priority - b.priority);
+
+    if (thirdMirrorTargets.length > 0) {
+      const physicalAdapter = this.adapters.get('physical');
+      for (const physShard of thirdMirrorTargets) {
+        try {
+          const physWrite = await physicalAdapter.writeObject({
+            shard: physShard,
+            logicalPath: safePath,
+            content: bytes,
+            mimeType: input.mimeType,
+            expectedSha256: sha256,
+            idempotencyKey: input.idempotencyKey,
+          });
+          const physVerify = await physicalAdapter.verifyObject(
+            physShard,
+            physWrite.objectKey,
+            sha256,
+            bytes.byteLength
+          );
+          if (physVerify.exists && physVerify.checksumMatches && physVerify.sizeMatches) {
+            verifiedReplicas.push({
+              shardId: physShard.shardId,
+              role: 'physical_mirror',
+              provider: physShard.provider,
+              objectKey: physWrite.objectKey,
+              sha256Checksum: sha256,
+              sizeBytes: bytes.byteLength,
+              verifiedAt: physVerify.verifiedAt,
+            });
+          }
+        } catch {
+          // Non-fatal if an ATAX Remote physical worker is temporarily offline
+        }
+      }
+    }
+
     const isProtected = Boolean(mirrorVerifiedAt && mirrorObjectKey);
     const assetRecord = await this.store.saveAsset({
       assetId: existingAsset?.assetId || makeId('hast'),
@@ -1647,7 +2235,7 @@ export class HydraService {
       primaryShardId: primaryShard.shardId,
       primaryObjectKey: primaryWrite.objectKey,
       primaryVerifiedAt: primaryVerify.verifiedAt,
-      mirrorShardId: mirrorShard?.shardId || null,
+      mirrorShardId: effectiveMirrorShardId,
       mirrorObjectKey,
       mirrorVerifiedAt,
       version: (existingAsset?.version || 0) + 1,
@@ -1655,6 +2243,8 @@ export class HydraService {
       metadata: {
         ...(existingAsset?.metadata || {}),
         cloudAllowed: classification.cloudAllowed,
+        hydraReplicas: verifiedReplicas,
+        hydraReplicaCount: verifiedReplicas.length,
       },
       createdAt: existingAsset?.createdAt || now,
       updatedAt: now,
@@ -1667,7 +2257,7 @@ export class HydraService {
       assetId: assetRecord.assetId,
       ownerSubject,
       sourceShardId: primaryShard.shardId,
-      targetShardId: mirrorShard?.shardId || null,
+      targetShardId: effectiveMirrorShardId,
       operation: 'write',
       status: isProtected ? 'verified' : 'retrying',
       expectedChecksum: sha256,
@@ -1682,6 +2272,8 @@ export class HydraService {
       checkpoint: {
         primaryVerified: true,
         mirrorVerified: isProtected,
+        replicaCount: verifiedReplicas.length,
+        replicaShardIds: verifiedReplicas.map((r) => r.shardId),
       },
       startedAt: now,
       completedAt: isProtected ? now : null,
@@ -1695,6 +2287,8 @@ export class HydraService {
       degraded: !isProtected,
       replication,
       idempotentHit: false,
+      replicas: verifiedReplicas,
+      replicaCount: verifiedReplicas.length,
     };
   }
 
@@ -1725,6 +2319,32 @@ export class HydraService {
     return { driveId: drive.driveId, assets };
   }
 
+  async searchAssets(
+    ownerSubject: string,
+    options: {
+      query?: string;
+      category?: HydraCategory | null;
+      shardId?: string | null;
+      tags?: string[];
+      includeDeleted?: boolean;
+      limit?: number;
+      minScore?: number;
+    } = {}
+  ) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [assets, shards] = await Promise.all([
+      this.store.listAssets(drive.driveId),
+      this.store.listShards(drive.driveId),
+    ]);
+    const hits = searchHydraAssets(assets as any, shards as any, options);
+    return {
+      driveId: drive.driveId,
+      query: String(options.query || '').trim(),
+      total: hits.length,
+      hits,
+    };
+  }
+
   async readAsset(
     ownerSubject: string,
     query: { assetId?: string; logicalPath?: string }
@@ -1737,6 +2357,12 @@ export class HydraService {
     servedFromRole: HydraLayoutRole;
     shardId: string;
     provider: string;
+    healedShards: string[];
+    links: ReturnType<typeof buildHydraAssetLinks>;
+    primaryUrl: string | null;
+    mirrorUrl: string | null;
+    tags: string[];
+    assetKind: ReturnType<typeof classifyHydraAssetKind>;
   }> {
     const { drive } = await this.ensureDrive(ownerSubject);
     const [shards, assets] = await Promise.all([
@@ -1755,36 +2381,157 @@ export class HydraService {
     }
 
     const adapter = this.adapters.get(asset.classificationCategory);
-    const candidates: Array<{ role: HydraLayoutRole; shardId: string | null; key: string | null }> = [
-      { role: 'primary', shardId: asset.primaryShardId, key: asset.primaryObjectKey },
-      { role: 'mirror', shardId: asset.mirrorShardId, key: asset.mirrorObjectKey },
-    ];
+    const candidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
+    const seenShardIds = new Set<string>();
+    const pushCandidate = (role: HydraLayoutRole, shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seenShardIds.has(shardId)) return;
+      seenShardIds.add(shardId);
+      candidates.push({ role, shardId, key });
+    };
+
+    pushCandidate('primary', asset.primaryShardId, asset.primaryObjectKey);
+    pushCandidate('mirror', asset.mirrorShardId, asset.mirrorObjectKey);
+    const storedReplicas = this.extractReplicas(asset);
+    for (const r of storedReplicas.filter((entry) => entry.role === 'mirror')) {
+      pushCandidate(r.role, r.shardId, r.objectKey);
+    }
+    for (const r of storedReplicas.filter((entry) => entry.role === 'primary')) {
+      pushCandidate(r.role, r.shardId, r.objectKey);
+    }
+    for (const r of storedReplicas.filter((entry) => entry.role === 'physical_mirror')) {
+      pushCandidate(r.role, r.shardId, r.objectKey);
+    }
 
     let lastErr: Error | null = null;
+    const damagedCandidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
     for (const candidate of candidates) {
-      if (!candidate.shardId || !candidate.key) continue;
       const shard = shards.find((s) => s.shardId === candidate.shardId);
-      if (!shard || !shard.enabled) continue;
+      if (!shard || !shard.enabled) {
+        damagedCandidates.push(candidate);
+        continue;
+      }
       try {
-        const result = await adapter.readObject(shard, candidate.key);
-        if (!result) continue;
+        const candAdapter = candidate.role === 'physical_mirror' ? this.adapters.get('physical') : adapter;
+        const result = await candAdapter.readObject(shard, candidate.key);
+        if (!result) {
+          damagedCandidates.push(candidate);
+          continue;
+        }
         const actualChecksum = await sha256Hex(result.content);
         if (actualChecksum !== asset.sha256Checksum) {
+          damagedCandidates.push(candidate);
           throw new HydraServiceError(
             `Checksum mismatch reading "${asset.logicalPath}" from ${candidate.role} shard "${shard.shardId}".`,
             'CHECKSUM_MISMATCH',
             502
           );
         }
+
+        // Hydra Self-Healing ("Regrow a Head"): if an earlier head (e.g. primary) was missing or
+        // corrupted and is currently writable/healthy, automatically regrow it from this verified copy.
+        const healedShards: string[] = [];
+        let updatedAsset = asset;
+        if (damagedCandidates.length > 0) {
+          const replicasMap = new Map<string, HydraReplicaEntry>(
+            this.extractReplicas(updatedAsset).map((r) => [r.shardId, r])
+          );
+          for (const damaged of damagedCandidates) {
+            const targetShard = shards.find((s) => s.shardId === damaged.shardId);
+            if (!targetShard || !targetShard.enabled || !targetShard.writable || targetShard.healthStatus !== 'healthy') {
+              continue;
+            }
+            try {
+              const healWrite = await adapter.writeObject({
+                shard: targetShard,
+                logicalPath: updatedAsset.logicalPath,
+                content: result.content,
+                mimeType: updatedAsset.mimeType,
+                expectedSha256: actualChecksum,
+              });
+              const healVerify = await adapter.verifyObject(
+                targetShard,
+                healWrite.objectKey,
+                actualChecksum,
+                result.content.byteLength
+              );
+              if (healVerify.exists && healVerify.checksumMatches && healVerify.sizeMatches) {
+                healedShards.push(targetShard.shardId);
+                replicasMap.set(targetShard.shardId, {
+                  shardId: targetShard.shardId,
+                  role: targetShard.role,
+                  provider: targetShard.provider,
+                  objectKey: healWrite.objectKey,
+                  sha256Checksum: actualChecksum,
+                  sizeBytes: result.content.byteLength,
+                  verifiedAt: healVerify.verifiedAt,
+                });
+                const nowIso = this.nowIso();
+                updatedAsset = await this.store.saveAsset({
+                  ...updatedAsset,
+                  primaryObjectKey:
+                    targetShard.shardId === updatedAsset.primaryShardId
+                      ? healWrite.objectKey
+                      : updatedAsset.primaryObjectKey,
+                  primaryVerifiedAt:
+                    targetShard.shardId === updatedAsset.primaryShardId
+                      ? healVerify.verifiedAt
+                      : updatedAsset.primaryVerifiedAt,
+                  mirrorObjectKey:
+                    targetShard.shardId === updatedAsset.mirrorShardId
+                      ? healWrite.objectKey
+                      : updatedAsset.mirrorObjectKey,
+                  mirrorVerifiedAt:
+                    targetShard.shardId === updatedAsset.mirrorShardId
+                      ? healVerify.verifiedAt
+                      : updatedAsset.mirrorVerifiedAt,
+                  metadata: {
+                    ...(updatedAsset.metadata || {}),
+                    hydraReplicas: Array.from(replicasMap.values()),
+                    hydraReplicaCount: replicasMap.size,
+                    lastHealedAt: nowIso,
+                  },
+                  updatedAt: nowIso,
+                });
+                await this.store.saveReplication({
+                  replicationId: makeId('hrep'),
+                  driveId: drive.driveId,
+                  assetId: updatedAsset.assetId,
+                  ownerSubject,
+                  sourceShardId: shard.shardId,
+                  targetShardId: targetShard.shardId,
+                  operation: 'restore',
+                  status: 'verified',
+                  expectedChecksum: actualChecksum,
+                  verifiedChecksum: healVerify.sha256Checksum,
+                  verifiedSizeBytes: healVerify.sizeBytes,
+                  attemptCount: 1,
+                  maxAttempts: 5,
+                  nextRetryAt: null,
+                  idempotencyKey: null,
+                  errorCode: null,
+                  errorMessage: null,
+                  checkpoint: { selfHealedOnRead: true, sourceRole: candidate.role },
+                  startedAt: nowIso,
+                  completedAt: nowIso,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+              }
+            } catch {
+              // Shard may still be offline/faulted; keep serving from surviving head
+            }
+          }
+        }
+
         const isText =
-          asset.mimeType.startsWith('text/') ||
-          asset.mimeType === 'application/json' ||
-          asset.mimeType === 'application/sql' ||
-          asset.mimeType === 'application/x-ndjson' ||
-          asset.mimeType === 'application/xml' ||
-          asset.mimeType === 'application/javascript';
+          updatedAsset.mimeType.startsWith('text/') ||
+          updatedAsset.mimeType === 'application/json' ||
+          updatedAsset.mimeType === 'application/sql' ||
+          updatedAsset.mimeType === 'application/x-ndjson' ||
+          updatedAsset.mimeType === 'application/xml' ||
+          updatedAsset.mimeType === 'application/javascript';
         return {
-          asset,
+          asset: updatedAsset,
           contentBase64: Buffer.from(result.content).toString('base64'),
           contentText: isText ? new TextDecoder().decode(result.content) : null,
           verifiedChecksum: actualChecksum,
@@ -1792,17 +2539,222 @@ export class HydraService {
           servedFromRole: candidate.role,
           shardId: shard.shardId,
           provider: shard.provider,
+          healedShards,
+          links: buildHydraAssetLinks(updatedAsset as any, shards as any),
+          primaryUrl: buildHydraAssetLinks(updatedAsset as any, shards as any).primary?.url || null,
+          mirrorUrl: buildHydraAssetLinks(updatedAsset as any, shards as any).mirror?.url || null,
+          tags: deriveHydraAssetTags(updatedAsset as any),
+          assetKind: classifyHydraAssetKind(updatedAsset as any),
         };
       } catch (err) {
+        damagedCandidates.push(candidate);
         lastErr = err instanceof Error ? err : new Error(String(err));
       }
     }
 
     throw new HydraServiceError(
-      lastErr ? `Unable to read asset "${asset.logicalPath}": ${lastErr.message}` : `Asset "${asset.logicalPath}" could not be read from primary or mirror shards.`,
+      lastErr ? `Unable to read asset "${asset.logicalPath}": ${lastErr.message}` : `Asset "${asset.logicalPath}" could not be read from any Hydra replica shard.`,
       'ASSET_UNREADABLE',
       503
     );
+  }
+
+  async healAsset(
+    ownerSubject: string,
+    assetId: string
+  ): Promise<{
+    asset: HydraAssetRecord;
+    sourceShardId: string;
+    verifiedCount: number;
+    healedShards: string[];
+    failedShards: string[];
+    replicaCount: number;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [shards, asset] = await Promise.all([
+      this.store.listShards(drive.driveId),
+      this.store.getAsset(drive.driveId, assetId),
+    ]);
+    if (!asset || asset.protectionStatus === 'tombstoned') {
+      throw new HydraServiceError(`Asset "${assetId}" not found.`, 'NOT_FOUND', 404);
+    }
+
+    const adapter = this.adapters.get(asset.classificationCategory);
+    const sourceCandidates: Array<{ shardId: string; key: string }> = [];
+    const seen = new Set<string>();
+    const pushSource = (shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seen.has(shardId)) return;
+      seen.add(shardId);
+      sourceCandidates.push({ shardId, key });
+    };
+    pushSource(asset.primaryShardId, asset.primaryObjectKey);
+    pushSource(asset.mirrorShardId, asset.mirrorObjectKey);
+    for (const r of this.extractReplicas(asset)) {
+      pushSource(r.shardId, r.objectKey);
+    }
+
+    let intactBytes: Uint8Array | null = null;
+    let sourceShardId: string | null = null;
+    for (const cand of sourceCandidates) {
+      const shard = shards.find((s) => s.shardId === cand.shardId && s.enabled);
+      if (!shard) continue;
+      try {
+        const readRes = await adapter.readObject(shard, cand.key);
+        if (!readRes) continue;
+        const hash = await sha256Hex(readRes.content);
+        if (hash === asset.sha256Checksum && readRes.content.byteLength === asset.sizeBytes) {
+          intactBytes = readRes.content;
+          sourceShardId = shard.shardId;
+          break;
+        }
+      } catch {
+        // Try next surviving head
+      }
+    }
+
+    if (!intactBytes || !sourceShardId) {
+      throw new HydraServiceError(
+        `Cannot heal asset "${asset.logicalPath}": no verified intact Hydra replica is currently reachable.`,
+        'NO_INTACT_REPLICA',
+        503
+      );
+    }
+
+    // Build target head set: primary + linked mirror + all healthy mirrors + up to 2 extra primaries
+    const categoryShards = shards.filter(
+      (s) => s.category === asset.classificationCategory && s.enabled && s.writable && s.healthStatus === 'healthy'
+    );
+    const desiredShards: HydraShardRecord[] = [];
+    const desiredIds = new Set<string>();
+    const addDesired = (s: HydraShardRecord | undefined) => {
+      if (!s || desiredIds.has(s.shardId)) return;
+      desiredIds.add(s.shardId);
+      desiredShards.push(s);
+    };
+    addDesired(categoryShards.find((s) => s.shardId === asset.primaryShardId));
+    addDesired(categoryShards.find((s) => s.shardId === asset.mirrorShardId));
+    for (const m of categoryShards.filter((s) => s.role === 'mirror').sort((a, b) => a.priority - b.priority)) {
+      addDesired(m);
+    }
+    const extraPrimaries = categoryShards
+      .filter((s) => s.role === 'primary' && s.shardId !== asset.primaryShardId)
+      .sort((a, b) => a.priority - b.priority)
+      .slice(0, 2);
+    for (const p of extraPrimaries) addDesired(p);
+
+    const existingMap = new Map<string, HydraReplicaEntry>(
+      this.extractReplicas(asset).map((r) => [r.shardId, r])
+    );
+    const healedShards: string[] = [];
+    const failedShards: string[] = [];
+    const nextReplicas: HydraReplicaEntry[] = [];
+    let primaryObjectKey = asset.primaryObjectKey;
+    let primaryVerifiedAt = asset.primaryVerifiedAt;
+    let mirrorShardId = asset.mirrorShardId;
+    let mirrorObjectKey = asset.mirrorObjectKey;
+    let mirrorVerifiedAt = asset.mirrorVerifiedAt;
+
+    for (const target of desiredShards) {
+      const existingKey =
+        target.shardId === asset.primaryShardId
+          ? asset.primaryObjectKey
+          : target.shardId === asset.mirrorShardId
+            ? asset.mirrorObjectKey
+            : existingMap.get(target.shardId)?.objectKey || null;
+
+      let alreadyIntact = false;
+      if (existingKey) {
+        try {
+          const check = await adapter.verifyObject(target, existingKey, asset.sha256Checksum, asset.sizeBytes);
+          if (check.exists && check.checksumMatches && check.sizeMatches) {
+            alreadyIntact = true;
+            nextReplicas.push({
+              shardId: target.shardId,
+              role: target.role,
+              provider: target.provider,
+              objectKey: existingKey,
+              sha256Checksum: asset.sha256Checksum,
+              sizeBytes: asset.sizeBytes,
+              verifiedAt: check.verifiedAt,
+            });
+          }
+        } catch {
+          alreadyIntact = false;
+        }
+      }
+
+      if (!alreadyIntact) {
+        try {
+          const writeRes = await adapter.writeObject({
+            shard: target,
+            logicalPath: asset.logicalPath,
+            content: intactBytes,
+            mimeType: asset.mimeType,
+            expectedSha256: asset.sha256Checksum,
+          });
+          const verifyRes = await adapter.verifyObject(
+            target,
+            writeRes.objectKey,
+            asset.sha256Checksum,
+            asset.sizeBytes
+          );
+          if (verifyRes.exists && verifyRes.checksumMatches && verifyRes.sizeMatches) {
+            healedShards.push(target.shardId);
+            nextReplicas.push({
+              shardId: target.shardId,
+              role: target.role,
+              provider: target.provider,
+              objectKey: writeRes.objectKey,
+              sha256Checksum: asset.sha256Checksum,
+              sizeBytes: asset.sizeBytes,
+              verifiedAt: verifyRes.verifiedAt,
+            });
+            if (target.shardId === asset.primaryShardId) {
+              primaryObjectKey = writeRes.objectKey;
+              primaryVerifiedAt = verifyRes.verifiedAt;
+            }
+            if (target.role === 'mirror' && (!mirrorVerifiedAt || target.shardId === asset.mirrorShardId)) {
+              mirrorShardId = target.shardId;
+              mirrorObjectKey = writeRes.objectKey;
+              mirrorVerifiedAt = verifyRes.verifiedAt;
+            }
+          } else {
+            failedShards.push(target.shardId);
+          }
+        } catch {
+          failedShards.push(target.shardId);
+        }
+      }
+    }
+
+    const nowIso = this.nowIso();
+    const hasVerifiedPrimary = nextReplicas.some((r) => r.role === 'primary');
+    const hasVerifiedMirror = nextReplicas.some((r) => r.role === 'mirror');
+    const updatedAsset = await this.store.saveAsset({
+      ...asset,
+      primaryObjectKey,
+      primaryVerifiedAt,
+      mirrorShardId,
+      mirrorObjectKey,
+      mirrorVerifiedAt,
+      protectionStatus: hasVerifiedPrimary && hasVerifiedMirror ? 'protected' : 'degraded_mirror_pending',
+      metadata: {
+        ...(asset.metadata || {}),
+        hydraReplicas: nextReplicas,
+        hydraReplicaCount: nextReplicas.length,
+        lastHealedAt: nowIso,
+      },
+      updatedAt: nowIso,
+    });
+
+    return {
+      asset: updatedAsset,
+      sourceShardId,
+      verifiedCount: nextReplicas.length,
+      healedShards,
+      failedShards,
+      replicaCount: nextReplicas.length,
+    };
   }
 
   async deleteAsset(
@@ -1875,8 +2827,27 @@ export class HydraService {
     const shards = await this.store.listShards(drive.driveId);
     const adapter = this.adapters.get(asset.classificationCategory);
 
-    const mirrorShard = shards.find((s) => s.shardId === asset.mirrorShardId) || null;
-    if (!mirrorShard || !asset.mirrorObjectKey) {
+    const restoreCandidates: Array<{ shard: HydraShardRecord; key: string }> = [];
+    const seenRestore = new Set<string>();
+    const pushRestore = (shardId: string | null, key: string | null) => {
+      if (!shardId || !key || seenRestore.has(shardId)) return;
+      const sh = shards.find((s) => s.shardId === shardId && s.enabled);
+      if (!sh) return;
+      seenRestore.add(shardId);
+      restoreCandidates.push({ shard: sh, key });
+    };
+    pushRestore(asset.mirrorShardId, asset.mirrorObjectKey);
+    for (const r of this.extractReplicas(asset)) {
+      if (r.role === 'mirror') pushRestore(r.shardId, r.objectKey);
+    }
+    for (const r of this.extractReplicas(asset)) {
+      if (r.role === 'primary' && r.shardId !== asset.primaryShardId) pushRestore(r.shardId, r.objectKey);
+    }
+    for (const r of this.extractReplicas(asset)) {
+      if (r.role === 'physical_mirror') pushRestore(r.shardId, r.objectKey);
+    }
+
+    if (restoreCandidates.length === 0) {
       throw new HydraServiceError(
         'Cannot restore asset: no verified mirror copy is recorded.',
         'MIRROR_COPY_MISSING',
@@ -1884,14 +2855,33 @@ export class HydraService {
       );
     }
 
-    const mirrorRead = await adapter.readObject(mirrorShard, asset.mirrorObjectKey);
-    if (
-      mirrorRead.sha256Checksum !== asset.sha256Checksum ||
-      mirrorRead.sizeBytes !== asset.sizeBytes
-    ) {
+    let mirrorShard: HydraShardRecord | null = null;
+    let mirrorRead: Awaited<ReturnType<typeof adapter.readObject>> | null = null;
+    let sawChecksumMismatch = false;
+    for (const cand of restoreCandidates) {
+      try {
+        const candAdapter = cand.shard.role === 'physical_mirror' ? this.adapters.get('physical') : adapter;
+        const readRes = await candAdapter.readObject(cand.shard, cand.key);
+        if (
+          readRes.sha256Checksum === asset.sha256Checksum &&
+          readRes.sizeBytes === asset.sizeBytes
+        ) {
+          mirrorShard = cand.shard;
+          mirrorRead = readRes;
+          break;
+        }
+        sawChecksumMismatch = true;
+      } catch {
+        // Try next surviving Hydra replica
+      }
+    }
+
+    if (!mirrorShard || !mirrorRead) {
       throw new HydraServiceError(
-        'Restore aborted: mirror copy failed SHA-256 checksum or size verification.',
-        'RESTORE_CHECKSUM_MISMATCH',
+        sawChecksumMismatch
+          ? 'Restore aborted: mirror copy failed SHA-256 checksum or size verification.'
+          : 'Restore aborted: no surviving Hydra replica is reachable.',
+        sawChecksumMismatch ? 'RESTORE_CHECKSUM_MISMATCH' : 'MIRROR_COPY_MISSING',
         409
       );
     }

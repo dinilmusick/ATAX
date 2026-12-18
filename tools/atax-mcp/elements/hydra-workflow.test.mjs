@@ -12,6 +12,7 @@ test('hydraTools exposes all 7 first-class Hydrive capability endpoints', () => 
     'atax_hydra_asset_write',
     'atax_hydra_asset_read',
     'atax_hydra_asset_list',
+    'atax_hydra_asset_search',
     'atax_hydra_asset_delete',
     'atax_hydra_asset_restore',
     'atax_hydra_sync',
@@ -159,9 +160,181 @@ test('Capability Workflow executes hydra_drive nodes with shard routing (git, bu
 
   assert.equal(result.status, 'completed');
   assert.equal(recordedCalls.length, 3);
+  assert.equal(recordedCalls[0].driveId, 'primary');
+  assert.equal(recordedCalls[0].mandatoryPrimaryDrive, true);
+  assert.equal(recordedCalls[0].autoMirrorBackup, true);
+  assert.equal(recordedCalls[0].mirrorReplicationMode, 'automatic_deterministic');
   assert.equal(recordedCalls[0].shardCategory, 'git');
   assert.equal(recordedCalls[1].shardCategory, 'database');
   assert.equal(recordedCalls[1].shardId, 'shard_neon_1');
   assert.equal(recordedCalls[2].operation, 'read');
   assert.equal(result.finalOutputSummary.contentText, '{"orderId":"ord_42"}');
+});
+
+test('evaluateMandatoryMirrorCompliance enforces independent mirror coverage for every primary category', async () => {
+  const { evaluateMandatoryMirrorCompliance } = await import('../../../shared/elements/hydra/contract.mjs');
+  const partial = evaluateMandatoryMirrorCompliance(
+    [
+      { role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', enabled: true },
+      { role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', enabled: true },
+    ],
+    [
+      { role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', enabled: true },
+    ]
+  );
+  assert.equal(partial.primaryDriveRequired, true);
+  assert.equal(partial.mirrorRequired, true);
+  assert.equal(partial.providerIndependent, true);
+  assert.deepEqual(partial.coveredMirrorCategories, ['git']);
+  assert.deepEqual(partial.missingMirrorCategories, ['bucket']);
+  assert.equal(partial.compliant, false);
+
+  const full = evaluateMandatoryMirrorCompliance(
+    [
+      { role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', enabled: true },
+      { role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', enabled: true },
+    ],
+    [
+      { role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', enabled: true },
+      { role: 'mirror', category: 'bucket', provider: 'cloudflare_r2', providerFamily: 'cloudflare', enabled: true },
+    ]
+  );
+  assert.equal(full.compliant, true);
+  assert.deepEqual(full.missingMirrorCategories, []);
+});
+
+test('computeDeterministicAnalogousLinks produces order-independent primary->mirror category linkages', async () => {
+  const { computeDeterministicAnalogousLinks } = await import('../../../shared/elements/hydra/contract.mjs');
+  const primaries = [
+    { shardId: 'gh_2', role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', priority: 20, enabled: true },
+    { shardId: 'gh_1', role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', priority: 10, enabled: true },
+    { shardId: 'b2_1', role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', priority: 10, enabled: true },
+  ];
+  const mirrors = [
+    { shardId: 'gl_1', role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', priority: 10, enabled: true },
+    { shardId: 'r2_1', role: 'mirror', category: 'bucket', provider: 'cloudflare_r2', providerFamily: 'cloudflare', priority: 10, enabled: true },
+  ];
+
+  const runA = computeDeterministicAnalogousLinks(primaries, mirrors, 'drv_1');
+  const runB = computeDeterministicAnalogousLinks([...primaries].reverse(), [...mirrors].reverse(), 'drv_1');
+
+  assert.equal(runA.fullyLinked, true);
+  assert.deepEqual(runA.links, runB.links);
+  assert.equal(runA.links.length, 3);
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'gh_1')?.mirrorShardId, 'gl_1');
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'gh_2')?.mirrorShardId, 'gl_1');
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'b2_1')?.mirrorShardId, 'r2_1');
+  assert.equal(runA.links.every((l) => l.autoReplicate === true && l.isMandatory === true && l.replicationMode === 'automatic_deterministic'), true);
+});
+
+test('Module-driven workflow: Brain + Hydra -> Ferna Furnace -> Terra Burrow executes end-to-end and validates port compatibility', async () => {
+  const {
+    BRAIN_CONTEXT_NODE_KIND,
+    validateWorkflowDefinition,
+  } = await import('../../../shared/capability-workflow-contract.mjs');
+  const { FERNA_FURNACE_NODE_KIND } = await import('../../../shared/elements/ferna/contract.mjs');
+  const { TERRA_BURROW_NODE_KIND } = await import('../../../shared/elements/terra/contract.mjs');
+
+  const definition = {
+    name: 'Hydra Repo -> Furnace Build -> Terra Burrow Deploy',
+    nodes: [
+      {
+        id: 'brain_ctx',
+        kind: BRAIN_CONTEXT_NODE_KIND,
+        operation: 'get_context',
+        brainId: 'working-main',
+        query: 'deployment architecture',
+      },
+      {
+        id: 'hydra_repo',
+        kind: HYDRA_DRIVE_NODE_KIND,
+        operation: 'search',
+        query: 'atax-web',
+        tags: ['repo'],
+      },
+      {
+        id: 'furnace_build',
+        kind: FERNA_FURNACE_NODE_KIND,
+        operation: 'build',
+        furnaceId: 'furnace-node-ts',
+        command: 'npm run build',
+        inputBindings: {
+          assetHandle: { fromNode: 'hydra_repo', path: 'assetHandle' },
+          brainContext: { fromNode: 'brain_ctx', path: 'brainContext' },
+        },
+      },
+      {
+        id: 'terra_deploy',
+        kind: TERRA_BURROW_NODE_KIND,
+        operation: 'deploy',
+        burrowId: 'burrow-prod-web',
+        inputBindings: {
+          furnaceOutput: { fromNode: 'furnace_build', path: 'furnaceOutput' },
+          brainContext: { fromNode: 'brain_ctx', path: 'brainContext' },
+        },
+      },
+    ],
+    edges: [
+      { source: 'brain_ctx', target: 'furnace_build' },
+      { source: 'hydra_repo', target: 'furnace_build' },
+      { source: 'furnace_build', target: 'terra_deploy' },
+      { source: 'brain_ctx', target: 'terra_deploy' },
+    ],
+    outputNodeId: 'terra_deploy',
+  };
+
+  const validation = validateWorkflowDefinition(definition);
+  assert.equal(validation.valid, true, `Expected valid module workflow, got errors: ${validation.errors.join('; ')}`);
+
+  // Port compatibility check warns when wiring a Hydra media asset directly to a Terra Burrow
+  const mediaWarnCheck = validateWorkflowDefinition({
+    name: 'Media to Burrow Warning',
+    nodes: [
+      { id: 'h_media', kind: HYDRA_DRIVE_NODE_KIND, operation: 'read', logicalPath: 'media/logo.png', assetKind: 'media', tags: ['media'] },
+      { id: 't_burrow', kind: TERRA_BURROW_NODE_KIND, operation: 'deploy', burrowId: 'burrow-1' },
+    ],
+    edges: [{ source: 'h_media', target: 't_burrow' }],
+  });
+  assert.ok(mediaWarnCheck.warnings.some((w) => w.includes('not directly deployable to Terra Burrow')));
+
+  const captured = [];
+  const svc = createCapabilityWorkflowService({
+    hydraDriveExecutor: async (payload) => {
+      captured.push({ stage: 'hydra', query: payload.query, tags: payload.tags });
+      return {
+        ok: true,
+        driveId: 'primary',
+        hits: [
+          {
+            assetId: 'hass_repo_1',
+            logicalPath: 'repos/atax-web',
+            assetKind: 'folder_repo',
+            tags: ['repo', 'folder'],
+            primaryUrl: 'https://github.com/dinilmusick/ATAX',
+            mirrorUrl: 'https://gitlab.com/dinilmusick/ATAX',
+          },
+        ],
+      };
+    },
+    brainContextExecutor: async (payload) => {
+      captured.push({ stage: 'brain', brainId: payload.brainId });
+      return { ok: true, brainId: payload.brainId, brainContext: { summary: 'Prod deploy rules' } };
+    },
+    fernaFurnaceExecutor: async (payload) => {
+      captured.push({ stage: 'ferna', furnaceId: payload.furnaceId, repoUrl: payload.repoUrl, hasBrain: Boolean(payload.brainContext) });
+      return { ok: true, furnaceId: payload.furnaceId, artifactRef: 'furnace://furnace-node-ts/dist.tar.gz', repoRef: payload.repoUrl };
+    },
+    terraBurrowExecutor: async (payload) => {
+      captured.push({ stage: 'terra', burrowId: payload.burrowId, artifactRef: payload.furnaceOutput?.artifactRef });
+      return { ok: true, burrowId: payload.burrowId, appUrl: 'https://atax-web.example.com', status: 'active' };
+    },
+  });
+
+  const principal = { id: 'operator-1', scopes: ['atax:read', 'atax:write', 'atax:hydra:read', 'atax:hydra:write'] };
+  const executed = await svc.executeWorkflow({ db: null, principal, confirmed: true, definition });
+  assert.equal(executed.status, 'completed');
+  assert.equal(captured.length, 4);
+  assert.equal(captured.find((c) => c.stage === 'ferna').repoUrl, 'https://github.com/dinilmusick/ATAX');
+  assert.equal(captured.find((c) => c.stage === 'ferna').hasBrain, true);
+  assert.equal(captured.find((c) => c.stage === 'terra').artifactRef, 'furnace://furnace-node-ts/dist.tar.gz');
 });

@@ -662,32 +662,558 @@ test('SupabaseHydraStore and LiveGitHydraAdapter never invoke fetchImpl with cla
   }) as unknown as typeof fetch;
 
   const store = new SupabaseHydraStore('https://example.supabase.co', 'svc_key_test', strictFetch);
-  const drives = await store.listDrives();
-  assert.deepEqual(drives, []);
+  const drive = await store.getDriveByOwner('atax-operator');
+  assert.equal(drive, null);
 
   const adapter = new LiveGitHydraAdapter(
     { GH_KEY_MAIN: 'ghp_testtoken1234567890' },
     strictFetch,
     () => 'ghp_testtoken1234567890'
   );
-  const probe = await adapter.probe({
-    id: 'sh_1',
+  const nowIso = new Date().toISOString();
+  const probe = await adapter.probeCapacity({
+    shardId: 'sh_1',
     driveId: 'hd_1',
     layoutId: 'ly_1',
+    ownerSubject: 'atax-operator',
     role: 'primary',
     category: 'git',
     provider: 'github',
     providerFamily: 'github',
     accountAlias: 'MAIN',
+    providerAccountId: null,
     credentialRef: 'vault:github:MAIN',
-    name: 'Git Shard',
-    capacityBytes: 1024,
-    usedBytes: 0,
+    workerId: null,
+    targetNamespace: 'dinilmusick/test-repo',
+    basePath: '',
     enabled: true,
+    writable: true,
     healthStatus: 'healthy',
-    config: { repository: 'dinilmusick/test-repo', branch: 'main' },
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    quotaTotalBytes: 1024,
+    quotaUsedBytes: 0,
+    quotaAvailableBytes: 1024,
+    capacityStatus: 'verified',
+    capacityMeasuredAt: nowIso,
+    priority: 10,
+    metadata: { branch: 'main' },
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
-  assert.equal(probe.healthy, true);
+  assert.equal(probe.healthStatus, 'healthy');
+  assert.equal(probe.writable, true);
+});
+
+test('Mandatory Primary Hydrive + Mandatory Mirror enforcement and Cloudflare R2 credential resolution', async () => {
+  const { resolveCloudflareR2CredentialsFromEnv } = await import('./adapters.ts');
+  const { HydraService } = await import('./service.ts');
+    const store = new InMemoryHydraStore();
+  const service = new HydraService({ store });
+
+  const maintained = await service.maintainPrimaryDrive('owner-mandatory');
+  assert.equal(maintained.drive.isPrimary, true);
+  assert.equal(maintained.drive.isMandatory, true);
+  assert.equal(maintained.drive.mirrorRequired, true);
+
+  // Deleting the mandatory primary Hydrive must be rejected
+  await assert.rejects(
+    () => service.deleteDrive('owner-mandatory'),
+    (err: any) => err?.code === 'MANDATORY_PRIMARY_DRIVE' && err?.statusCode === 409
+  );
+
+  // Route-level DELETE /api/hydra/drive must also reject with 409
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-mandatory' }),
+  });
+  const delRes = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/drive', {
+      method: 'DELETE',
+      headers: { origin: 'https://atax.local' },
+    }),
+    runtime
+  );
+  assert.ok(delRes);
+  assert.equal(delRes.status, 409);
+  assert.equal(delRes.body.code, 'MANDATORY_PRIMARY_DRIVE');
+
+  // Attach GitHub primary + Backblaze B2 primary + GitLab mirror -> bucket mirror still missing
+  await service.upsertShard('owner-mandatory', {
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-hydrive',
+  });
+  await service.upsertShard('owner-mandatory', {
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-primary',
+  });
+  await service.upsertShard('owner-mandatory', {
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-hydrive-mirror',
+  });
+
+  const partialOverview = await service.getOverview('owner-mandatory');
+  assert.equal(partialOverview.mandatoryPolicy.compliant, false);
+  assert.deepEqual(partialOverview.mandatoryPolicy.missingMirrorCategories, ['bucket']);
+  assert.ok(partialOverview.warnings.some((w) => w.code === 'MANDATORY_MIRROR_MISSING'));
+
+  // Attach Cloudflare R2 mirror -> full mandatory mirror compliance achieved
+  await service.upsertShard('owner-mandatory', {
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-mirror',
+  });
+  const fullOverview = await service.getOverview('owner-mandatory');
+  assert.equal(fullOverview.mandatoryPolicy.compliant, true);
+  assert.deepEqual(fullOverview.mandatoryPolicy.missingMirrorCategories, []);
+
+  // Verify Cloudflare R2 credentials resolution from env
+  const r2 = resolveCloudflareR2CredentialsFromEnv('TODADJP', {
+    CLOUDFLARE_ACCOUNT_ID_TODADJP: 'acct123456',
+    CF_R2_ACCESS_KEY_ID_TODADJP: 'ak_r2_123',
+    CF_R2_SECRET_ACCESS_KEY_TODADJP: 'sk_r2_secret_123456',
+    CF_R2_BUCKET_TODADJP: 'atax-hydrive-mirror',
+  });
+  assert.equal(r2.configured, true);
+  assert.equal(r2.endpoint, 'https://acct123456.r2.cloudflarestorage.com');
+  assert.equal(r2.bucketName, 'atax-hydrive-mirror');
+});
+
+test('Mandatory automatic deterministic backup links analogous git (GitHub->GitLab) and bucket (B2->R2) shards', async () => {
+  const { HydraService } = await import('./service.ts');
+  const store = new InMemoryHydraStore();
+  const service = new HydraService({ store });
+
+  // Disabling automatic backup must be rejected with 409 MANDATORY_AUTO_BACKUP
+  await assert.rejects(
+    () => service.updateDriveConfig('owner-auto-link', { autoBackupEnabled: false }),
+    (err: any) => err?.code === 'MANDATORY_AUTO_BACKUP' && err?.statusCode === 409
+  );
+
+  // Add GitHub primary + GitLab mirror, and Backblaze B2 primary + Cloudflare R2 mirror
+  const gh = await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_gh_1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-hydrive',
+  });
+  await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_gl_1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-hydrive-mirror',
+  });
+  const b2 = await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_b2_1',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-primary',
+  });
+  await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_r2_1',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-mirror',
+  });
+
+  const ov = await service.getOverview('owner-auto-link');
+  assert.equal(ov.autoBackup.enabled, true);
+  assert.equal(ov.autoBackup.mandatory, true);
+  assert.equal(ov.autoBackup.deterministic, true);
+  assert.equal(ov.shardLinks.length, 2);
+  assert.equal(ov.shardLinks.find((l) => l.primaryShardId === 'sh_gh_1')?.mirrorShardId, 'sh_gl_1');
+  assert.equal(ov.shardLinks.find((l) => l.primaryShardId === 'sh_b2_1')?.mirrorShardId, 'sh_r2_1');
+
+  // Edit in GitHub repo shard -> automatically propagates to linked GitLab mirror shard
+  const gitRep = await service.replicateLinkedMutation('owner-auto-link', {
+    primaryShardId: gh.shard.shardId,
+    logicalPath: 'repos/app/README.md',
+    operation: 'write',
+    content: '# Synced automatically from GitHub to GitLab',
+    mimeType: 'text/markdown',
+  });
+  assert.equal(gitRep.replicated, true);
+  assert.equal(gitRep.mirrorShardId, 'sh_gl_1');
+
+  // Edit in Backblaze B2 bucket shard -> automatically propagates to linked Cloudflare R2 mirror bucket shard
+  const bucketRep = await service.replicateLinkedMutation('owner-auto-link', {
+    primaryShardId: b2.shard.shardId,
+    logicalPath: 'media/sample.bin',
+    operation: 'write',
+    content: 'binary-bucket-payload',
+    mimeType: 'application/octet-stream',
+  });
+  assert.equal(bucketRep.replicated, true);
+  assert.equal(bucketRep.mirrorShardId, 'sh_r2_1');
+
+  // Route-level GET /api/hydra/links returns deterministic links
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-auto-link' }),
+  });
+  const linksRes = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/links', { method: 'GET' }),
+    runtime
+  );
+  assert.ok(linksRes);
+  assert.equal(linksRes.status, 200);
+  assert.equal((linksRes.body.links as any[]).length, 2);
+});
+
+test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror outage and regrows severed heads', async () => {
+  const { HydraService } = await import('./service.ts');
+  const { createHydraAdapterRegistry, InMemoryHydraShardAdapter } = await import('./adapters.ts');
+  const store = new InMemoryHydraStore();
+  const gitAdapter = new InMemoryHydraShardAdapter('git');
+  const adapters = createHydraAdapterRegistry({ git: gitAdapter });
+  const service = new HydraService({ store, adapters });
+
+  // Configure 3 GitHub primary shards + 2 independent mirror shards (GitLab + Bitbucket)
+  const gh1 = await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-primary-1',
+    priority: 10,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head2',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'SUNILGOVINDA',
+    targetNamespace: 'sunilgovinda/atax-primary-2',
+    priority: 20,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head3',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'THESHROOMROOM',
+    targetNamespace: 'theshroomroom/atax-primary-3',
+    priority: 30,
+  });
+  const glMirror = await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gl_mirror1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-mirror-1',
+    priority: 10,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_bb_mirror2',
+    role: 'mirror',
+    category: 'git',
+    provider: 'bitbucket',
+    accountAlias: 'BACKUP_BB',
+    targetNamespace: 'backup/atax-mirror-2',
+    priority: 20,
+  });
+
+  // 1. Write once -> Hydra fans out verified copies across ALL 5 heads (1 primary + 2 mirrors + 2 extra primaries)
+  const payload = 'immortal-hydra-data-payload-v1';
+  const written = await service.writeAsset('owner-hydra-heads', {
+    logicalPath: 'repos/core/immortal.ts',
+    content: payload,
+    mimeType: 'text/plain',
+    targetShardId: gh1.shard.shardId,
+  });
+  assert.equal(written.protected, true);
+  assert.equal(written.replicaCount, 5);
+  assert.equal((written.replicas || []).length, 5);
+
+  // 2. Catastrophic double-failure: wipe primary shard AND take primary linked GitLab mirror offline!
+  await gitAdapter.deleteObject(gh1.shard, written.asset.primaryObjectKey!);
+  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
+
+  // Reading still succeeds with SHA-256-verified bytes from a surviving head (Bitbucket mirror)
+  // AND automatically regrows ("self-heals") the wiped primary head!
+  const readAfterDisaster = await service.readAsset('owner-hydra-heads', {
+    assetId: written.asset.assetId,
+  });
+  assert.equal(readAfterDisaster.contentText, payload);
+  assert.equal(readAfterDisaster.verifiedChecksum, written.asset.sha256Checksum);
+  assert.ok(readAfterDisaster.healedShards.includes(gh1.shard.shardId));
+
+  // Verify the wiped primary head was actually regrown and now passes independent verification
+  const primaryCheck = await gitAdapter.verifyObject(
+    gh1.shard,
+    readAfterDisaster.asset.primaryObjectKey!,
+    written.asset.sha256Checksum,
+    written.asset.sizeBytes
+  );
+  assert.equal(primaryCheck.exists, true);
+  assert.equal(primaryCheck.checksumMatches, true);
+
+  // 3. Bring GitLab mirror back online (after wiping its copy) and call POST /api/hydra/assets/:id/heal
+  gitAdapter.setFault(glMirror.shard.shardId, null);
+  await gitAdapter.deleteObject(glMirror.shard, written.asset.mirrorObjectKey!);
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-hydra-heads' }),
+  });
+  const healRes = await dispatchHydraRequest(
+    new Request(`https://atax.local/api/hydra/assets/${written.asset.assetId}/heal`, {
+      method: 'POST',
+      headers: { origin: 'https://atax.local' },
+    }),
+    runtime
+  );
+  assert.ok(healRes);
+  assert.equal(healRes.status, 200);
+  assert.equal(healRes.body.replicaCount, 5);
+  assert.ok((healRes.body.healedShards as string[]).includes(glMirror.shard.shardId));
+
+  // 4. Delete (tombstone) + take linked GitLab mirror offline -> restoreAsset STILL recovers from surviving Bitbucket head!
+  await service.deleteAsset('owner-hydra-heads', written.asset.assetId, { reason: 'accidental-delete' });
+  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
+  const restored = await service.restoreAsset('owner-hydra-heads', written.asset.assetId);
+  assert.equal(restored.verifiedChecksum, written.asset.sha256Checksum);
+  assert.equal(restored.asset.protectionStatus, 'protected');
+});
+
+test('Capacity parity alerts compute exact free-tier mirror account counts (B2 10GB vs R2 10GB vs Tigris 5GB) and Third Mirror physical backup', async () => {
+  const { HydraService } = await import('./service.ts');
+  const { createHydraAdapterRegistry, InMemoryHydraShardAdapter } = await import('./adapters.ts');
+  const store = new InMemoryHydraStore();
+  const bucketAdapter = new InMemoryHydraShardAdapter('bucket');
+  const physicalAdapter = new InMemoryHydraShardAdapter('physical');
+  const adapters = createHydraAdapterRegistry({ bucket: bucketAdapter, physical: physicalAdapter });
+  const service = new HydraService({ store, adapters });
+
+  // Add 2 Backblaze B2 accounts (10 GB free each = 20 GB primary bucket drive)
+  await service.upsertShard('owner-parity', {
+    shardId: 'sh_b2_1',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_ONE',
+    targetNamespace: 'atax-bucket-1',
+  });
+  const secondB2 = await service.upsertShard('owner-parity', {
+    shardId: 'sh_b2_2',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_TWO',
+    targetNamespace: 'atax-bucket-2',
+  });
+
+  // Immediate parity alert: 20 GB deficit -> needs 2 Cloudflare R2 (10 GB) or 4 Tigris (5 GB)
+  assert.equal(secondB2.capacityParity.categories.bucket.primaryCapacityGb, 20);
+  assert.equal(secondB2.capacityParity.categories.bucket.deficitGb, 20);
+  const r2Rec = secondB2.capacityParity.categories.bucket.recommendedAccountAdditions.find(
+    (r) => r.provider === 'cloudflare_r2'
+  );
+  const tigrisRec = secondB2.capacityParity.categories.bucket.recommendedAccountAdditions.find(
+    (r) => r.provider === 'tigris'
+  );
+  assert.equal(r2Rec?.accountsNeeded, 2);
+  assert.equal(tigrisRec?.accountsNeeded, 4);
+  assert.ok(secondB2.capacityParity.alerts.some((a) => a.code === 'MIRROR_CAPACITY_DEFICIT'));
+  assert.ok(secondB2.capacityParity.alerts.some((a) => a.code === 'THIRD_MIRROR_UNCONFIGURED'));
+
+  // Add 1 Cloudflare R2 mirror (10 GB) -> deficit drops to 10 GB -> needs 1 more R2 or 2 Tigris
+  const r2One = await service.upsertShard('owner-parity', {
+    shardId: 'sh_r2_1',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'CF_ONE',
+    targetNamespace: 'atax-r2-mirror-1',
+  });
+  assert.equal(r2One.capacityParity.categories.bucket.deficitGb, 10);
+  assert.equal(
+    r2One.capacityParity.categories.bucket.recommendedAccountAdditions.find((r) => r.provider === 'cloudflare_r2')?.accountsNeeded,
+    1
+  );
+  assert.equal(
+    r2One.capacityParity.categories.bucket.recommendedAccountAdditions.find((r) => r.provider === 'tigris')?.accountsNeeded,
+    2
+  );
+
+  // Add 2 Tigris mirror accounts (5 GB x 2 = 10 GB) -> total cloud mirror = 20 GB -> 0 GB deficit!
+  await service.upsertShard('owner-parity', {
+    shardId: 'sh_tig_1',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'tigris',
+    accountAlias: 'TIG_ONE',
+    targetNamespace: 'atax-tigris-1',
+  });
+  const tigTwo = await service.upsertShard('owner-parity', {
+    shardId: 'sh_tig_2',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'tigris',
+    accountAlias: 'TIG_TWO',
+    targetNamespace: 'atax-tigris-2',
+  });
+  assert.equal(tigTwo.capacityParity.categories.bucket.mirrorCapacityGb, 20);
+  assert.equal(tigTwo.capacityParity.categories.bucket.deficitGb, 0);
+  assert.equal(tigTwo.capacityParity.categories.bucket.parityMet, true);
+
+  // Attach ATAX Remote physical workspace directory to the Third Mirror (role: 'physical_mirror')
+  const phys3 = await service.upsertShard('owner-parity', {
+    shardId: 'sh_phys_third_1',
+    role: 'physical_mirror',
+    category: 'physical',
+    provider: 'atax_remote',
+    workerId: 'remote-macbook-studio',
+    targetNamespace: '/atax-backups/hydrive-mirror',
+  });
+  assert.equal(phys3.capacityParity.thirdMirror.configured, true);
+  assert.equal(phys3.capacityParity.thirdMirror.shardCount, 1);
+  assert.equal(phys3.capacityParity.alerts.some((a) => a.code === 'THIRD_MIRROR_UNCONFIGURED'), false);
+
+  // Write a bucket file -> replicates to Backblaze B2 + Cloudflare R2 + Tigris + Third Physical Mirror!
+  const written = await service.writeAsset('owner-parity', {
+    logicalPath: 'media/master-track.bin',
+    content: 'lossless-studio-master-bytes',
+    mimeType: 'application/octet-stream',
+  });
+  assert.equal(written.protected, true);
+  assert.ok((written.replicas || []).some((r) => r.role === 'physical_mirror' && r.shardId === 'sh_phys_third_1'));
+
+  // Even if ALL cloud shards (B2 primary + R2 + both Tigris mirrors) go offline, Third Physical Mirror still serves the verified file!
+  bucketAdapter.setFault('sh_b2_1', { offline: true });
+  bucketAdapter.setFault('sh_b2_2', { offline: true });
+  bucketAdapter.setFault('sh_r2_1', { offline: true });
+  bucketAdapter.setFault('sh_tig_1', { offline: true });
+  bucketAdapter.setFault('sh_tig_2', { offline: true });
+  const fromThirdMirror = await service.readAsset('owner-parity', { assetId: written.asset.assetId });
+  assert.equal(fromThirdMirror.servedFromRole, 'physical_mirror');
+  assert.equal(fromThirdMirror.shardId, 'sh_phys_third_1');
+  assert.equal(fromThirdMirror.verifiedChecksum, written.asset.sha256Checksum);
+
+  // Route-level GET /api/hydra/capacity-parity returns full parity report
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-parity' }),
+  });
+  const parityRes = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/capacity-parity', { method: 'GET' }),
+    runtime
+  );
+  assert.ok(parityRes);
+  assert.equal(parityRes.status, 200);
+  assert.equal((parityRes.body.capacityParity as any).parityMet, true);
+});
+
+test('Test 18: Fuzzy & similarity search returns ranked assets with Primary and Mirror links + viewer payload', async () => {
+  const { HydraService } = await import('./service.ts');
+  const { createHydraAdapterRegistry, InMemoryHydraShardAdapter } = await import('./adapters.ts');
+  const store = new InMemoryHydraStore();
+  const adapters = createHydraAdapterRegistry({
+    git: new InMemoryHydraShardAdapter('git'),
+    bucket: new InMemoryHydraShardAdapter('bucket'),
+    physical: new InMemoryHydraShardAdapter('physical'),
+  });
+  const service = new HydraService({ store, adapters });
+  const owner = 'user-search';
+
+  await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'gh-main',
+    targetNamespace: 'dinilmusick/my-docs',
+    quotaTotalBytes: 5 * 1024 ** 3,
+    quotaAvailableBytes: 5 * 1024 ** 3,
+  });
+  await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'gl-mirror',
+    targetNamespace: 'dinilmusick/my-docs-mirror',
+    quotaTotalBytes: 5 * 1024 ** 3,
+    quotaAvailableBytes: 5 * 1024 ** 3,
+  });
+  await service.upsertShard(owner, {
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'b2-main',
+    targetNamespace: 'atax-docs-b2',
+    quotaTotalBytes: 10 * 1024 ** 3,
+    quotaAvailableBytes: 10 * 1024 ** 3,
+  });
+  await service.upsertShard(owner, {
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'r2-mirror',
+    targetNamespace: 'atax-docs-r2',
+    quotaTotalBytes: 10 * 1024 ** 3,
+    quotaAvailableBytes: 10 * 1024 ** 3,
+  });
+
+  const resume = await service.writeAsset(owner, {
+    logicalPath: 'docs/my_resume_2026.md',
+    content: '# Dinil Resume\nPrincipal Engineer',
+    mimeType: 'text/markdown',
+    explicitCategory: 'bucket',
+    tags: ['career', 'resume'],
+  });
+  await service.writeAsset(owner, {
+    logicalPath: 'scripts/deploy_app.py',
+    content: 'print("deploying")',
+    mimeType: 'text/x-python',
+    explicitCategory: 'git',
+    tags: ['repo', 'automation'],
+  });
+
+  // Fuzzy typo query: "resumee"
+  const fuzzy = await service.searchAssets(owner, { query: 'resumee' });
+  assert.ok(fuzzy.hits.length >= 1, 'Expected fuzzy search to find resume');
+  assert.equal(fuzzy.hits[0].assetId, resume.asset.assetId);
+  assert.ok(fuzzy.hits[0].primaryUrl?.includes('backblaze.com'), `Expected primary Backblaze link, got ${fuzzy.hits[0].primaryUrl}`);
+  assert.ok(fuzzy.hits[0].mirrorUrl?.includes('cloudflare.com'), `Expected mirror Cloudflare R2 link, got ${fuzzy.hits[0].mirrorUrl}`);
+
+  // Semantic similarity query: "cv" -> resume
+  const sim = await service.searchAssets(owner, { query: 'cv' });
+  assert.ok(sim.hits.length >= 1, 'Expected similarity search "cv" to find resume');
+  assert.equal(sim.hits[0].assetId, resume.asset.assetId);
+
+  // Viewer read payload includes primary & mirror links + contentText
+  const readRes = await service.readAsset(owner, { assetId: resume.asset.assetId });
+  assert.equal(readRes.contentText, '# Dinil Resume\nPrincipal Engineer');
+  assert.ok(readRes.primaryUrl?.includes('backblaze.com'));
+  assert.ok(readRes.mirrorUrl?.includes('cloudflare.com'));
+  assert.ok(readRes.tags.includes('document'));
+
+  // HTTP route GET /api/hydra/assets/search
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: owner }),
+  });
+  const searchResp = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/assets/search?q=cv', { method: 'GET' }),
+    runtime
+  );
+  assert.equal(searchResp?.status, 200);
+  assert.equal((searchResp?.body as any).hits[0].assetId, resume.asset.assetId);
 });

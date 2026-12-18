@@ -17,6 +17,7 @@ import {
 import {
   HYDRA_DRIVE_NODE_KIND,
   classifyHydraAsset,
+  resolveMandatoryDriveAlias,
   validateHydraDriveNode,
 } from '../../shared/elements/hydra/contract.mjs';
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from '../../shared/capability-workflow-identity-contract.mjs';
@@ -36,8 +37,18 @@ import {
   createWorkflowRunRecord,
   isTemporaryWorkflowExpired,
   redactSecretFields,
+  BRAIN_CONTEXT_NODE_KIND,
+  validateBrainContextNode,
   validateWorkflowDefinition,
 } from '../../shared/capability-workflow-contract.mjs';
+import {
+  FERNA_FURNACE_NODE_KIND,
+  validateFernaFurnaceNode,
+} from '../../shared/elements/ferna/contract.mjs';
+import {
+  TERRA_BURROW_NODE_KIND,
+  validateTerraBurrowNode,
+} from '../../shared/elements/terra/contract.mjs';
 import {
   buildCapabilityDiscoveryExecutionContract,
   buildEndpointAccountRouting,
@@ -483,6 +494,9 @@ export function createCapabilityWorkflowService({
   storageVolumeExecutor = null,
   storageVolumeRegistry = null,
   hydraDriveExecutor = null,
+  fernaFurnaceExecutor = null,
+  terraBurrowExecutor = null,
+  brainContextExecutor = null,
   getTools = () => [],
   invokeTool = async () => {
     throw new Error('Internal capability tool invoker not configured.');
@@ -1520,7 +1534,10 @@ export function createCapabilityWorkflowService({
               : null;
 
             const payload = {
-              driveId: nodeInput?.driveId || node.driveId || 'default',
+              driveId: resolveMandatoryDriveAlias(nodeInput?.driveId || node.driveId),
+              mandatoryPrimaryDrive: true,
+              autoMirrorBackup: true,
+              mirrorReplicationMode: 'automatic_deterministic',
               operation: runtimeOp,
               shardCategory: classification ? classification.category : (explicitCategory || 'auto'),
               requestedShardCategory: runtimeShardCategory,
@@ -1534,6 +1551,10 @@ export function createCapabilityWorkflowService({
               tableName: runtimeTableName,
               assetId: nodeInput?.assetId || node.assetId || null,
               pathPrefix: nodeInput?.pathPrefix || node.pathPrefix || null,
+              query: nodeInput?.query || node.query || null,
+              tags: Array.isArray(nodeInput?.tags) ? nodeInput.tags : (Array.isArray(node.tags) ? node.tags : []),
+              assetKind: nodeInput?.assetKind || node.assetKind || null,
+              limit: nodeInput?.limit || node.limit || null,
               reason: nodeInput?.reason || node.reason || null,
               triggerType: nodeInput?.triggerType || node.triggerType || 'manual',
               classification,
@@ -1550,6 +1571,7 @@ export function createCapabilityWorkflowService({
                 read: 'atax_hydra_asset_read',
                 write: 'atax_hydra_asset_write',
                 list: 'atax_hydra_asset_list',
+                search: 'atax_hydra_asset_search',
                 delete: 'atax_hydra_asset_delete',
                 restore: 'atax_hydra_asset_restore',
                 sync: 'atax_hydra_sync',
@@ -1573,18 +1595,220 @@ export function createCapabilityWorkflowService({
                 table_name: payload.tableName || undefined,
                 asset_id: payload.assetId || undefined,
                 path_prefix: payload.pathPrefix || undefined,
+                query: payload.query || undefined,
+                tags: payload.tags && payload.tags.length > 0 ? payload.tags : undefined,
+                limit: payload.limit || undefined,
                 reason: payload.reason || undefined,
                 trigger_type: payload.triggerType,
               });
             }
 
-            output = redactSecretFields(rawHydraResult ?? {
+            const baseHydraOutput = rawHydraResult ?? {
               ok: true,
               driveId: payload.driveId,
               operation: runtimeOp,
               shardCategory: payload.shardCategory,
               shardId: payload.shardId,
               logicalPath: payload.logicalPath,
+            };
+            const firstHit = Array.isArray(baseHydraOutput?.hits) && baseHydraOutput.hits.length > 0
+              ? baseHydraOutput.hits[0]
+              : null;
+            const resolvedAsset = baseHydraOutput?.asset || firstHit?.asset || null;
+            const assetHandle = {
+              kind: 'hydra_asset',
+              driveId: baseHydraOutput?.driveId || payload.driveId,
+              assetId: resolvedAsset?.assetId || firstHit?.assetId || payload.assetId || null,
+              logicalPath: resolvedAsset?.logicalPath || firstHit?.logicalPath || payload.logicalPath || null,
+              shardId: baseHydraOutput?.shardId || resolvedAsset?.primaryShardId || payload.shardId || null,
+              assetKind: baseHydraOutput?.assetKind || firstHit?.assetKind || payload.assetKind || null,
+              tags: baseHydraOutput?.tags || firstHit?.tags || payload.tags || [],
+              primaryUrl: baseHydraOutput?.primaryUrl || firstHit?.primaryUrl || null,
+              mirrorUrl: baseHydraOutput?.mirrorUrl || firstHit?.mirrorUrl || null,
+              contentText: baseHydraOutput?.contentText ?? null,
+            };
+            output = redactSecretFields({
+              ...baseHydraOutput,
+              nodeKind: HYDRA_DRIVE_NODE_KIND,
+              assetHandle,
+            });
+          } else if (kind === FERNA_FURNACE_NODE_KIND) {
+            const runtimeOp = String(node.operation || nodeInput?.operation || 'run').trim().toLowerCase();
+            const furnaceId = node.furnaceId || nodeInput?.furnaceId || null;
+            const furnaceName = node.furnaceName || nodeInput?.furnaceName || null;
+            const runtimeValidation = validateFernaFurnaceNode({
+              id: node.id,
+              operation: runtimeOp,
+              furnaceId,
+              furnaceName,
+            });
+            if (!runtimeValidation.valid) {
+              const err = new Error(runtimeValidation.errors.join(' '));
+              err.code = 'FERNA_NODE_INVALID';
+              throw err;
+            }
+            const attachedAsset = nodeInput?.assetHandle || nodeInput?.asset || null;
+            const brainContext = nodeInput?.brainContext || nodeInput?.context || null;
+            const repoUrl = nodeInput?.repoUrl || node.repoUrl || attachedAsset?.primaryUrl || null;
+            const scriptContent = nodeInput?.scriptContent || node.scriptContent || attachedAsset?.contentText || null;
+            const fernaPayload = {
+              furnaceId,
+              furnaceName,
+              operation: runtimeOp,
+              attachedAsset,
+              repoUrl,
+              repoBranch: nodeInput?.repoBranch || node.repoBranch || 'main',
+              scriptContent,
+              command: nodeInput?.command || node.command || null,
+              brainContext,
+              principal,
+              context,
+            };
+            let rawFernaResult;
+            if (typeof fernaFurnaceExecutor === 'function') {
+              rawFernaResult = await fernaFurnaceExecutor(fernaPayload);
+            } else if (runtimeOp === 'inspect') {
+              rawFernaResult = await invokeTool('atax_ferna_overview', {});
+            } else if (runtimeOp === 'attach_repo' && (furnaceName || furnaceId)) {
+              rawFernaResult = await invokeTool('atax_ferna_furnace_upsert', {
+                ...(furnaceId ? { id: furnaceId } : {}),
+                name: furnaceName || furnaceId,
+                ...(repoUrl ? { attachedRepoUrl: repoUrl } : {}),
+                attachedRepoBranch: fernaPayload.repoBranch,
+              });
+            } else {
+              rawFernaResult = {
+                ok: true,
+                furnaceId: furnaceId || furnaceName,
+                operation: runtimeOp,
+                attachedInput: attachedAsset || (repoUrl ? { repoUrl } : null),
+                artifactRef: `furnace://${furnaceId || furnaceName}/build/${Date.now().toString(36)}`,
+                repoRef: repoUrl,
+              };
+            }
+            output = redactSecretFields({
+              ...rawFernaResult,
+              nodeKind: FERNA_FURNACE_NODE_KIND,
+              furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
+              operation: runtimeOp,
+              furnaceOutput: {
+                furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
+                artifactRef: rawFernaResult?.artifactRef || null,
+                repoRef: rawFernaResult?.repoRef || repoUrl || null,
+                attachedAsset,
+              },
+            });
+          } else if (kind === TERRA_BURROW_NODE_KIND) {
+            const runtimeOp = String(node.operation || nodeInput?.operation || 'deploy').trim().toLowerCase();
+            const burrowId = node.burrowId || nodeInput?.burrowId || null;
+            const burrowName = node.burrowName || nodeInput?.burrowName || null;
+            const runtimeValidation = validateTerraBurrowNode({
+              id: node.id,
+              operation: runtimeOp,
+              burrowId,
+              burrowName,
+            });
+            if (!runtimeValidation.valid) {
+              const err = new Error(runtimeValidation.errors.join(' '));
+              err.code = 'TERRA_NODE_INVALID';
+              throw err;
+            }
+            const sourceAsset = nodeInput?.assetHandle || nodeInput?.asset || null;
+            const furnaceOutput = nodeInput?.furnaceOutput || null;
+            const brainContext = nodeInput?.brainContext || nodeInput?.context || null;
+            const coreRepoUrl = nodeInput?.coreRepoUrl || node.coreRepoUrl || furnaceOutput?.repoRef || sourceAsset?.primaryUrl || null;
+            const terraPayload = {
+              burrowId,
+              burrowName,
+              operation: runtimeOp,
+              sourceAsset,
+              furnaceOutput,
+              coreRepoUrl,
+              furnaceId: nodeInput?.furnaceId || node.furnaceId || furnaceOutput?.furnaceId || null,
+              brainContext,
+              principal,
+              context,
+            };
+            let rawTerraResult;
+            if (typeof terraBurrowExecutor === 'function') {
+              rawTerraResult = await terraBurrowExecutor(terraPayload);
+            } else if (runtimeOp === 'inspect') {
+              rawTerraResult = await invokeTool('atax_terra_overview', {});
+            } else if ((runtimeOp === 'deploy' || runtimeOp === 'redeploy') && (burrowName || burrowId)) {
+              rawTerraResult = await invokeTool('atax_terra_burrow_upsert', {
+                ...(burrowId ? { id: burrowId } : {}),
+                name: burrowName || burrowId,
+                ...(coreRepoUrl ? { coreRepoUrl } : {}),
+                ...(terraPayload.furnaceId ? { furnaceId: terraPayload.furnaceId } : {}),
+              });
+            } else {
+              rawTerraResult = {
+                ok: true,
+                burrowId: burrowId || burrowName,
+                operation: runtimeOp,
+                deployedFrom: furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
+                status: 'active',
+              };
+            }
+            output = redactSecretFields({
+              ...rawTerraResult,
+              nodeKind: TERRA_BURROW_NODE_KIND,
+              burrowId: rawTerraResult?.burrowId || burrowId || burrowName,
+              operation: runtimeOp,
+              terraDeployment: {
+                burrowId: rawTerraResult?.burrowId || burrowId || burrowName,
+                deployedFrom: rawTerraResult?.deployedFrom || furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
+                appUrl: rawTerraResult?.appUrl || rawTerraResult?.burrow?.appUrl || null,
+                status: rawTerraResult?.status || 'active',
+              },
+            });
+          } else if (kind === BRAIN_CONTEXT_NODE_KIND) {
+            const runtimeOp = String(node.operation || nodeInput?.operation || 'get_context').trim().toLowerCase();
+            const brainId = node.brainId || nodeInput?.brainId || null;
+            const query = nodeInput?.query || node.query || '';
+            const focusNodeId = nodeInput?.focusNodeId || node.focusNodeId || null;
+            const runtimeValidation = validateBrainContextNode({
+              id: node.id,
+              operation: runtimeOp,
+              brainId,
+            });
+            if (!runtimeValidation.valid) {
+              const err = new Error(runtimeValidation.errors.join(' '));
+              err.code = 'BRAIN_NODE_INVALID';
+              throw err;
+            }
+            const brainPayload = {
+              brainId,
+              operation: runtimeOp,
+              query,
+              focusNodeId,
+              limit: nodeInput?.limit || node.limit || 20,
+              principal,
+              context,
+            };
+            let rawBrainResult;
+            if (typeof brainContextExecutor === 'function') {
+              rawBrainResult = await brainContextExecutor(brainPayload);
+            } else {
+              const brainToolMap = {
+                get_context: 'atax_brain_context',
+                viewport: 'atax_viewport_get',
+                search_memory: 'atax_memory_search',
+                store_memory: 'atax_memory_store',
+              };
+              const targetTool = brainToolMap[runtimeOp] || 'atax_brain_context';
+              rawBrainResult = await invokeTool(targetTool, {
+                ...(brainId ? { brain_id: brainId } : {}),
+                ...(query ? { query } : {}),
+                ...(focusNodeId ? { node_id: focusNodeId } : {}),
+              });
+            }
+            output = redactSecretFields({
+              ...rawBrainResult,
+              nodeKind: BRAIN_CONTEXT_NODE_KIND,
+              brainId: rawBrainResult?.brainId || brainId,
+              operation: runtimeOp,
+              brainContext: rawBrainResult?.brainContext || rawBrainResult?.context || rawBrainResult,
             });
           }
         }

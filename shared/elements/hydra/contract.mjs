@@ -25,11 +25,20 @@ export const HYDRA_DRIVE_OPERATIONS = Object.freeze([
   'read',
   'write',
   'list',
+  'search',
   'delete',
   'restore',
   'sync',
 ]);
-export const HYDRA_LAYOUT_ROLES = Object.freeze(['primary', 'mirror']);
+export const HYDRA_ASSET_KINDS = Object.freeze([
+  'folder_repo',
+  'document',
+  'script',
+  'media',
+  'database',
+  'file',
+]);
+export const HYDRA_LAYOUT_ROLES = Object.freeze(['primary', 'mirror', 'physical_mirror']);
 export const HYDRA_SYNC_SCHEDULE_MODES = Object.freeze([
   'manual',
   'daily',
@@ -42,6 +51,8 @@ export const HYDRA_DEFAULT_CAPACITY_IMBALANCE_THRESHOLD = 0.15; // 15% warning t
 export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   github: Object.freeze({
     provider: 'github',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'github',
     category: 'git',
     label: 'GitHub',
@@ -51,6 +62,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   gitlab: Object.freeze({
     provider: 'gitlab',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'gitlab',
     category: 'git',
     label: 'GitLab',
@@ -60,6 +73,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   bitbucket: Object.freeze({
     provider: 'bitbucket',
+    freeTierGb: 1,
+    defaultFreeTierBytes: 1 * 1024 * 1024 * 1024,
     family: 'bitbucket',
     category: 'git',
     label: 'Bitbucket',
@@ -69,6 +84,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   azure_devops: Object.freeze({
     provider: 'azure_devops',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'azure_devops',
     category: 'git',
     label: 'Azure DevOps',
@@ -78,6 +95,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   gitea: Object.freeze({
     provider: 'gitea',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'gitea',
     category: 'git',
     label: 'Gitea / Forgejo',
@@ -87,6 +106,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   backblaze_b2: Object.freeze({
     provider: 'backblaze_b2',
+    freeTierGb: 10,
+    defaultFreeTierBytes: 10 * 1024 * 1024 * 1024,
     family: 'backblaze',
     category: 'bucket',
     label: 'Backblaze B2',
@@ -96,6 +117,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   cloudflare_r2: Object.freeze({
     provider: 'cloudflare_r2',
+    freeTierGb: 10,
+    defaultFreeTierBytes: 10 * 1024 * 1024 * 1024,
     family: 'cloudflare',
     category: 'bucket',
     label: 'Cloudflare R2',
@@ -105,6 +128,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   s3_compatible: Object.freeze({
     provider: 's3_compatible',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 's3_compatible',
     category: 'bucket',
     label: 'S3-Compatible',
@@ -114,6 +139,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   aws_s3: Object.freeze({
     provider: 'aws_s3',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'aws',
     category: 'bucket',
     label: 'AWS S3',
@@ -123,6 +150,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   tigris: Object.freeze({
     provider: 'tigris',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'tigris',
     category: 'bucket',
     label: 'Tigris Object Storage',
@@ -132,6 +161,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   firebase_storage: Object.freeze({
     provider: 'firebase_storage',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'firebase',
     category: 'bucket',
     label: 'Firebase Storage',
@@ -141,6 +172,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   gcs: Object.freeze({
     provider: 'gcs',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'google_cloud',
     category: 'bucket',
     label: 'Google Cloud Storage',
@@ -150,6 +183,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   supabase_storage: Object.freeze({
     provider: 'supabase_storage',
+    freeTierGb: 1,
+    defaultFreeTierBytes: 1 * 1024 * 1024 * 1024,
     family: 'supabase',
     category: 'bucket',
     label: 'Supabase Storage',
@@ -159,6 +194,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   supabase_db: Object.freeze({
     provider: 'supabase_db',
+    freeTierGb: 0.5,
+    defaultFreeTierBytes: 512 * 1024 * 1024,
     family: 'supabase',
     category: 'database',
     label: 'Supabase Database (Managed Account)',
@@ -168,6 +205,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   neon: Object.freeze({
     provider: 'neon',
+    freeTierGb: 0.5,
+    defaultFreeTierBytes: 512 * 1024 * 1024,
     family: 'neon',
     category: 'database',
     label: 'Neon Serverless Postgres',
@@ -177,6 +216,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   turso: Object.freeze({
     provider: 'turso',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'turso',
     category: 'database',
     label: 'Turso LibSQL',
@@ -186,6 +227,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   postgres: Object.freeze({
     provider: 'postgres',
+    freeTierGb: 1,
+    defaultFreeTierBytes: 1 * 1024 * 1024 * 1024,
     family: 'postgres',
     category: 'database',
     label: 'PostgreSQL',
@@ -195,6 +238,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   planetscale: Object.freeze({
     provider: 'planetscale',
+    freeTierGb: 5,
+    defaultFreeTierBytes: 5 * 1024 * 1024 * 1024,
     family: 'planetscale',
     category: 'database',
     label: 'PlanetScale',
@@ -204,6 +249,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   mongodb: Object.freeze({
     provider: 'mongodb',
+    freeTierGb: 0.5,
+    defaultFreeTierBytes: 512 * 1024 * 1024,
     family: 'mongodb',
     category: 'database',
     label: 'MongoDB',
@@ -213,6 +260,8 @@ export const HYDRA_PROVIDER_CATALOG = Object.freeze({
   }),
   atax_remote: Object.freeze({
     provider: 'atax_remote',
+    freeTierGb: null,
+    defaultFreeTierBytes: null,
     family: 'atax_remote',
     category: 'physical',
     label: 'ATAX Remote Worker',
@@ -387,7 +436,7 @@ export function validateHydraShardInput(shard) {
   }
   const role = typeof shard.role === 'string' ? shard.role.trim().toLowerCase() : '';
   if (!HYDRA_LAYOUT_ROLES.includes(role)) {
-    errors.push(`Invalid shard role "${shard.role}". Must be "primary" or "mirror".`);
+    errors.push(`Invalid shard role "${shard.role}". Must be "primary", "mirror", or "physical_mirror".`);
   }
   const category = typeof shard.category === 'string' ? shard.category.trim().toLowerCase() : '';
   if (!HYDRA_CATEGORIES.includes(category)) {
@@ -407,6 +456,9 @@ export function validateHydraShardInput(shard) {
   const targetNamespace = typeof shard.targetNamespace === 'string' ? shard.targetNamespace.trim() : '';
   if (!targetNamespace) {
     errors.push('Shard targetNamespace (repository, bucket name, or rooted directory) is required.');
+  }
+  if (role === 'physical_mirror' && category !== 'physical') {
+    errors.push('Third Mirror ("physical_mirror") shards must use category "physical" (ATAX Remote workspace directories).');
   }
   if (category === 'physical') {
     const workerId = typeof shard.workerId === 'string' ? shard.workerId.trim() : '';
@@ -1046,4 +1098,779 @@ export function mapVaultProviderToHydraProviders(vaultProviderId) {
   };
   const keys = map[cleaned] || [];
   return keys.map((k) => HYDRA_PROVIDER_CATALOG[k]).filter(Boolean);
+}
+
+export const HYDRA_PRIMARY_DRIVE_ALIAS = 'primary';
+
+export const HYDRA_MANDATORY_INVARIANTS = Object.freeze({
+  primaryDriveRequired: true,
+  primaryDriveDeletable: false,
+  mirrorRequired: true,
+  workflowDefaultDrive: HYDRA_PRIMARY_DRIVE_ALIAS,
+});
+
+export function resolveMandatoryDriveAlias(driveId) {
+  const cleaned = typeof driveId === 'string' ? driveId.trim() : '';
+  if (!cleaned || cleaned.toLowerCase() === 'main' || cleaned.toLowerCase() === 'default' || cleaned.toLowerCase() === 'primary') {
+    return HYDRA_PRIMARY_DRIVE_ALIAS;
+  }
+  return cleaned;
+}
+
+/**
+ * Evaluates mandatory primary-drive + mandatory provider-independent mirror compliance.
+ * Every active primary shard category must have at least one enabled mirror shard on an
+ * independent provider family (H1) so ATAX workflows always operate on a protected main drive.
+ */
+export function evaluateMandatoryMirrorCompliance(primaryShards = [], mirrorShards = []) {
+  const activePrimary = (primaryShards || []).filter((s) => s && s.enabled !== false);
+  const activeMirror = (mirrorShards || []).filter((s) => s && s.enabled !== false);
+  const primaryCategories = Array.from(new Set(activePrimary.map((s) => s.category).filter(Boolean)));
+  const mirrorCategories = new Set(activeMirror.map((s) => s.category).filter(Boolean));
+  const coveredMirrorCategories = primaryCategories.filter((c) => mirrorCategories.has(c));
+  const missingMirrorCategories = primaryCategories.filter((c) => !mirrorCategories.has(c));
+  const independence = validateProviderIndependence(activePrimary, activeMirror);
+
+  const warnings = [];
+  if (activePrimary.length === 0) {
+    warnings.push({
+      code: 'MANDATORY_PRIMARY_SHARDS_MISSING',
+      severity: 'error',
+      message: 'Mandatory Primary Hydrive has no enabled primary shards configured.',
+    });
+  }
+  for (const category of missingMirrorCategories) {
+    warnings.push({
+      code: 'MANDATORY_MIRROR_MISSING',
+      severity: 'warning',
+      category,
+      message: `Mandatory mirror shard missing for primary "${category}" category; add an independent ${category} mirror shard to achieve full mirror compliance.`,
+    });
+  }
+
+  return {
+    primaryDriveRequired: true,
+    primaryDriveDeletable: false,
+    mirrorRequired: true,
+    hasPrimaryShards: activePrimary.length > 0,
+    hasMirrorShards: activeMirror.length > 0,
+    providerIndependent: independence.independent,
+    primaryCategories,
+    coveredMirrorCategories,
+    missingMirrorCategories,
+    compliant: activePrimary.length > 0 && missingMirrorCategories.length === 0 && independence.independent,
+    warnings,
+  };
+}
+
+export const HYDRA_AUTO_BACKUP_POLICY = Object.freeze({
+  enabled: true,
+  mandatory: true,
+  default: true,
+  deterministic: true,
+  mode: 'automatic_deterministic',
+  direction: 'primary_to_mirror_analogous',
+});
+
+function deterministicShardSort(a, b) {
+  const prioDiff = Number(a?.priority ?? 100) - Number(b?.priority ?? 100);
+  if (prioDiff !== 0) return prioDiff;
+  return String(a?.shardId || '').localeCompare(String(b?.shardId || ''));
+}
+
+/**
+ * Deterministically links every enabled primary shard to an analogous,
+ * provider-independent mirror shard of the same category (git <-> git,
+ * bucket <-> bucket, database <-> database, physical <-> physical).
+ *
+ * Pure & deterministic: independent of input ordering.
+ */
+export function computeDeterministicAnalogousLinks(primaryShards = [], mirrorShards = [], driveId = '') {
+  const activePrimary = (primaryShards || []).filter((s) => s && s.role === 'primary' && s.enabled !== false);
+  const activeMirror = (mirrorShards || []).filter((s) => s && s.role === 'mirror' && s.enabled !== false);
+
+  const links = [];
+  const unlinkedPrimaryShards = [];
+
+  for (const category of HYDRA_CATEGORIES) {
+    const pList = activePrimary.filter((s) => s.category === category).sort(deterministicShardSort);
+    const mList = activeMirror.filter((s) => s.category === category).sort(deterministicShardSort);
+
+    for (let i = 0; i < pList.length; i += 1) {
+      const primary = pList[i];
+      const eligibleMirrors = mList.filter((m) => {
+        if (category === 'physical') {
+          return !primary.workerId || !m.workerId || primary.workerId !== m.workerId;
+        }
+        return resolveProviderFamily(primary.provider) !== resolveProviderFamily(m.provider);
+      });
+
+      if (eligibleMirrors.length === 0) {
+        unlinkedPrimaryShards.push({
+          shardId: primary.shardId,
+          category,
+          provider: primary.provider,
+          accountAlias: primary.accountAlias ?? null,
+          reason: `No independent mirror shard configured for "${category}" category.`,
+        });
+        continue;
+      }
+
+      const mirror = eligibleMirrors[i % eligibleMirrors.length];
+      links.push({
+        linkId: `hlnk_${primary.shardId}__${mirror.shardId}`,
+        driveId: driveId || primary.driveId || '',
+        category,
+        primaryShardId: primary.shardId,
+        primaryProvider: primary.provider,
+        primaryAccountAlias: primary.accountAlias ?? null,
+        mirrorShardId: mirror.shardId,
+        mirrorProvider: mirror.provider,
+        mirrorAccountAlias: mirror.accountAlias ?? null,
+        autoReplicate: true,
+        replicationMode: 'automatic_deterministic',
+        isMandatory: true,
+        status: mirror.healthStatus === 'offline' ? 'degraded' : 'active',
+      });
+    }
+  }
+
+  return {
+    policy: HYDRA_AUTO_BACKUP_POLICY,
+    links,
+    unlinkedPrimaryShards,
+    fullyLinked: activePrimary.length > 0 && unlinkedPrimaryShards.length === 0,
+  };
+}
+
+/**
+ * Deterministically resolves the analogous mirror shard linked to a primary shard.
+ * Prefers persisted active shard links, then falls back to deterministic category linkage.
+ */
+export function resolveLinkedMirrorShard(primaryShard, mirrorShards = [], existingLinks = []) {
+  if (!primaryShard) return null;
+  const activeMirrors = (mirrorShards || []).filter(
+    (m) => m && m.role === 'mirror' && m.category === primaryShard.category && m.enabled !== false
+  );
+  if (activeMirrors.length === 0) return null;
+
+  const persistedLink = (existingLinks || []).find(
+    (l) => l && l.primaryShardId === primaryShard.shardId && l.category === primaryShard.category
+  );
+  if (persistedLink) {
+    const match = activeMirrors.find((m) => m.shardId === persistedLink.mirrorShardId);
+    if (match) return match;
+  }
+
+  const computed = computeDeterministicAnalogousLinks([primaryShard], activeMirrors, primaryShard.driveId || '');
+  const link = computed.links.find((l) => l.primaryShardId === primaryShard.shardId);
+  if (!link) return null;
+  return activeMirrors.find((m) => m.shardId === link.mirrorShardId) || null;
+}
+
+export function getHydraProviderFreeTierBytes(rawProvider) {
+  const meta = getHydraProviderMeta(rawProvider);
+  if (!meta || typeof meta.defaultFreeTierBytes !== 'number') return null;
+  return meta.defaultFreeTierBytes;
+}
+
+function formatGb(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return 0;
+  return Number((bytes / (1024 * 1024 * 1024)).toFixed(2));
+}
+
+function resolveShardEffectiveBytes(shard) {
+  if (!shard) return { bytes: 0, source: 'unknown' };
+  if (
+    shard.capacityStatus === 'verified' &&
+    typeof shard.quotaTotalBytes === 'number' &&
+    Number.isFinite(shard.quotaTotalBytes) &&
+    shard.quotaTotalBytes > 0
+  ) {
+    return { bytes: shard.quotaTotalBytes, source: 'verified' };
+  }
+  if (
+    typeof shard.quotaTotalBytes === 'number' &&
+    Number.isFinite(shard.quotaTotalBytes) &&
+    shard.quotaTotalBytes > 0
+  ) {
+    return { bytes: shard.quotaTotalBytes, source: 'declared' };
+  }
+  const freeTier = getHydraProviderFreeTierBytes(shard.provider);
+  if (freeTier !== null && freeTier > 0) {
+    return { bytes: freeTier, source: 'provider_free_tier_default' };
+  }
+  return { bytes: 0, source: 'unknown' };
+}
+
+/**
+ * Evaluates Mirror Capacity Parity & Account-Count Planning across Primary,
+ * Cloud Mirror (Mirror 1), and Third Mirror (Physical ATAX Remote Backup).
+ *
+ * Uses verified quota when probed, or known provider free-tier defaults
+ * (Backblaze B2 = 10 GB, Cloudflare R2 = 10 GB, Tigris = 5 GB, etc.) so
+ * adding storage to Primary immediately alerts how many independent mirror
+ * accounts are needed to maintain full capacity parity.
+ */
+export function evaluateHydraMirrorCapacityParity(
+  primaryShards = [],
+  mirrorShards = [],
+  physicalMirrorShards = []
+) {
+  const activePrimary = (primaryShards || []).filter((s) => s && s.enabled !== false);
+  const activeMirror = (mirrorShards || []).filter((s) => s && s.enabled !== false);
+  const activeThirdMirror = (physicalMirrorShards || []).filter((s) => s && s.enabled !== false);
+
+  const alerts = [];
+  const categories = {};
+  let totalPrimaryBytes = 0;
+  let totalMirrorBytes = 0;
+  let totalDeficitBytes = 0;
+
+  // Warn if physical ATAX Remote shards are placed in the cloud mirror instead of the Third Mirror
+  const misplacedPhysicalInCloudMirror = activeMirror.filter(
+    (s) => s.category === 'physical' || resolveProviderFamily(s.provider) === 'atax_remote'
+  );
+  if (misplacedPhysicalInCloudMirror.length > 0) {
+    alerts.push({
+      code: 'PHYSICAL_SHARD_IN_CLOUD_MIRROR_NOT_ADVISED',
+      severity: 'warning',
+      category: 'physical',
+      shardIds: misplacedPhysicalInCloudMirror.map((s) => s.shardId),
+      message:
+        'ATAX Remote worker workspace directories are not advised in the cloud mirror ("mirror"). Move them to the Third Mirror ("physical_mirror") and use independent cloud storage accounts (e.g., Cloudflare R2 or Tigris) for cloud mirror parity.',
+    });
+  }
+
+  for (const cat of ['bucket', 'git', 'database']) {
+    const pShards = activePrimary.filter((s) => s.category === cat);
+    const mShards = activeMirror.filter((s) => s.category === cat);
+
+    let pBytes = 0;
+    let mBytes = 0;
+    const pSources = new Set();
+    const mSources = new Set();
+    const primaryFamilies = new Set();
+
+    for (const s of pShards) {
+      const eff = resolveShardEffectiveBytes(s);
+      pBytes += eff.bytes;
+      pSources.add(eff.source);
+      primaryFamilies.add(resolveProviderFamily(s.provider));
+    }
+    for (const s of mShards) {
+      const eff = resolveShardEffectiveBytes(s);
+      mBytes += eff.bytes;
+      mSources.add(eff.source);
+    }
+
+    totalPrimaryBytes += pBytes;
+    totalMirrorBytes += mBytes;
+
+    const deficitBytes = Math.max(0, pBytes - mBytes);
+    totalDeficitBytes += deficitBytes;
+
+    // Recommend independent mirror providers & exact account counts needed to close the deficit
+    const recommendedAccountAdditions = [];
+    if (deficitBytes > 0) {
+      const candidates = Object.values(HYDRA_PROVIDER_CATALOG)
+        .filter(
+          (meta) =>
+            meta.category === cat &&
+            typeof meta.defaultFreeTierBytes === 'number' &&
+            meta.defaultFreeTierBytes > 0 &&
+            !primaryFamilies.has(meta.family)
+        )
+        .sort((a, b) => {
+          // Prefer Cloudflare R2, Tigris, GitLab, Neon first, then highest free tier
+          const pref = { cloudflare_r2: 1, tigris: 2, gitlab: 1, bitbucket: 2, neon: 1, turso: 2 };
+          const pa = pref[a.provider] ?? 10;
+          const pb = pref[b.provider] ?? 10;
+          if (pa !== pb) return pa - pb;
+          return (b.defaultFreeTierBytes || 0) - (a.defaultFreeTierBytes || 0);
+        });
+
+      for (const meta of candidates) {
+        const accountsNeeded = Math.ceil(deficitBytes / meta.defaultFreeTierBytes);
+        recommendedAccountAdditions.push({
+          provider: meta.provider,
+          label: meta.label,
+          freeTierGb: meta.freeTierGb,
+          freeTierBytes: meta.defaultFreeTierBytes,
+          accountsNeeded,
+          addedCapacityGb: Number((accountsNeeded * meta.freeTierGb).toFixed(2)),
+        });
+      }
+
+      const topRecs = recommendedAccountAdditions
+        .slice(0, 3)
+        .map((r) => `${r.accountsNeeded} ${r.label} account(s) (${r.freeTierGb} GB/account)`)
+        .join(' or ');
+
+      alerts.push({
+        code: 'MIRROR_CAPACITY_DEFICIT',
+        severity: mShards.length === 0 ? 'error' : 'warning',
+        category: cat,
+        primaryCapacityGb: formatGb(pBytes),
+        mirrorCapacityGb: formatGb(mBytes),
+        deficitGb: formatGb(deficitBytes),
+        deficitBytes,
+        recommendedAccountAdditions,
+        message: `${cat.toUpperCase()} mirror capacity deficit: Primary has ${formatGb(pBytes)} GB across ${pShards.length} shard(s), but cloud Mirror has ${formatGb(mBytes)} GB across ${mShards.length} shard(s) (short by ${formatGb(deficitBytes)} GB). Add ${topRecs || 'independent cloud mirror accounts'} to achieve full capacity parity. (ATAX Remote worker workspaces are not advised for the cloud mirror — attach them to the Third Mirror "physical_mirror" instead.)`,
+      });
+    }
+
+    categories[cat] = {
+      category: cat,
+      primaryShardCount: pShards.length,
+      mirrorShardCount: mShards.length,
+      primaryCapacityBytes: pBytes,
+      primaryCapacityGb: formatGb(pBytes),
+      mirrorCapacityBytes: mBytes,
+      mirrorCapacityGb: formatGb(mBytes),
+      deficitBytes,
+      deficitGb: formatGb(deficitBytes),
+      parityMet: pShards.length === 0 || deficitBytes === 0,
+      capacitySource: pSources.has('provider_free_tier_default') || mSources.has('provider_free_tier_default')
+        ? 'provider_free_tier_default'
+        : 'verified',
+      recommendedAccountAdditions,
+    };
+  }
+
+  let thirdMirrorBytes = 0;
+  const thirdMirrorWorkers = [];
+  for (const s of activeThirdMirror) {
+    if (s.workerId) thirdMirrorWorkers.push(s.workerId);
+    const eff = resolveShardEffectiveBytes(s);
+    thirdMirrorBytes += eff.bytes;
+  }
+
+  if (activePrimary.length > 0 && activeThirdMirror.length === 0) {
+    alerts.push({
+      code: 'THIRD_MIRROR_UNCONFIGURED',
+      severity: 'warning',
+      category: 'physical',
+      message:
+        'Third Mirror (Physical ATAX Remote Backup) has no workspace directories attached yet. Attach one or more ATAX Remote worker directories to role "physical_mirror" for offline-resilient 3rd-tier backup.',
+    });
+  }
+
+  return {
+    parityMet: totalDeficitBytes === 0 && misplacedPhysicalInCloudMirror.length === 0,
+    totalPrimaryBytes,
+    totalPrimaryGb: formatGb(totalPrimaryBytes),
+    totalMirrorBytes,
+    totalMirrorGb: formatGb(totalMirrorBytes),
+    totalDeficitBytes,
+    totalDeficitGb: formatGb(totalDeficitBytes),
+    categories,
+    thirdMirror: {
+      role: 'physical_mirror',
+      configured: activeThirdMirror.length > 0,
+      shardCount: activeThirdMirror.length,
+      workerIds: Array.from(new Set(thirdMirrorWorkers)).sort(),
+      capacityBytes: thirdMirrorBytes > 0 ? thirdMirrorBytes : null,
+      capacityGb: thirdMirrorBytes > 0 ? formatGb(thirdMirrorBytes) : null,
+    },
+    alerts,
+  };
+}
+
+
+const HYDRA_SEARCH_SYNONYM_GROUPS = Object.freeze([
+  ['resume', 'cv', 'curriculum', 'vitae', 'bio', 'profile', 'portfolio'],
+  ['invoice', 'receipt', 'bill', 'statement', 'payment', 'tax'],
+  ['repo', 'repository', 'folder', 'project', 'codebase', 'app', 'package', 'git'],
+  ['script', 'code', 'program', 'source', 'cli', 'automation', 'module'],
+  ['document', 'doc', 'docs', 'report', 'notes', 'spec', 'proposal', 'contract', 'readme', 'markdown'],
+  ['media', 'image', 'photo', 'picture', 'screenshot', 'video', 'audio', 'song', 'music', 'clip', 'asset'],
+  ['database', 'db', 'table', 'sql', 'dataset', 'records', 'schema'],
+  ['config', 'configuration', 'settings', 'manifest', 'yaml', 'json'],
+]);
+
+const HYDRA_SYNONYM_MAP = (() => {
+  const map = new Map();
+  for (const group of HYDRA_SEARCH_SYNONYM_GROUPS) {
+    for (const term of group) {
+      map.set(term, new Set(group));
+    }
+  }
+  return map;
+})();
+
+const DOC_EXTENSIONS = new Set(['pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'markdown', 'pages', 'csv', 'xlsx', 'pptx']);
+const SCRIPT_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'sh', 'bash', 'zsh', 'go', 'rs', 'rb', 'java', 'kt', 'swift', 'c', 'cpp', 'h', 'sql']);
+const MEDIA_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'mp4', 'mov', 'webm', 'mkv', 'mp3', 'wav', 'flac', 'ogg', 'm4a']);
+
+function getPathExtension(logicalPath) {
+  const base = String(logicalPath || '').split('/').pop() || '';
+  const idx = base.lastIndexOf('.');
+  if (idx <= 0 || idx === base.length - 1) return '';
+  return base.slice(idx + 1).toLowerCase();
+}
+
+export function classifyHydraAssetKind(asset = {}) {
+  const explicitKind = String(asset?.metadata?.assetKind || asset?.assetKind || '').trim().toLowerCase();
+  if (HYDRA_ASSET_KINDS.includes(explicitKind)) return explicitKind;
+  const logicalPath = String(asset?.logicalPath || '').trim();
+  const ext = getPathExtension(logicalPath);
+  const category = String(asset?.classificationCategory || asset?.category || '').trim().toLowerCase();
+  const mime = String(asset?.mimeType || '').trim().toLowerCase();
+  const rawTags = Array.isArray(asset?.metadata?.tags) ? asset.metadata.tags.map((t) => String(t).toLowerCase()) : [];
+
+  if (rawTags.includes('repo') || rawTags.includes('folder') || logicalPath.endsWith('/') || (!ext && category === 'git')) {
+    return 'folder_repo';
+  }
+  if (category === 'database') return 'database';
+  if (MEDIA_EXTENSIONS.has(ext) || mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
+    return 'media';
+  }
+  if (SCRIPT_EXTENSIONS.has(ext)) return 'script';
+  if (DOC_EXTENSIONS.has(ext) || mime.includes('pdf') || mime.includes('document') || mime.includes('text/markdown') || mime === 'text/plain') {
+    return 'document';
+  }
+  if (category === 'git') return 'folder_repo';
+  return 'file';
+}
+
+export function deriveHydraAssetTags(asset = {}) {
+  const tags = new Set();
+  const kind = classifyHydraAssetKind(asset);
+  if (kind === 'folder_repo') {
+    tags.add('repo');
+    tags.add('folder');
+  } else {
+    tags.add(kind);
+  }
+  const category = String(asset?.classificationCategory || asset?.category || '').trim().toLowerCase();
+  if (category) tags.add(category);
+
+  const logicalPath = String(asset?.logicalPath || '').trim();
+  const ext = getPathExtension(logicalPath);
+  if (ext) tags.add(ext);
+
+  const segments = logicalPath.split('/').filter(Boolean);
+  for (let i = 0; i < Math.min(segments.length - 1, 3); i += 1) {
+    const clean = segments[i].toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (clean && clean.length >= 2 && clean.length <= 32) tags.add(clean);
+  }
+
+  const rawMetaTags = Array.isArray(asset?.metadata?.tags)
+    ? asset.metadata.tags
+    : Array.isArray(asset?.tags)
+      ? asset.tags
+      : [];
+  for (const raw of rawMetaTags) {
+    const clean = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_.:-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+    if (clean) tags.add(clean);
+  }
+  return Array.from(tags);
+}
+
+/**
+ * Builds a direct, credential-free human-navigable URL for an asset stored on a Hydra shard
+ * (Primary Drive, Cloud Mirror, or Third Physical Mirror).
+ */
+export function buildHydraShardObjectUrl(shard, objectKey = '') {
+  if (!shard || typeof shard !== 'object') return null;
+  const provider = String(shard.provider || '').trim().toLowerCase();
+  const ns = String(shard.targetNamespace || '').trim().replace(/^\/+|\/+$/g, '');
+  const key = String(objectKey || '').trim().replace(/^\/+/, '');
+  const branch = String(shard.metadata?.branch || shard.metadata?.defaultBranch || 'main').trim() || 'main';
+  const publicBaseUrl = typeof shard.metadata?.publicBaseUrl === 'string'
+    ? shard.metadata.publicBaseUrl.trim().replace(/\/+$/, '')
+    : '';
+
+  if (publicBaseUrl) {
+    return key ? `${publicBaseUrl}/${key}` : publicBaseUrl;
+  }
+
+  if (provider === 'github') {
+    if (!ns) return null;
+    return key ? `https://github.com/${ns}/blob/${encodeURIComponent(branch)}/${key}` : `https://github.com/${ns}`;
+  }
+  if (provider === 'gitlab') {
+    if (!ns) return null;
+    return key ? `https://gitlab.com/${ns}/-/blob/${encodeURIComponent(branch)}/${key}` : `https://gitlab.com/${ns}`;
+  }
+  if (provider === 'bitbucket') {
+    if (!ns) return null;
+    return key ? `https://bitbucket.org/${ns}/src/${encodeURIComponent(branch)}/${key}` : `https://bitbucket.org/${ns}`;
+  }
+  if (provider === 'azure_devops') {
+    return ns ? `https://dev.azure.com/${ns}` : null;
+  }
+  if (provider === 'gitea') {
+    const host = String(shard.metadata?.baseUrl || 'https://gitea.com').trim().replace(/\/+$/, '');
+    if (!ns) return null;
+    return key ? `${host}/${ns}/src/branch/${encodeURIComponent(branch)}/${key}` : `${host}/${ns}`;
+  }
+  if (provider === 'backblaze_b2') {
+    if (!ns) return null;
+    return key
+      ? `https://secure.backblaze.com/b2_browse_files.htm?bucket=${encodeURIComponent(ns)}&prefix=${encodeURIComponent(key)}`
+      : `https://secure.backblaze.com/b2_browse_files.htm?bucket=${encodeURIComponent(ns)}`;
+  }
+  if (provider === 'cloudflare_r2') {
+    if (!ns) return null;
+    const accountId = String(shard.metadata?.accountId || ':account').trim();
+    return key
+      ? `https://dash.cloudflare.com/${encodeURIComponent(accountId)}/r2/default/buckets/${encodeURIComponent(ns)}/objects/${encodeURIComponent(key)}`
+      : `https://dash.cloudflare.com/${encodeURIComponent(accountId)}/r2/default/buckets/${encodeURIComponent(ns)}`;
+  }
+  if (provider === 'tigris') {
+    if (!ns) return null;
+    return key
+      ? `https://console.tigris.dev/buckets/${encodeURIComponent(ns)}?prefix=${encodeURIComponent(key)}`
+      : `https://console.tigris.dev/buckets/${encodeURIComponent(ns)}`;
+  }
+  if (provider === 'gcs') {
+    if (!ns) return null;
+    return key
+      ? `https://console.cloud.google.com/storage/browser/_details/${encodeURIComponent(ns)}/${key}`
+      : `https://console.cloud.google.com/storage/browser/${encodeURIComponent(ns)}`;
+  }
+  if (provider === 'aws_s3' || provider === 's3_compatible') {
+    if (!ns) return null;
+    return key
+      ? `https://s3.console.aws.amazon.com/s3/object/${encodeURIComponent(ns)}?prefix=${encodeURIComponent(key)}`
+      : `https://s3.console.aws.amazon.com/s3/buckets/${encodeURIComponent(ns)}`;
+  }
+  if (provider === 'firebase_storage') {
+    return ns ? `https://console.firebase.google.com/project/${encodeURIComponent(ns)}/storage` : null;
+  }
+  if (provider === 'supabase_storage' || provider === 'supabase_db') {
+    const ref = String(shard.metadata?.projectRef || ns || '').trim();
+    return ref ? `https://supabase.com/dashboard/project/${encodeURIComponent(ref)}` : 'https://supabase.com/dashboard';
+  }
+  if (provider === 'atax_remote' || shard.category === 'physical') {
+    const worker = String(shard.workerId || 'local-worker').trim();
+    const base = String(shard.basePath || ns || '').trim().replace(/^\/+|\/+$/g, '');
+    const joined = [base, key].filter(Boolean).join('/');
+    return `atax-remote://${worker}/${joined}`;
+  }
+  return ns ? `hydra://${provider}/${ns}${key ? `/${key}` : ''}` : null;
+}
+
+export function buildHydraAssetLinks(asset, shards = []) {
+  const shardById = new Map((shards || []).filter(Boolean).map((s) => [s.shardId, s]));
+  const makeLink = (role, shardId, objectKey) => {
+    if (!shardId) return null;
+    const shard = shardById.get(shardId);
+    if (!shard) {
+      return {
+        role,
+        shardId,
+        provider: null,
+        label: shardId,
+        objectKey: objectKey || null,
+        url: null,
+      };
+    }
+    return {
+      role,
+      shardId: shard.shardId,
+      provider: shard.provider,
+      label: shard.accountAlias || shard.targetNamespace || shard.provider,
+      targetNamespace: shard.targetNamespace,
+      workerId: shard.workerId || null,
+      objectKey: objectKey || null,
+      url: buildHydraShardObjectUrl(shard, objectKey || ''),
+    };
+  };
+
+  const primary = makeLink('primary', asset?.primaryShardId, asset?.primaryObjectKey);
+  const mirror = makeLink('mirror', asset?.mirrorShardId, asset?.mirrorObjectKey);
+  const physicalMirrors = [];
+  const rawReplicas = Array.isArray(asset?.metadata?.replicas) ? asset.metadata.replicas : [];
+  for (const r of rawReplicas) {
+    if (r && r.role === 'physical_mirror' && r.shardId) {
+      const link = makeLink('physical_mirror', r.shardId, r.objectKey);
+      if (link) physicalMirrors.push(link);
+    }
+  }
+  return { primary, mirror, physicalMirrors };
+}
+
+function tokenizeSearchText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function levenshteinDistance(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array(b.length + 1);
+  const curr = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function buildTrigrams(str) {
+  const clean = `  ${String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}  `;
+  const set = new Set();
+  for (let i = 0; i <= clean.length - 3; i += 1) {
+    set.add(clean.slice(i, i + 3));
+  }
+  return set;
+}
+
+function trigramSimilarity(a, b) {
+  const ta = buildTrigrams(a);
+  const tb = buildTrigrams(b);
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const g of ta) {
+    if (tb.has(g)) inter += 1;
+  }
+  return inter / (ta.size + tb.size - inter);
+}
+
+export function scoreHydraAssetSearchMatch(asset, rawQuery, options = {}) {
+  const query = String(rawQuery || '').trim().toLowerCase();
+  const logicalPath = String(asset?.logicalPath || '').trim();
+  const pathLower = logicalPath.toLowerCase();
+  const fileName = (logicalPath.split('/').pop() || logicalPath).toLowerCase();
+  const tags = deriveHydraAssetTags(asset);
+  const description = String(asset?.metadata?.description || asset?.metadata?.title || '').toLowerCase();
+
+  if (!query) {
+    return { score: 1, matchReasons: ['all'], tags, assetKind: classifyHydraAssetKind(asset) };
+  }
+
+  const reasons = new Set();
+  let bestScore = 0;
+
+  if (pathLower === query || fileName === query) {
+    bestScore = 1.0;
+    reasons.add('exact');
+  } else if (fileName.startsWith(query) || pathLower.startsWith(query)) {
+    bestScore = Math.max(bestScore, 0.94);
+    reasons.add('prefix');
+  } else if (fileName.includes(query)) {
+    bestScore = Math.max(bestScore, 0.88);
+    reasons.add('substring');
+  } else if (pathLower.includes(query) || description.includes(query)) {
+    bestScore = Math.max(bestScore, 0.82);
+    reasons.add('path');
+  }
+
+  const queryTokens = tokenizeSearchText(query);
+  const candidateTokens = Array.from(
+    new Set([
+      ...tokenizeSearchText(fileName),
+      ...tokenizeSearchText(pathLower),
+      ...tokenizeSearchText(description),
+      ...tags,
+    ])
+  );
+
+  if (queryTokens.length > 0 && candidateTokens.length > 0) {
+    let tokenScoreSum = 0;
+    for (const qt of queryTokens) {
+      let bestTokenScore = 0;
+      const qtSyns = HYDRA_SYNONYM_MAP.get(qt) || null;
+      for (const ct of candidateTokens) {
+        if (ct === qt) {
+          bestTokenScore = Math.max(bestTokenScore, 1.0);
+          reasons.add(tags.includes(ct) ? 'tag' : 'exact');
+        } else if (ct.startsWith(qt) || qt.startsWith(ct)) {
+          bestTokenScore = Math.max(bestTokenScore, 0.86);
+          reasons.add('prefix');
+        } else if (qtSyns && qtSyns.has(ct)) {
+          bestTokenScore = Math.max(bestTokenScore, 0.84);
+          reasons.add('similarity');
+        } else if (qt.length >= 3 && ct.length >= 3) {
+          const dist = levenshteinDistance(qt, ct);
+          const maxLen = Math.max(qt.length, ct.length);
+          const sim = 1 - dist / maxLen;
+          if (sim >= 0.65) {
+            bestTokenScore = Math.max(bestTokenScore, sim * 0.9);
+            reasons.add('fuzzy');
+          }
+        }
+      }
+      tokenScoreSum += bestTokenScore;
+    }
+    const avgTokenScore = tokenScoreSum / queryTokens.length;
+    bestScore = Math.max(bestScore, avgTokenScore * 0.92);
+  }
+
+  // Trigram similarity for typo-tolerant similarity search across filename & path
+  const triFile = trigramSimilarity(query, fileName);
+  const triPath = trigramSimilarity(query, `${pathLower} ${tags.join(' ')} ${description}`);
+  const triMax = Math.max(triFile, triPath);
+  if (triMax >= 0.25) {
+    bestScore = Math.max(bestScore, Math.min(0.89, triMax * 1.15));
+    reasons.add('similarity');
+  }
+
+  return {
+    score: Number(Math.max(0, Math.min(1, bestScore)).toFixed(4)),
+    matchReasons: Array.from(reasons),
+    tags,
+    assetKind: classifyHydraAssetKind(asset),
+  };
+}
+
+export function searchHydraAssets(assets = [], shards = [], options = {}) {
+  const query = String(options.query || '').trim();
+  const category = options.category ? String(options.category).trim().toLowerCase() : null;
+  const shardId = options.shardId ? String(options.shardId).trim() : null;
+  const requiredTags = Array.isArray(options.tags)
+    ? options.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const includeDeleted = Boolean(options.includeDeleted);
+  const minScore = Number.isFinite(Number(options.minScore)) ? Number(options.minScore) : (query ? 0.28 : 0);
+  const limit = Number.isFinite(Number(options.limit)) && Number(options.limit) > 0
+    ? Math.min(200, Math.floor(Number(options.limit)))
+    : 50;
+
+  const matches = [];
+  for (const asset of assets || []) {
+    if (!asset) continue;
+    if (!includeDeleted && asset.protectionStatus === 'tombstoned') continue;
+    if (category && asset.classificationCategory !== category) continue;
+    if (shardId && asset.primaryShardId !== shardId && asset.mirrorShardId !== shardId) continue;
+
+    const scored = scoreHydraAssetSearchMatch(asset, query, options);
+    if (requiredTags.length > 0 && !requiredTags.every((t) => scored.tags.includes(t))) continue;
+    if (scored.score < minScore) continue;
+
+    const links = buildHydraAssetLinks(asset, shards);
+    matches.push({
+      asset,
+      assetId: asset.assetId,
+      logicalPath: asset.logicalPath,
+      classificationCategory: asset.classificationCategory,
+      assetKind: scored.assetKind,
+      tags: scored.tags,
+      score: scored.score,
+      matchReasons: scored.matchReasons,
+      links,
+      primaryUrl: links.primary?.url || null,
+      mirrorUrl: links.mirror?.url || null,
+    });
+  }
+
+  matches.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return String(a.logicalPath).localeCompare(String(b.logicalPath));
+  });
+
+  return matches.slice(0, limit);
 }

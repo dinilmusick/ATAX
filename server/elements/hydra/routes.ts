@@ -207,6 +207,14 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, accounts, byCategory });
     }
 
+    if ((url.pathname === '/api/hydra/drive' || /^\/api\/hydra\/drives\/[^/]+$/.test(url.pathname)) && method === 'DELETE') {
+      await runtime.service.deleteDrive(owner);
+      return safeResponse(409, {
+        error: 'Cannot delete mandatory Primary Hydrive.',
+        code: 'MANDATORY_PRIMARY_DRIVE',
+      });
+    }
+
     if (url.pathname === '/api/hydra/config' && (method === 'PUT' || method === 'PATCH')) {
       const body = await parseJsonBody(request);
       assertNoHydraCredentials(body, 'Hydrive config request');
@@ -215,8 +223,34 @@ export async function dispatchHydraRequest(
         syncScheduleMode: typeof body.syncScheduleMode === 'string' ? (body.syncScheduleMode as any) : undefined,
         syncIntervalMinutes: body.syncIntervalMinutes !== undefined ? Number(body.syncIntervalMinutes) : undefined,
         tombstoneRetentionDays: body.tombstoneRetentionDays !== undefined ? Number(body.tombstoneRetentionDays) : undefined,
+        autoBackupEnabled: typeof body.autoBackupEnabled === 'boolean' ? body.autoBackupEnabled : undefined,
       });
       return safeResponse(200, { ok: true, drive });
+    }
+
+    if (url.pathname === '/api/hydra/links' && method === 'GET') {
+      const linkState = await runtime.service.syncAnalogousShardLinks(owner);
+      return safeResponse(200, { ok: true, ...linkState });
+    }
+
+    if (url.pathname === '/api/hydra/capacity-parity' && method === 'GET') {
+      const capacityParity = await runtime.service.getCapacityParity(owner);
+      return safeResponse(200, { ok: true, capacityParity });
+    }
+
+    if (url.pathname === '/api/hydra/links/replicate' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra linked replication request');
+      const result = await runtime.service.replicateLinkedMutation(owner, {
+        primaryShardId: String(body.primaryShardId || '').trim(),
+        logicalPath: String(body.logicalPath || '').trim(),
+        operation: body.operation === 'delete' ? 'delete' : 'write',
+        content: typeof body.content === 'string' ? body.content : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      return safeResponse(200, { ok: true, ...result });
     }
 
     if (url.pathname === '/api/hydra/shards' && method === 'POST') {
@@ -256,6 +290,29 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, classification });
     }
 
+    if (url.pathname === '/api/hydra/assets/search' && method === 'GET') {
+      const query = url.searchParams.get('q') ?? url.searchParams.get('query') ?? '';
+      const category = url.searchParams.get('category') as any;
+      const shardId = url.searchParams.get('shardId') || null;
+      const rawTags = url.searchParams.get('tags') || '';
+      const tags = rawTags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
+      const limitParam = url.searchParams.get('limit');
+      const limit = limitParam ? Number(limitParam) : undefined;
+      const result = await runtime.service.searchAssets(owner, {
+        query,
+        category: category || null,
+        shardId,
+        tags,
+        includeDeleted,
+        limit,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
     if (url.pathname === '/api/hydra/assets' && method === 'GET') {
       const category = url.searchParams.get('category') as any;
       const pathPrefix = url.searchParams.get('pathPrefix');
@@ -293,6 +350,8 @@ export async function dispatchHydraRequest(
         targetShardId: typeof body.targetShardId === 'string' ? body.targetShardId : null,
         structuredRecord: body.structuredRecord === true,
         tableName: typeof body.tableName === 'string' ? body.tableName : null,
+        tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
         requireVerifiedCapacity: Boolean(body.requireVerifiedCapacity),
       });
@@ -302,6 +361,12 @@ export async function dispatchHydraRequest(
     const assetRestoreMatch = /^\/api\/hydra\/assets\/([^/]+)\/restore$/.exec(url.pathname);
     if (assetRestoreMatch && method === 'POST') {
       const result = await runtime.service.restoreAsset(owner, decodeURIComponent(assetRestoreMatch[1]));
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    const assetHealMatch = /^\/api\/hydra\/assets\/([^/]+)\/heal$/.exec(url.pathname);
+    if (assetHealMatch && method === 'POST') {
+      const result = await runtime.service.healAsset(owner, decodeURIComponent(assetHealMatch[1]));
       return safeResponse(200, { ok: true, ...result });
     }
 

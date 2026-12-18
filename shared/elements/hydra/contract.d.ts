@@ -1,6 +1,6 @@
 export type HydraCategory = 'git' | 'bucket' | 'database' | 'physical';
-export type HydraDriveOperation = 'overview' | 'read' | 'write' | 'list' | 'delete' | 'restore' | 'sync';
-export type HydraLayoutRole = 'primary' | 'mirror';
+export type HydraDriveOperation = 'overview' | 'read' | 'write' | 'list' | 'search' | 'delete' | 'restore' | 'sync';
+export type HydraLayoutRole = 'primary' | 'mirror' | 'physical_mirror';
 export type HydraSyncScheduleMode = 'manual' | 'daily' | 'three_times_daily' | 'custom';
 export type HydraHealthStatus = 'healthy' | 'degraded' | 'offline' | 'error' | 'unknown';
 export type HydraCapacityStatus = 'verified' | 'unknown' | 'stale' | 'error';
@@ -189,3 +189,191 @@ export function mapLogicalPathToBackendKey(input: {
 }): HydraBackendKeyMapping;
 export function resolveScheduleIntervalMinutes(scheduleMode: HydraSyncScheduleMode, customMinutes?: number): number | null;
 export function computeNextSyncAt(scheduleMode: HydraSyncScheduleMode, customMinutes?: number, fromDate?: Date): string | null;
+
+export interface HydraMandatoryMirrorCompliance {
+  primaryDriveRequired: boolean;
+  primaryDriveDeletable: boolean;
+  mirrorRequired: boolean;
+  hasPrimaryShards: boolean;
+  hasMirrorShards: boolean;
+  providerIndependent: boolean;
+  primaryCategories: HydraCategory[];
+  coveredMirrorCategories: HydraCategory[];
+  missingMirrorCategories: HydraCategory[];
+  compliant: boolean;
+  warnings: Array<{ code: string; severity: 'warning' | 'error'; message: string; category?: HydraCategory }>;
+}
+
+export const HYDRA_PRIMARY_DRIVE_ALIAS: 'primary';
+export const HYDRA_MANDATORY_INVARIANTS: {
+  readonly primaryDriveRequired: true;
+  readonly primaryDriveDeletable: false;
+  readonly mirrorRequired: true;
+  readonly workflowDefaultDrive: 'primary';
+};
+export function resolveMandatoryDriveAlias(driveId?: string | null): string;
+export function evaluateMandatoryMirrorCompliance(
+  primaryShards?: Partial<HydraShardRecord>[],
+  mirrorShards?: Partial<HydraShardRecord>[]
+): HydraMandatoryMirrorCompliance;
+
+export interface HydraAutoBackupPolicy {
+  readonly enabled: true;
+  readonly mandatory: true;
+  readonly default: true;
+  readonly deterministic: true;
+  readonly mode: 'automatic_deterministic';
+  readonly direction: 'primary_to_mirror_analogous';
+}
+
+export interface HydraAnalogousShardLink {
+  linkId: string;
+  driveId: string;
+  category: HydraCategory;
+  primaryShardId: string;
+  primaryProvider: string;
+  primaryAccountAlias: string | null;
+  mirrorShardId: string;
+  mirrorProvider: string;
+  mirrorAccountAlias: string | null;
+  autoReplicate: true;
+  replicationMode: 'automatic_deterministic';
+  isMandatory: true;
+  status: 'active' | 'degraded' | 'pending_mirror';
+}
+
+export interface HydraDeterministicLinkageReport {
+  policy: HydraAutoBackupPolicy;
+  links: HydraAnalogousShardLink[];
+  unlinkedPrimaryShards: Array<{
+    shardId: string;
+    category: HydraCategory;
+    provider: string;
+    accountAlias: string | null;
+    reason: string;
+  }>;
+  fullyLinked: boolean;
+}
+
+export const HYDRA_AUTO_BACKUP_POLICY: HydraAutoBackupPolicy;
+export function computeDeterministicAnalogousLinks(
+  primaryShards?: Partial<HydraShardRecord>[],
+  mirrorShards?: Partial<HydraShardRecord>[],
+  driveId?: string
+): HydraDeterministicLinkageReport;
+export function resolveLinkedMirrorShard(
+  primaryShard: Partial<HydraShardRecord> | null | undefined,
+  mirrorShards?: Partial<HydraShardRecord>[],
+  existingLinks?: Array<{ primaryShardId: string; mirrorShardId: string; category: HydraCategory }>
+): HydraShardRecord | null;
+
+
+export interface HydraMirrorAccountRecommendation {
+  provider: string;
+  label: string;
+  freeTierGb: number;
+  freeTierBytes: number;
+  accountsNeeded: number;
+  addedCapacityGb: number;
+}
+
+export interface HydraCapacityParityAlert {
+  code: string;
+  severity: 'warning' | 'error';
+  category?: HydraCategory;
+  shardIds?: string[];
+  primaryCapacityGb?: number;
+  mirrorCapacityGb?: number;
+  deficitGb?: number;
+  deficitBytes?: number;
+  recommendedAccountAdditions?: HydraMirrorAccountRecommendation[];
+  message: string;
+}
+
+export interface HydraCategoryCapacityParity {
+  category: HydraCategory;
+  primaryShardCount: number;
+  mirrorShardCount: number;
+  primaryCapacityBytes: number;
+  primaryCapacityGb: number;
+  mirrorCapacityBytes: number;
+  mirrorCapacityGb: number;
+  deficitBytes: number;
+  deficitGb: number;
+  parityMet: boolean;
+  capacitySource: string;
+  recommendedAccountAdditions: HydraMirrorAccountRecommendation[];
+}
+
+export interface HydraMirrorCapacityParityReport {
+  parityMet: boolean;
+  totalPrimaryBytes: number;
+  totalPrimaryGb: number;
+  totalMirrorBytes: number;
+  totalMirrorGb: number;
+  totalDeficitBytes: number;
+  totalDeficitGb: number;
+  categories: Record<string, HydraCategoryCapacityParity>;
+  thirdMirror: {
+    role: 'physical_mirror';
+    configured: boolean;
+    shardCount: number;
+    workerIds: string[];
+    capacityBytes: number | null;
+    capacityGb: number | null;
+  };
+  alerts: HydraCapacityParityAlert[];
+}
+
+export function getHydraProviderFreeTierBytes(rawProvider: string): number | null;
+export function evaluateHydraMirrorCapacityParity(
+  primaryShards?: HydraShardRecord[],
+  mirrorShards?: HydraShardRecord[],
+  physicalMirrorShards?: HydraShardRecord[]
+): HydraMirrorCapacityParityReport;
+
+export declare const HYDRA_ASSET_KINDS: readonly ['folder_repo', 'document', 'script', 'media', 'database', 'file'];
+export type HydraAssetKind = (typeof HYDRA_ASSET_KINDS)[number];
+export interface HydraShardObjectLink {
+  role: HydraLayoutRole;
+  shardId: string;
+  provider: string | null;
+  label: string;
+  targetNamespace?: string;
+  workerId?: string | null;
+  objectKey: string | null;
+  url: string | null;
+}
+export interface HydraAssetLinks {
+  primary: HydraShardObjectLink | null;
+  mirror: HydraShardObjectLink | null;
+  physicalMirrors: HydraShardObjectLink[];
+}
+export interface HydraAssetSearchHit {
+  asset: Record<string, unknown>;
+  assetId: string;
+  logicalPath: string;
+  classificationCategory: HydraCategory;
+  assetKind: HydraAssetKind;
+  tags: string[];
+  score: number;
+  matchReasons: string[];
+  links: HydraAssetLinks;
+  primaryUrl: string | null;
+  mirrorUrl: string | null;
+}
+export declare function classifyHydraAssetKind(asset?: Record<string, unknown>): HydraAssetKind;
+export declare function deriveHydraAssetTags(asset?: Record<string, unknown>): string[];
+export declare function buildHydraShardObjectUrl(shard: Record<string, unknown> | null, objectKey?: string): string | null;
+export declare function buildHydraAssetLinks(asset: Record<string, unknown>, shards?: Record<string, unknown>[]): HydraAssetLinks;
+export declare function scoreHydraAssetSearchMatch(asset: Record<string, unknown>, rawQuery: string, options?: Record<string, unknown>): {
+  score: number;
+  matchReasons: string[];
+  tags: string[];
+  assetKind: HydraAssetKind;
+};
+export declare function searchHydraAssets(
+  assets?: Record<string, unknown>[],
+  shards?: Record<string, unknown>[],
+  options?: { query?: string; category?: string | null; shardId?: string | null; tags?: string[]; includeDeleted?: boolean; minScore?: number; limit?: number }
+): HydraAssetSearchHit[];

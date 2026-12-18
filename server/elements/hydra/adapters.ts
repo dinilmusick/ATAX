@@ -412,14 +412,52 @@ export function resolveVaultTokenFromEnv(
     return env.BITBUCKET_TOKEN || null;
   }
   if (norm === 'cloudflare_r2') {
+    if (alias && env[`CF_R2_SECRET_ACCESS_KEY_${alias}`]) return env[`CF_R2_SECRET_ACCESS_KEY_${alias}`] || null;
     if (alias && env[`CF_KEY_${alias}`]) return env[`CF_KEY_${alias}`] || null;
-    return env.CLOUDFLARE_API_TOKEN || null;
+    return env.CF_R2_SECRET_ACCESS_KEY || env.CLOUDFLARE_API_TOKEN || null;
   }
   if (norm === 'backblaze_b2') {
     if (alias && env[`BACKBLAZE_B2_KEY_${alias}`]) return env[`BACKBLAZE_B2_KEY_${alias}`] || null;
     return env.BACKBLAZE_B2_KEY || null;
   }
   return null;
+}
+
+export interface CloudflareR2BucketCredentials {
+  accountId: string | null;
+  accessKeyId: string | null;
+  secretAccessKey: string | null;
+  bucketName: string | null;
+  endpoint: string | null;
+  jurisdiction: string;
+  apiToken: string | null;
+  configured: boolean;
+}
+
+export function resolveCloudflareR2CredentialsFromEnv(
+  accountAlias: string | null,
+  env: Record<string, string | undefined>
+): CloudflareR2BucketCredentials {
+  const alias = (accountAlias || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+  const accountId = (alias ? env[`CLOUDFLARE_ACCOUNT_ID_${alias}`] : undefined) || env.CLOUDFLARE_ACCOUNT_ID || null;
+  const accessKeyId = (alias ? env[`CF_R2_ACCESS_KEY_ID_${alias}`] : undefined) || env.CF_R2_ACCESS_KEY_ID || null;
+  const secretAccessKey = (alias ? env[`CF_R2_SECRET_ACCESS_KEY_${alias}`] : undefined) || env.CF_R2_SECRET_ACCESS_KEY || null;
+  const bucketName = (alias ? env[`CF_R2_BUCKET_${alias}`] : undefined) || env.CF_R2_BUCKET || null;
+  const jurisdiction = ((alias ? env[`CF_R2_JURISDICTION_${alias}`] : undefined) || env.CF_R2_JURISDICTION || 'default').trim().toLowerCase() || 'default';
+  const explicitEndpoint = (alias ? env[`CF_R2_ENDPOINT_${alias}`] : undefined) || env.CF_R2_ENDPOINT || null;
+  const jurSegment = jurisdiction !== 'default' ? `.${jurisdiction}` : '';
+  const endpoint = explicitEndpoint || (accountId ? `https://${accountId}${jurSegment}.r2.cloudflarestorage.com` : null);
+  const apiToken = (alias ? env[`CF_KEY_${alias}`] : undefined) || env.CLOUDFLARE_API_TOKEN || null;
+  return {
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    bucketName,
+    endpoint,
+    jurisdiction,
+    apiToken,
+    configured: Boolean(accessKeyId && secretAccessKey && endpoint),
+  };
 }
 
 export class LiveGitHydraAdapter implements HydraShardAdapter {
