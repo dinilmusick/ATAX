@@ -1083,6 +1083,16 @@ export interface HydraServiceOptions {
   discoverRemoteWorkers?: () => Promise<HydraRemoteWorkerOption[]>;
 }
 
+export interface HydraReplicaEntry {
+  shardId: string;
+  role: HydraLayoutRole;
+  provider: string;
+  objectKey: string;
+  sha256Checksum: string;
+  sizeBytes: number;
+  verifiedAt: string;
+}
+
 export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
@@ -1370,7 +1380,7 @@ export class HydraService {
       normalizeVolumePath(input.logicalPath, { allowEmpty: false })
     );
     if (existing) {
-      await this.deleteAsset(ownerSubject, existing.assetId, input.reason || 'linked_primary_mutation');
+      await this.deleteAsset(ownerSubject, existing.assetId, { reason: input.reason || 'linked_primary_mutation' });
     }
     return {
       replicated: Boolean(mirrorShard),
@@ -1751,6 +1761,19 @@ export class HydraService {
     return fits[0];
   }
 
+  private extractReplicas(asset: HydraAssetRecord): HydraReplicaEntry[] {
+    const raw = (asset.metadata as Record<string, unknown> | undefined)?.hydraReplicas;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (r): r is HydraReplicaEntry =>
+        Boolean(r) &&
+        typeof r === 'object' &&
+        typeof (r as any).shardId === 'string' &&
+        typeof (r as any).objectKey === 'string' &&
+        typeof (r as any).sha256Checksum === 'string'
+    );
+  }
+
   async writeAsset(
     ownerSubject: string,
     input: {
@@ -1771,6 +1794,8 @@ export class HydraService {
     degraded: boolean;
     replication: HydraReplicationRecord;
     idempotentHit: boolean;
+    replicas?: HydraReplicaEntry[];
+    replicaCount?: number;
   }> {
     const safePath = normalizeVolumePath(input.logicalPath, { allowEmpty: false });
     const bytes =
@@ -1997,6 +2022,103 @@ export class HydraService {
       }
     }
 
+    const verifiedReplicas: HydraReplicaEntry[] = [
+      {
+        shardId: primaryShard.shardId,
+        role: 'primary',
+        provider: primaryShard.provider,
+        objectKey: primaryWrite.objectKey,
+        sha256Checksum: sha256,
+        sizeBytes: bytes.byteLength,
+        verifiedAt: primaryVerify.verifiedAt,
+      },
+    ];
+    let effectiveMirrorShardId: string | null = mirrorShard?.shardId || null;
+    if (mirrorShard && mirrorVerifiedAt && mirrorObjectKey) {
+      verifiedReplicas.push({
+        shardId: mirrorShard.shardId,
+        role: 'mirror',
+        provider: mirrorShard.provider,
+        objectKey: mirrorObjectKey,
+        sha256Checksum: sha256,
+        sizeBytes: bytes.byteLength,
+        verifiedAt: mirrorVerifiedAt,
+      });
+    }
+
+    // Hydra Multi-Head Fan-Out: replicate to all additional healthy mirror shards
+    // and up to 2 additional healthy primary shards in the same category so data cannot be lost.
+    const extraMirrorTargets = shards
+      .filter(
+        (s) =>
+          s.role === 'mirror' &&
+          s.category === classification.category &&
+          s.shardId !== mirrorShard?.shardId &&
+          s.enabled &&
+          s.writable &&
+          s.healthStatus === 'healthy' &&
+          (s.capacityStatus !== 'verified' ||
+            s.quotaAvailableBytes === null ||
+            s.quotaAvailableBytes >= bytes.byteLength)
+      )
+      .sort((a, b) => a.priority - b.priority);
+
+    const extraPrimaryTargets = shards
+      .filter(
+        (s) =>
+          s.role === 'primary' &&
+          s.category === classification.category &&
+          s.shardId !== primaryShard.shardId &&
+          s.enabled &&
+          s.writable &&
+          s.healthStatus === 'healthy' &&
+          (s.capacityStatus !== 'verified' ||
+            s.quotaAvailableBytes === null ||
+            s.quotaAvailableBytes >= bytes.byteLength)
+      )
+      .sort((a, b) => a.priority - b.priority)
+      .slice(0, 2);
+
+    for (const extraShard of [...extraMirrorTargets, ...extraPrimaryTargets]) {
+      try {
+        const extraWrite = await adapter.writeObject({
+          shard: extraShard,
+          logicalPath: safePath,
+          content: bytes,
+          mimeType: input.mimeType,
+          expectedSha256: sha256,
+          idempotencyKey: input.idempotencyKey,
+        });
+        const extraVerify = await adapter.verifyObject(
+          extraShard,
+          extraWrite.objectKey,
+          sha256,
+          bytes.byteLength
+        );
+        if (extraVerify.exists && extraVerify.checksumMatches && extraVerify.sizeMatches) {
+          verifiedReplicas.push({
+            shardId: extraShard.shardId,
+            role: extraShard.role,
+            provider: extraShard.provider,
+            objectKey: extraWrite.objectKey,
+            sha256Checksum: sha256,
+            sizeBytes: bytes.byteLength,
+            verifiedAt: extraVerify.verifiedAt,
+          });
+          // If the preferred linked mirror failed, promote a verified fallback mirror head
+          if (extraShard.role === 'mirror' && (!mirrorVerifiedAt || !mirrorObjectKey)) {
+            effectiveMirrorShardId = extraShard.shardId;
+            mirrorObjectKey = extraWrite.objectKey;
+            mirrorVerifiedAt = extraVerify.verifiedAt;
+            mirrorErrorCode = null;
+            mirrorErrorMessage = null;
+          }
+        }
+      } catch {
+        // Non-fatal on bonus Hydra heads; healAsset / runSync will regrow them when healthy
+      }
+    }
+
     const isProtected = Boolean(mirrorVerifiedAt && mirrorObjectKey);
     const assetRecord = await this.store.saveAsset({
       assetId: existingAsset?.assetId || makeId('hast'),
@@ -2015,7 +2137,7 @@ export class HydraService {
       primaryShardId: primaryShard.shardId,
       primaryObjectKey: primaryWrite.objectKey,
       primaryVerifiedAt: primaryVerify.verifiedAt,
-      mirrorShardId: mirrorShard?.shardId || null,
+      mirrorShardId: effectiveMirrorShardId,
       mirrorObjectKey,
       mirrorVerifiedAt,
       version: (existingAsset?.version || 0) + 1,
@@ -2023,6 +2145,8 @@ export class HydraService {
       metadata: {
         ...(existingAsset?.metadata || {}),
         cloudAllowed: classification.cloudAllowed,
+        hydraReplicas: verifiedReplicas,
+        hydraReplicaCount: verifiedReplicas.length,
       },
       createdAt: existingAsset?.createdAt || now,
       updatedAt: now,
@@ -2035,7 +2159,7 @@ export class HydraService {
       assetId: assetRecord.assetId,
       ownerSubject,
       sourceShardId: primaryShard.shardId,
-      targetShardId: mirrorShard?.shardId || null,
+      targetShardId: effectiveMirrorShardId,
       operation: 'write',
       status: isProtected ? 'verified' : 'retrying',
       expectedChecksum: sha256,
@@ -2050,6 +2174,8 @@ export class HydraService {
       checkpoint: {
         primaryVerified: true,
         mirrorVerified: isProtected,
+        replicaCount: verifiedReplicas.length,
+        replicaShardIds: verifiedReplicas.map((r) => r.shardId),
       },
       startedAt: now,
       completedAt: isProtected ? now : null,
@@ -2063,6 +2189,8 @@ export class HydraService {
       degraded: !isProtected,
       replication,
       idempotentHit: false,
+      replicas: verifiedReplicas,
+      replicaCount: verifiedReplicas.length,
     };
   }
 
