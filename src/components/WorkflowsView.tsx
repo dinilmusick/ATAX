@@ -24,6 +24,8 @@ import {
   ArrowUpRight,
   BookOpen,
   Box,
+  Brain,
+  Flame,
   Check,
   ChevronRight,
   Cpu,
@@ -82,9 +84,15 @@ import {
   CapabilityAspectNode,
   CapabilityWorkflowNode,
   SubWorkflowCallNode,
+  BrainContextWorkflowNode,
+  FernaFurnaceWorkflowNode,
   HydraDriveWorkflowNode,
   StorageVolumeWorkflowNode,
+  TerraBurrowWorkflowNode,
+  type BrainContextWorkflowNodeData,
+  type FernaFurnaceWorkflowNodeData,
   type HydraDriveWorkflowNodeData,
+  type TerraBurrowWorkflowNodeData,
 } from './WorkflowNodes';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import {
@@ -154,6 +162,9 @@ const WORKFLOW_NODE_TYPES: NodeTypes = {
   capabilityAspectNode: CapabilityAspectNode,
   subWorkflowNode: SubWorkflowCallNode,
   hydraDriveNode: HydraDriveWorkflowNode,
+  fernaFurnaceNode: FernaFurnaceWorkflowNode,
+  terraBurrowNode: TerraBurrowWorkflowNode,
+  brainContextNode: BrainContextWorkflowNode,
   storageVolumeNode: StorageVolumeWorkflowNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
@@ -431,6 +442,104 @@ function WorkflowCanvas({
     };
     setHydraDriveNodes((prev) => [...prev, newNode]);
   }, [hydraDriveNodes.length]);
+
+  const [fernaFurnaceNodes, setFernaFurnaceNodes] = useState<Array<FernaFurnaceWorkflowNodeData & { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(`atax_wf_ferna_nodes_${workflow.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(`atax_wf_ferna_nodes_${workflow.id}`, JSON.stringify(fernaFurnaceNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [fernaFurnaceNodes, workflow.id]);
+  const handleAddFernaFurnaceNode = useCallback(() => {
+    const idx = fernaFurnaceNodes.length;
+    setFernaFurnaceNodes((prev) => [
+      ...prev,
+      {
+        id: `ferna_${Date.now().toString(36)}`,
+        label: idx === 0 ? 'Ferna Furnace' : `Ferna Furnace #${idx + 1}`,
+        furnaceName: '',
+        operation: 'run',
+        command: '',
+        x: 580 + (idx % 3) * 340,
+        y: 220 + Math.floor(idx / 3) * 220,
+      },
+    ]);
+  }, [fernaFurnaceNodes.length]);
+
+  const [terraBurrowNodes, setTerraBurrowNodes] = useState<Array<TerraBurrowWorkflowNodeData & { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(`atax_wf_terra_nodes_${workflow.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(`atax_wf_terra_nodes_${workflow.id}`, JSON.stringify(terraBurrowNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [terraBurrowNodes, workflow.id]);
+  const handleAddTerraBurrowNode = useCallback(() => {
+    const idx = terraBurrowNodes.length;
+    setTerraBurrowNodes((prev) => [
+      ...prev,
+      {
+        id: `terra_${Date.now().toString(36)}`,
+        label: idx === 0 ? 'Terra Burrow' : `Terra Burrow #${idx + 1}`,
+        burrowName: '',
+        operation: 'deploy',
+        x: 920 + (idx % 3) * 340,
+        y: 220 + Math.floor(idx / 3) * 220,
+      },
+    ]);
+  }, [terraBurrowNodes.length]);
+
+  const [brainContextNodes, setBrainContextNodes] = useState<Array<BrainContextWorkflowNodeData & { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(`atax_wf_brain_nodes_${workflow.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(`atax_wf_brain_nodes_${workflow.id}`, JSON.stringify(brainContextNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [brainContextNodes, workflow.id]);
+  const handleAddBrainContextNode = useCallback(() => {
+    const idx = brainContextNodes.length;
+    setBrainContextNodes((prev) => [
+      ...prev,
+      {
+        id: `brain_${Date.now().toString(36)}`,
+        label: idx === 0 ? 'Brain Context' : `Brain Context #${idx + 1}`,
+        brainId: '',
+        operation: 'get_context',
+        query: '',
+        x: 240 + (idx % 3) * 340,
+        y: 440 + Math.floor(idx / 3) * 220,
+      },
+    ]);
+  }, [brainContextNodes.length]);
   const [splitDialog, setSplitDialog] = useState<PendingSplitDialog | null>(null);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -774,6 +883,51 @@ function WorkflowCanvas({
         },
       });
     }
+    for (const fn of fernaFurnaceNodes) {
+      list.push({
+        id: fn.id,
+        type: 'fernaFurnaceNode',
+        position: { x: fn.x, y: fn.y },
+        data: {
+          ...fn,
+          onUpdateNode: (patch: Partial<FernaFurnaceWorkflowNodeData>) => {
+            setFernaFurnaceNodes((prev) =>
+              prev.map((item) => (item.id === fn.id ? { ...item, ...patch } : item))
+            );
+          },
+        },
+      });
+    }
+    for (const tn of terraBurrowNodes) {
+      list.push({
+        id: tn.id,
+        type: 'terraBurrowNode',
+        position: { x: tn.x, y: tn.y },
+        data: {
+          ...tn,
+          onUpdateNode: (patch: Partial<TerraBurrowWorkflowNodeData>) => {
+            setTerraBurrowNodes((prev) =>
+              prev.map((item) => (item.id === tn.id ? { ...item, ...patch } : item))
+            );
+          },
+        },
+      });
+    }
+    for (const bn of brainContextNodes) {
+      list.push({
+        id: bn.id,
+        type: 'brainContextNode',
+        position: { x: bn.x, y: bn.y },
+        data: {
+          ...bn,
+          onUpdateNode: (patch: Partial<BrainContextWorkflowNodeData>) => {
+            setBrainContextNodes((prev) =>
+              prev.map((item) => (item.id === bn.id ? { ...item, ...patch } : item))
+            );
+          },
+        },
+      });
+    }
     for (const sw of subWorkflowNodes) {
       const pos = scopePos[sw.id] || { x: sw.x, y: sw.y };
       const targetWorkflow = workflowsById.get(sw.targetWorkflowId);
@@ -874,6 +1028,9 @@ function WorkflowCanvas({
     stickyNotes,
     subWorkflowNodes,
     hydraDriveNodes,
+    fernaFurnaceNodes,
+    terraBurrowNodes,
+    brainContextNodes,
     workflow.id,
     workflow.status,
     workflowsById,
@@ -1672,6 +1829,24 @@ function WorkflowCanvas({
             onClick={handleAddHydraDriveNode}
           >
             <HardDrive className="w-4 h-4 text-[#F59E0B]" />
+          </IconButton>
+          <IconButton
+            label="Add Ferna Furnace Node"
+            onClick={handleAddFernaFurnaceNode}
+          >
+            <Flame className="w-4 h-4 text-[#FB923C]" />
+          </IconButton>
+          <IconButton
+            label="Add Terra Burrow Node"
+            onClick={handleAddTerraBurrowNode}
+          >
+            <Globe className="w-4 h-4 text-[#10B981]" />
+          </IconButton>
+          <IconButton
+            label="Add Brain Context Node"
+            onClick={handleAddBrainContextNode}
+          >
+            <Brain className="w-4 h-4 text-[#A855F7]" />
           </IconButton>
           <IconButton
             label="Add Multi-In Selector"
