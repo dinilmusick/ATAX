@@ -1113,6 +1113,10 @@ export function createCapabilityWorkflowService({
     prehydratedOutputs = null,
     _depth = 0,
     _visitedSubworkflows = new Set(),
+    _budgetTracker = null,
+    _abortSignal = null,
+    _callProvenanceParent = null,
+    _callChain = [],
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
     if (_depth > MAX_SUBWORKFLOW_DEPTH) {
@@ -1145,16 +1149,60 @@ export function createCapabilityWorkflowService({
       throw err;
     }
 
+    if (_abortSignal?.aborted) {
+      const err = new Error('Workflow execution was cancelled before start.');
+      err.code = 'RUN_CANCELLED';
+      throw err;
+    }
+
+    const effectiveMaxDepth = Math.min(
+      Number.isInteger(workflow.definition.policy?.maxDepth)
+        ? workflow.definition.policy.maxDepth
+        : MAX_SUBWORKFLOW_DEPTH,
+      MAX_SUBWORKFLOW_DEPTH
+    );
+    const effectiveMaxTotalNodes = Number.isInteger(workflow.definition.policy?.maxTotalNodes)
+      ? workflow.definition.policy.maxTotalNodes
+      : MAX_TOTAL_EXECUTION_NODES;
+
+    const budgetTracker = _budgetTracker || createExecutionBudgetTracker({
+      maxDepth: effectiveMaxDepth,
+      maxTotalNodes: effectiveMaxTotalNodes,
+      runTimeoutMs: Math.min(Math.max(Number(timeoutMs) || DEFAULT_RUN_TIMEOUT_MS, 500), 300_000),
+      startedAtMs: Date.now(),
+    });
+    budgetTracker.checkDepth(_depth);
+
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: workflow.definition });
+    const knownWorkflowsById = await loadTransitiveWorkflowGraph({
+      db,
+      principal,
+      rootDefinition: workflow.definition,
+      selfWorkflowId: workflow.id,
+      nowMs,
+    });
     const validation = validateWorkflowDefinition(workflow.definition, {
       endpointResolver,
+      adapterRegistry,
+      knownWorkflowsById,
       selfWorkflowId: workflow.id,
+      maxSubworkflowDepth: Math.max(1, budgetTracker.maxDepth - _depth),
+      maxTotalNodes: budgetTracker.maxTotalNodes,
     });
     if (!validation.valid) {
       const err = new Error(`Workflow validation failed: ${validation.errors.join(' ')}`);
-      err.code = 'VALIDATION_FAILED';
+      err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
       err.validation = validation;
       throw err;
+    }
+
+    if (isObj(workflow.definition.inputSchema)) {
+      const inputCheck = validateValueAgainstPortSchema(inputs, workflow.definition.inputSchema, 'inputs');
+      if (!inputCheck.valid) {
+        const err = new Error(`Workflow input schema validation failed: ${inputCheck.errors.join(' ')}`);
+        err.code = 'WORKFLOW_INPUT_SCHEMA_INVALID';
+        throw err;
+      }
     }
 
     const run = createWorkflowRunRecord({
@@ -1245,11 +1293,43 @@ export function createCapabilityWorkflowService({
     let anyRemoteExecution = false;
     const remoteTargetsUsed = new Set();
     const dispatchIds = [];
+    const nestedRuns = [];
+    const currentCallChain = [..._callChain, `${workflow.id}@r${workflow.revision ?? 1}`];
+    const callProvenance = createWorkflowCallProvenance({
+      parentWorkflowId: _callProvenanceParent?.workflowId || null,
+      parentWorkflowRevision: _callProvenanceParent?.workflowRevision ?? null,
+      parentRunId: _callProvenanceParent?.runId || null,
+      callerNodeId: _callProvenanceParent?.callerNodeId || null,
+      calleeWorkflowId: workflow.id,
+      calleeWorkflowRevision: workflow.revision ?? 1,
+      calleeRunId: run.id,
+      depth: _depth,
+      callChain: currentCallChain,
+    });
+    run.callProvenance = callProvenance;
     const runAbortController = new AbortController();
+    activeRunControllers.set(run.id, runAbortController);
+    const onParentAbort = () => runAbortController.abort();
+    if (_abortSignal) {
+      if (_abortSignal.aborted) runAbortController.abort();
+      else _abortSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
 
     async function executeSingleNode(nodeId) {
+      if (runAbortController.signal.aborted) {
+        return {
+          ok: false,
+          status: 'failed',
+          failure: {
+            nodeId,
+            code: 'RUN_CANCELLED',
+            message: 'Workflow run was cancelled.',
+          },
+          summary: null,
+        };
+      }
       const elapsed = Date.now() - runStartMs;
-      if (elapsed > effectiveRunTimeout) {
+      if (elapsed > effectiveRunTimeout || budgetTracker.remainingMs() <= 0) {
         return {
           ok: false,
           status: 'failed',
@@ -1283,7 +1363,10 @@ export function createCapabilityWorkflowService({
         recordedCheckpoints.push(cp);
       }
 
+      const moduleCategory = resolveNodeModuleCategory(node, adapterRegistry);
+      let nestedStepMeta = {};
       try {
+        budgetTracker.consumeNode(node.id);
         let output;
         let stepMeta = { placement: 'local' };
         const nodeTimeout = Math.min(
@@ -1347,7 +1430,7 @@ export function createCapabilityWorkflowService({
           activeDispatcher &&
           effectiveNodePlacement.mode &&
           effectiveNodePlacement.mode !== 'local_only' &&
-          (kind === 'capability_endpoint' || kind === 'sub_workflow')
+          (kind === 'capability_endpoint' || isWorkflowInvokeNode(node))
         );
 
         let handledRemotely = false;
