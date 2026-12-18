@@ -1110,3 +1110,108 @@ export function evaluateMandatoryMirrorCompliance(primaryShards = [], mirrorShar
     warnings,
   };
 }
+
+export const HYDRA_AUTO_BACKUP_POLICY = Object.freeze({
+  enabled: true,
+  mandatory: true,
+  default: true,
+  deterministic: true,
+  mode: 'automatic_deterministic',
+  direction: 'primary_to_mirror_analogous',
+});
+
+function deterministicShardSort(a, b) {
+  const prioDiff = Number(a?.priority ?? 100) - Number(b?.priority ?? 100);
+  if (prioDiff !== 0) return prioDiff;
+  return String(a?.shardId || '').localeCompare(String(b?.shardId || ''));
+}
+
+/**
+ * Deterministically links every enabled primary shard to an analogous,
+ * provider-independent mirror shard of the same category (git <-> git,
+ * bucket <-> bucket, database <-> database, physical <-> physical).
+ *
+ * Pure & deterministic: independent of input ordering.
+ */
+export function computeDeterministicAnalogousLinks(primaryShards = [], mirrorShards = [], driveId = '') {
+  const activePrimary = (primaryShards || []).filter((s) => s && s.role === 'primary' && s.enabled !== false);
+  const activeMirror = (mirrorShards || []).filter((s) => s && s.role === 'mirror' && s.enabled !== false);
+
+  const links = [];
+  const unlinkedPrimaryShards = [];
+
+  for (const category of HYDRA_CATEGORIES) {
+    const pList = activePrimary.filter((s) => s.category === category).sort(deterministicShardSort);
+    const mList = activeMirror.filter((s) => s.category === category).sort(deterministicShardSort);
+
+    for (let i = 0; i < pList.length; i += 1) {
+      const primary = pList[i];
+      const eligibleMirrors = mList.filter((m) => {
+        if (category === 'physical') {
+          return !primary.workerId || !m.workerId || primary.workerId !== m.workerId;
+        }
+        return resolveProviderFamily(primary.provider) !== resolveProviderFamily(m.provider);
+      });
+
+      if (eligibleMirrors.length === 0) {
+        unlinkedPrimaryShards.push({
+          shardId: primary.shardId,
+          category,
+          provider: primary.provider,
+          accountAlias: primary.accountAlias ?? null,
+          reason: `No independent mirror shard configured for "${category}" category.`,
+        });
+        continue;
+      }
+
+      const mirror = eligibleMirrors[i % eligibleMirrors.length];
+      links.push({
+        linkId: `hlnk_${primary.shardId}__${mirror.shardId}`,
+        driveId: driveId || primary.driveId || '',
+        category,
+        primaryShardId: primary.shardId,
+        primaryProvider: primary.provider,
+        primaryAccountAlias: primary.accountAlias ?? null,
+        mirrorShardId: mirror.shardId,
+        mirrorProvider: mirror.provider,
+        mirrorAccountAlias: mirror.accountAlias ?? null,
+        autoReplicate: true,
+        replicationMode: 'automatic_deterministic',
+        isMandatory: true,
+        status: mirror.healthStatus === 'offline' ? 'degraded' : 'active',
+      });
+    }
+  }
+
+  return {
+    policy: HYDRA_AUTO_BACKUP_POLICY,
+    links,
+    unlinkedPrimaryShards,
+    fullyLinked: activePrimary.length > 0 && unlinkedPrimaryShards.length === 0,
+  };
+}
+
+/**
+ * Deterministically resolves the analogous mirror shard linked to a primary shard.
+ * Prefers persisted active shard links, then falls back to deterministic category linkage.
+ */
+export function resolveLinkedMirrorShard(primaryShard, mirrorShards = [], existingLinks = []) {
+  if (!primaryShard) return null;
+  const activeMirrors = (mirrorShards || []).filter(
+    (m) => m && m.role === 'mirror' && m.category === primaryShard.category && m.enabled !== false
+  );
+  if (activeMirrors.length === 0) return null;
+
+  const persistedLink = (existingLinks || []).find(
+    (l) => l && l.primaryShardId === primaryShard.shardId && l.category === primaryShard.category
+  );
+  if (persistedLink) {
+    const match = activeMirrors.find((m) => m.shardId === persistedLink.mirrorShardId);
+    if (match) return match;
+  }
+
+  const computed = computeDeterministicAnalogousLinks([primaryShard], activeMirrors, primaryShard.driveId || '');
+  const link = computed.links.find((l) => l.primaryShardId === primaryShard.shardId);
+  if (!link) return null;
+  return activeMirrors.find((m) => m.shardId === link.mirrorShardId) || null;
+}
