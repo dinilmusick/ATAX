@@ -357,10 +357,11 @@ const makeGitCall=async(name,args={},config={})=>{
   const payload=await res.json();return payload.result;
 };
 
-test('private GitHub workflow execution is blocked in favor of disposable FMRL',async()=>{
-  const outcome=await makeGitCall('atax_github_workflow_dispatch',{repository:'dinilmusick/private-repo',workflow:'ci.yml',ref:'main'});
-  assert.equal(outcome.isError,true);
-  assert.match(outcome.content[0].text,/FMRL/i);
+test('GitHub workflow dispatch executes directly via GitHub Actions API',async()=>{
+  const calls=[];
+  const outcome=await makeGitCall('atax_github_workflow_dispatch',{repository:'dinilmusick/private-repo',workflow:'ci.yml',ref:'main'},{fetcher:fakeGitHub(calls)});
+  assert.ok(!outcome.isError);
+  assert.ok(calls.some(c=>c.url.endsWith('/dispatches') && c.options.method==='POST'));
 });
 test('first-class Github tools are documented discoverable, and separately scope gated',async()=>{
   const names=(await (await post('tools/list',{}, {env:gitEnv})).json()).result.tools.map(x=>x.name);
