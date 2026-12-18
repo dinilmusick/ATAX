@@ -284,7 +284,14 @@ async function handleFerna(req: express.Request, res: express.Response) {
       headers,
       body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
     });
-    const result = await dispatchFernaRequest(webReq, getFernaRuntime());
+    const controller = createSettingsControlPlane(process.env);
+    const result = await dispatchFernaRequest(webReq, {
+      ...getFernaRuntime(),
+      authenticate: async (r: Request) => {
+        const ok = await controller.authenticated(r);
+        return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+      },
+    });
     if (!result) {
       res.status(404).json({ error: 'Not found' });
       return;
@@ -316,7 +323,14 @@ async function handleTerra(req: express.Request, res: express.Response) {
       headers,
       body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
     });
-    const result = await dispatchTerraRequest(webReq, getTerraRuntime());
+    const controller = createSettingsControlPlane(process.env);
+    const result = await dispatchTerraRequest(webReq, {
+      ...getTerraRuntime(),
+      authenticate: async (r: Request) => {
+        const ok = await controller.authenticated(r);
+        return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+      },
+    });
     if (!result) {
       res.status(404).json({ error: 'Not found' });
       return;
