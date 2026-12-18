@@ -36,7 +36,7 @@ export interface RemoteDownloadOption {
   steps: string[];
 }
 
-interface DownloadsCatalogResponse {
+export interface DownloadsCatalogResponse {
   ok: boolean;
   repository: string;
   releasesUrl: string;
@@ -57,7 +57,7 @@ const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
 const DEFAULT_MOBILE_PORTAL_URL = `https://github.com/${DEFAULT_MOBILE_REPO}`;
 const DEFAULT_MOBILE_RELEASES_URL = `https://github.com/${DEFAULT_MOBILE_REPO}/releases`;
 
-const FALLBACK_CATALOG: DownloadsCatalogResponse = {
+export const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ok: true,
   repository: DEFAULT_REPO,
   releasesUrl: DEFAULT_RELEASES_URL,
@@ -149,7 +149,7 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ],
 };
 
-function detectPlatformId(): 'macos' | 'android' | 'ios' | 'linux' {
+export function detectPlatformId(): 'macos' | 'android' | 'ios' | 'linux' {
   if (typeof navigator === 'undefined') return 'macos';
   const ua = navigator.userAgent.toLowerCase();
   if (ua.includes('android')) return 'android';
@@ -171,19 +171,13 @@ function PlatformIcon({ id }: { id: string }) {
   return <Terminal className="w-5 h-5 text-[#E09F3E]" />;
 }
 
-interface AtaxRemoteDownloadModalProps {
-  open: boolean;
-  onClose: () => void;
-}
-
-export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadModalProps) {
+export function useAtaxRemoteDownloads(enabled = true) {
   const detectedPlatform = useMemo(() => detectPlatformId(), []);
   const [catalog, setCatalog] = useState<DownloadsCatalogResponse>(FALLBACK_CATALOG);
   const [loading, setLoading] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!enabled) return;
     let cancelled = false;
     setLoading(true);
     fetch('/api/remote/downloads', { headers: { accept: 'application/json' }, cache: 'no-store' })
@@ -202,7 +196,29 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [enabled]);
+
+  const sortedDownloads = useMemo(
+    () =>
+      [...catalog.downloads].sort((a, b) => {
+        if (a.id === detectedPlatform) return -1;
+        if (b.id === detectedPlatform) return 1;
+        return 0;
+      }),
+    [catalog.downloads, detectedPlatform]
+  );
+
+  return { catalog, sortedDownloads, detectedPlatform, loading };
+}
+
+interface AtaxRemoteDownloadModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadModalProps) {
+  const { catalog, sortedDownloads, detectedPlatform, loading } = useAtaxRemoteDownloads(open);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -214,12 +230,6 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const sortedDownloads = [...catalog.downloads].sort((a, b) => {
-    if (a.id === detectedPlatform) return -1;
-    if (b.id === detectedPlatform) return 1;
-    return 0;
-  });
 
   const handleCopy = async (id: string, text: string) => {
     try {
