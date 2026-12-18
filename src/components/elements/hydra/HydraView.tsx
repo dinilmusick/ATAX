@@ -26,6 +26,9 @@ interface HydraOverviewPayload {
   drive: {
     driveId: string;
     name: string;
+    isPrimary?: boolean;
+    isMandatory?: boolean;
+    mirrorRequired?: boolean;
     status: 'healthy' | 'degraded' | 'unconfigured' | 'blocked' | 'syncing';
     syncScheduleMode: HydraSyncScheduleMode;
     syncIntervalMinutes: number;
@@ -41,6 +44,18 @@ interface HydraOverviewPayload {
   shards: {
     primary: HydraShardRecord[];
     mirror: HydraShardRecord[];
+  };
+  mandatoryPolicy?: {
+    primaryDriveRequired: boolean;
+    primaryDriveDeletable: boolean;
+    mirrorRequired: boolean;
+    hasPrimaryShards: boolean;
+    hasMirrorShards: boolean;
+    providerIndependent: boolean;
+    primaryCategories: HydraCategory[];
+    coveredMirrorCategories: HydraCategory[];
+    missingMirrorCategories: HydraCategory[];
+    compliant: boolean;
   };
   independence: {
     independent: boolean;
@@ -430,6 +445,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                 Hydra · {overview?.drive.name || 'Hydrive'}
               </h1>
               {overview && (
+                <>
                 <span
                   data-testid="hydra-status-badge"
                   className={`px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border ${
@@ -442,6 +458,27 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                 >
                   {overview.drive.status}
                 </span>
+                <span
+                  data-testid="hydra-mandatory-primary-badge"
+                  className="px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border border-sky-500/40 text-sky-300 bg-sky-500/10"
+                >
+                  Mandatory Main Drive
+                </span>
+                {overview.mandatoryPolicy && (
+                  <span
+                    data-testid="hydra-mandatory-mirror-badge"
+                    className={`px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border ${
+                      overview.mandatoryPolicy.compliant
+                        ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
+                        : 'border-amber-500/40 text-amber-300 bg-amber-500/10'
+                    }`}
+                  >
+                    {overview.mandatoryPolicy.compliant
+                      ? 'Mirror Compliant'
+                      : `Mirror Missing: ${overview.mandatoryPolicy.missingMirrorCategories.join(', ') || 'unconfigured'}`}
+                  </span>
+                )}
+                </>
               )}
             </div>
             <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">
