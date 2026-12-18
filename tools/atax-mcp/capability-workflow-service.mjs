@@ -17,6 +17,7 @@ import {
 import {
   HYDRA_DRIVE_NODE_KIND,
   classifyHydraAsset,
+  resolveMandatoryDriveAlias,
   validateHydraDriveNode,
 } from '../../shared/elements/hydra/contract.mjs';
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from '../../shared/capability-workflow-identity-contract.mjs';
@@ -1520,7 +1521,8 @@ export function createCapabilityWorkflowService({
               : null;
 
             const payload = {
-              driveId: nodeInput?.driveId || node.driveId || 'default',
+              driveId: resolveMandatoryDriveAlias(nodeInput?.driveId || node.driveId),
+              mandatoryPrimaryDrive: true,
               operation: runtimeOp,
               shardCategory: classification ? classification.category : (explicitCategory || 'auto'),
               requestedShardCategory: runtimeShardCategory,
