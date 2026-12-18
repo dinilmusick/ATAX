@@ -134,7 +134,7 @@ export function RouterConsolePanel({
 
       {!authenticated ? (
         <div className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm text-xs text-[#A89688]">
-          Unlock the instance passkey above to run live capacity gravity routing evaluations against registered accounts.
+          Sign in to run live capacity gravity routing evaluations against registered accounts.
         </div>
       ) : (
         <>

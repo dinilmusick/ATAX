@@ -2,17 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
-  KeyRound,
   Laptop,
   Moon,
   Palette,
   ShieldCheck,
   Smartphone,
   Sun,
-  Lock,
   RefreshCw,
   Trash2,
-  Unlock,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -76,9 +73,6 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [passkey, setPasskey] = useState('');
-  const [unlocking, setUnlocking] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   const [accounts, setAccounts] = useState<ProviderAccountSummary[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(false);
@@ -136,7 +130,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     onLoadingChange?.(true);
     setStatusError(null);
     try {
-      const res = await fetch('/api/settings/status', { cache: 'no-store' });
+      const res = await fetch('/api/settings/status', { credentials: 'include', cache: 'no-store' });
       const data = await jsonResponse<SettingsStatusResponse & { error?: string }>(res);
       if (!res.ok && data?.backend === undefined) {
         throw new Error(data.error || `Status unavailable (HTTP ${res.status})`);
@@ -155,7 +149,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
   }, [onLoadingChange]);
 
-  const authenticated = Boolean(status?.authentication.authenticated);
+  const authenticated = status ? Boolean(status.authentication.authenticated) : true;
 
   const loadAccounts = useCallback(async () => {
     if (!authenticated) {
@@ -323,51 +317,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
   };
 
-  const handleUnlock = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setAuthError(null);
-    if (passkey.length < 12) {
-      setAuthError('Passkey must be at least 12 characters.');
-      return;
-    }
-    setUnlocking(true);
-    try {
-      const res = await fetch('/api/settings/auth/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passkey }),
-      });
-      const data = await jsonResponse<{ error?: string }>(res);
-      if (!res.ok) {
-        throw new Error(data.error || `Authentication failed (HTTP ${res.status}).`);
-      }
-      setPasskey('');
-      const refreshed = await loadStatus();
-      if (refreshed && !refreshed.authentication?.authenticated) {
-        setAuthError('Passkey verified, but browser blocked the session cookie.');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to unlock Settings & Accounts.');
-    } finally {
-      setUnlocking(false);
-    }
-  };
 
-  const handleLock = async () => {
-    await fetch('/api/settings/auth/logout', { method: 'POST' }).catch(() => undefined);
-    setAccounts([]);
-    setPendingEnrollments([]);
-    setPairedTokens([]);
-    setRemoteDownloadOpen(false);
-    setRemoteNotice(null);
-    setRemoteError(null);
-    setRemoteCodeInput('');
-    setDrawerState(null);
-    setRotateTarget(null);
-    setPasskey('');
-    setTransferNotice(null);
-    await loadStatus();
-  };
 
   const handleExportCredentials = async () => {
     setExporting(true);
@@ -811,14 +761,6 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               >
                 <Upload className="w-4 h-4 text-[#6EE7A8]" />
               </IconButton>
-              <IconButton
-                label="Lock Settings"
-                size="icon"
-                onClick={() => void handleLock()}
-                className="text-[var(--atax-theme-text)]"
-              >
-                <Lock className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-              </IconButton>
             </>
           )}
           <IconButton
@@ -847,51 +789,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         </div>
       )}
 
-      {!authenticated ? (
-        <section
-          data-theme-surface="section"
-          data-testid="settings-locked-gate"
-          className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-        >
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-              <KeyRound className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-              Settings Locked
-            </div>
-            <h2 className="atax-text-h2 text-[var(--atax-theme-node-text)]">
-              Unlock Settings
-            </h2>
-            <p className="atax-text-body text-[var(--atax-theme-text-muted)] max-w-xl">
-              Enter your instance passkey to access Settings, Appearance, ATAX Remote device approvals, and the Accounts Vault. Authenticated ATAX MCP clients can manage accounts and approve devices directly without this passkey.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <form onSubmit={handleUnlock} className="flex flex-wrap items-center gap-2">
-              <TextInput
-                aria-label="Enter passkey"
-                type="password"
-                autoComplete="current-password"
-                value={passkey}
-                onChange={(e) => setPasskey(e.target.value)}
-                placeholder="Enter instance passkey"
-                className="w-64 atax-text-small"
-              />
-              <Button
-                type="submit"
-                variant="softAccent"
-                size="icon"
-                aria-label="Unlock"
-                title="Unlock"
-                disabled={unlocking || !status?.backend.reachable}
-              >
-                {unlocking ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
-              </Button>
-            </form>
-            {authError && <div className="text-xs text-[var(--atax-theme-accent)]">{authError}</div>}
-          </div>
-        </section>
-      ) : (
-        <div className="space-y-5">
+      <div className="space-y-5">
           <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
               <div>
@@ -1284,8 +1182,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
             )}
           </section>
           </div>
-        </div>
-      )}
+      </div>
 
       <AtaxRemoteDownloadModal
         open={remoteDownloadOpen}

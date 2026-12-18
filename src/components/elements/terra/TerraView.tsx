@@ -107,8 +107,8 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     setError(null);
     try {
       const [terraRes, capRes] = await Promise.all([
-        fetch('/api/terra/overview', { cache: 'no-store' }),
-        fetch('/api/substrate/capabilities', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/terra/overview', { credentials: 'include', cache: 'no-store' }),
+        fetch('/api/substrate/capabilities', { credentials: 'include', cache: 'no-store' }).catch(() => null),
       ]);
       const terraData = await terraRes.json();
       if (!terraRes.ok) throw new Error(terraData.error || `Terra overview failed (${terraRes.status})`);
@@ -158,6 +158,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     try {
       const res = await fetch('/api/terra/burrows', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newName.trim(),
@@ -184,7 +185,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
   const handleDeleteBurrow = async (id: string) => {
     setError(null);
     try {
-      const res = await fetch(`/api/terra/burrows/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/terra/burrows/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete Burrow');
       await loadAll();
@@ -198,6 +199,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     try {
       const res = await fetch(`/api/terra/burrows/${encodeURIComponent(burrowId)}/action`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       });
@@ -224,6 +226,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     try {
       const res = await fetch(`/api/terra/burrows/${encodeURIComponent(payload.burrowId)}/shards`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -239,7 +242,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
   const handleRemoveShard = async (shardId: string) => {
     setError(null);
     try {
-      const res = await fetch(`/api/terra/shards/${encodeURIComponent(shardId)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/terra/shards/${encodeURIComponent(shardId)}`, { method: 'DELETE', credentials: 'include' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to remove Terra Shard');
       await loadAll();
@@ -255,6 +258,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     try {
       const res = await fetch(`/api/terra/burrows/${encodeURIComponent(selectedBurrow.id)}/capabilities`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           capabilityId: selectedCapId,
@@ -278,7 +282,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     try {
       const res = await fetch(
         `/api/terra/burrows/${encodeURIComponent(burrowId)}/capabilities/${encodeURIComponent(capabilityId)}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', credentials: 'include' }
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to unlink capability');

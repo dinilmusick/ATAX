@@ -168,7 +168,7 @@ export function RepositoryBackupPanel({
 
       {!authenticated ? (
         <div className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm text-xs text-[#A89688]">
-          Unlock the instance passkey above to configure or execute repository backup policies.
+          Sign in to configure or execute repository backup policies.
         </div>
       ) : (
         <>

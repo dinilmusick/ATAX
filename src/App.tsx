@@ -5,7 +5,7 @@ import {
   Droplets,
   Flame,
   Gauge,
-  Globe,
+  LogOut,
   MessageSquare,
   Monitor,
   Mountain,
@@ -24,7 +24,7 @@ import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsVie
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
-import { BrowserWorkspaceView } from './components/BrowserWorkspaceView';
+import { AppAuthGate } from './components/AppAuthGate';
 import { HydraView } from './components/elements/hydra/HydraView';
 import { FernaView } from './components/elements/ferna/FernaView';
 import { TerraView } from './components/elements/terra/TerraView';
@@ -71,7 +71,6 @@ const VALID_TABS: readonly ActiveTab[] = [
   'skills',
   'workflows',
   'messages',
-  'browser',
   'settings',
 ];
 
@@ -90,7 +89,9 @@ function readInitialUrlDeepLink() {
       ? 'brains'
       : rawParam === 'worksockets'
         ? 'ferna'
-        : rawParam;
+        : rawParam === 'browser'
+          ? 'messages'
+          : rawParam;
   const rawTab = normalizedParam as ActiveTab | 'local' | null;
   const session = params.get('session');
   const rawAuto = params.get('autolive');
@@ -117,7 +118,7 @@ function readInitialUrlDeepLink() {
   };
 }
 
-function AppContent() {
+function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
   const [deepLink] = useState(readInitialUrlDeepLink);
   const [activeTab, setActiveTab] = useState<ActiveTab | 'local'>(deepLink.tab);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -168,15 +169,6 @@ function AppContent() {
             >
               <MessageSquare className="w-4 h-4" />
             </IconButton>
-            <IconButton
-              key="browser"
-              label="Browser Workspace"
-              active={activeTab === 'browser'}
-              variant="accent"
-              onClick={() => setActiveTab('browser')}
-            >
-              <Globe className="w-4 h-4" />
-            </IconButton>
             {(deepLink.isRemote || deepLink.localUiUrl) && (
               <IconButton
                 key="local"
@@ -212,6 +204,13 @@ function AppContent() {
               onClick={handleRefresh}
             >
               <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[var(--atax-theme-accent)]' : ''}`} />
+            </IconButton>
+            <IconButton
+              label="Sign Out"
+              tooltipSide="left"
+              onClick={() => void onLogout()}
+            >
+              <LogOut className="w-4 h-4" />
             </IconButton>
           </div>
         </div>
@@ -251,16 +250,6 @@ function AppContent() {
             initialBrowserAutoLive={deepLink.autolive}
             initialBrowserProviderSessionId={deepLink.providerSessionId}
             initialBrowserStartUrl={deepLink.startUrl}
-          />
-        )}
-        {activeTab === 'browser' && (
-          <BrowserWorkspaceView
-            refreshTick={refreshTick}
-            onLoadingChange={handleLoadingChange}
-            initialSessionId={deepLink.session}
-            initialAutoLive={deepLink.autolive}
-            initialProviderSessionId={deepLink.providerSessionId}
-            initialStartUrl={deepLink.startUrl}
           />
         )}
         {activeTab === 'settings' && (
@@ -346,7 +335,9 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <ATAXThemeProvider>
-        <AppContent />
+        <AppAuthGate>
+          {({ onLogout }) => <AppContent onLogout={onLogout} />}
+        </AppAuthGate>
       </ATAXThemeProvider>
     </AppErrorBoundary>
   );

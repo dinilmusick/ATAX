@@ -221,8 +221,8 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     setError(null);
     try {
       const [resp, acctResp] = await Promise.all([
-        fetch('/api/hydra/overview', { cache: 'no-store' }),
-        fetch('/api/hydra/accounts', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/hydra/overview', { credentials: 'include', cache: 'no-store' }),
+        fetch('/api/hydra/accounts', { credentials: 'include', cache: 'no-store' }).catch(() => null),
       ]);
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
@@ -283,6 +283,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     try {
       const resp = await fetch('/api/hydra/sync', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ triggerType: 'manual' }),
       });
@@ -305,6 +306,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     try {
       const resp = await fetch('/api/hydra/config', {
         method: 'PUT',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ syncScheduleMode }),
       });
@@ -331,6 +333,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
       const quotaNum = formQuotaGb.trim() ? Math.round(Number(formQuotaGb) * 1024 * 1024 * 1024) : null;
       const resp = await fetch('/api/hydra/shards', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           role: editingRole,
@@ -372,6 +375,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     try {
       const resp = await fetch(`/api/hydra/shards/${encodeURIComponent(shardId)}`, {
         method: 'DELETE',
+        credentials: 'include',
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
@@ -392,6 +396,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     try {
       const resp = await fetch(`/api/hydra/assets/${encodeURIComponent(assetId)}/restore`, {
         method: 'POST',
+        credentials: 'include',
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
