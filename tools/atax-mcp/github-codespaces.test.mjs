@@ -86,10 +86,12 @@ test('Area A: GitHub provider manifest declares codespaces capability, free-tier
 test('Area A: all 7 GitHub Codespaces REST lifecycle endpoints, machine listing, and 403 permission diagnostics', async () => {
   const calls = [];
   let deleted = false;
+  let createdAtValue = new Date(Date.now() - 2 * 3_600_000).toISOString();
   const sampleCs = (state = 'Available') => ({
     name: 'atax-dev-123',
     display_name: 'atax-task-1',
     state,
+    created_at: createdAtValue,
     repository: { full_name: 'dinilmusick/ATAX', private: false },
     git_status: { ref: 'main', sha: 'a'.repeat(40), has_uncommitted_changes: false, has_unpushed_changes: false },
     machine: { name: 'basicLinux32gb', display_name: '2 cores, 8 GB RAM, 32 GB storage', cpus: 2, memory_in_bytes: 8589934592, storage_in_bytes: 34359738368 },
@@ -156,6 +158,15 @@ test('Area A: all 7 GitHub Codespaces REST lifecycle endpoints, machine listing,
   const published = await publishCodespace({ fetcher: fakeFetch, token: 'ghp_testtoken123456789012', name: 'atax-dev-123', repository_name: 'new-app' });
   assert.equal(published.codespace.name, 'atax-dev-123');
 
+  // Newly created Codespace (< 3 days) must be blocked from immediate deletion
+  const blockedDel = await deleteCodespace({ fetcher: fakeFetch, token: 'ghp_testtoken123456789012', name: 'atax-dev-123', sleepFn: noopSleep });
+  assert.equal(blockedDel.deleted, false);
+  assert.equal(blockedDel.blocked_by_min_age_policy, true);
+  assert.equal(blockedDel.min_delete_age_days, 3);
+  assert.equal(deleted, false);
+
+  // Once >= 3 days (72h) old, deletion proceeds and verifies HTTP 404
+  createdAtValue = new Date(Date.now() - 75 * 3_600_000).toISOString();
   const delRes = await deleteCodespace({ fetcher: fakeFetch, token: 'ghp_testtoken123456789012', name: 'atax-dev-123', sleepFn: noopSleep });
   assert.equal(delRes.deleted, true);
   assert.equal(delRes.cleanup_verified, true);
@@ -282,7 +293,8 @@ test('Area C: FMRL orchestrator separates github_actions, github_codespaces, and
   assert.equal(csPlan.selectedAccount.provider, 'github');
   assert.equal(csPlan.selectedAccount.alias, 'DINILMUSICK');
   assert.equal(csPlan.approxFreeTierMonthlyHours, 60);
-  assert.equal(csPlan.cleanupPolicy.strategy, 'delete_not_stop');
+  assert.equal(csPlan.cleanupPolicy.strategy, 'stop_after_work_delete_after_72h');
+  assert.equal(csPlan.cleanupPolicy.minDeleteAgeDays, 3);
   assert.equal(csPlan.cleanupPolicy.requireIndependent404Verification, true);
   assert.equal(csPlan.mcpInvocations.create.operation, 'atax_github_codespace_create');
 
@@ -299,8 +311,9 @@ test('Area C: FMRL orchestrator separates github_actions, github_codespaces, and
 test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, deletes on both success and failure, and rejects non-404 as deletion proof', async () => {
   assert.equal(CODESPACE_LIFECYCLE_STAGES.length, 11);
 
-  // 1. Happy path: create -> Queued -> Available -> work -> PR -> CI -> deploy -> Supabase -> DELETE -> 404 verify
+  // 1. Happy path: create -> Queued -> Available -> work -> PR -> CI -> deploy -> STOP (defer delete >= 72h) -> Supabase
   let stateSeq = ['Queued', 'Available'];
+  let isStopped = false;
   let isDeleted = false;
   const persistedRecords = [];
   const fakeDb = {
@@ -315,12 +328,16 @@ test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, dele
   const happyFetch = async (url, init = {}) => {
     const method = init.method || 'GET';
     if (method === 'POST' && String(url).endsWith('/codespaces')) {
-      return Response.json({ name: 'atax-happy-1', state: 'Queued' }, { status: 201 });
+      return Response.json({ name: 'atax-happy-1', state: 'Queued', created_at: new Date().toISOString() }, { status: 201 });
     }
     if (method === 'GET' && String(url).endsWith('/user/codespaces/atax-happy-1')) {
       if (isDeleted) return Response.json({ message: 'Not Found' }, { status: 404 });
       const next = stateSeq.shift() || 'Available';
-      return Response.json({ name: 'atax-happy-1', state: next });
+      return Response.json({ name: 'atax-happy-1', state: next, created_at: new Date().toISOString() });
+    }
+    if (method === 'POST' && String(url).endsWith('/user/codespaces/atax-happy-1/stop')) {
+      isStopped = true;
+      return Response.json({ name: 'atax-happy-1', state: 'Shutdown' });
     }
     if (method === 'DELETE' && String(url).endsWith('/user/codespaces/atax-happy-1')) {
       isDeleted = true;
@@ -345,22 +362,31 @@ test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, dele
   });
 
   assert.equal(happy.ok, true);
+  assert.equal(isStopped, true);
+  assert.equal(isDeleted, false);
+  assert.equal(happy.cleanup_policy, 'stop_and_retain_min_72h');
+  assert.ok(happy.deletion_deferred_until);
   assert.equal(happy.cleanup_verified, true);
   assert.equal(happy.recovery_required, false);
   assert.equal(happy.supabase_evidence.persisted, true);
   assert.equal(persistedRecords.length, 1);
   assert.equal(persistedRecords[0].execution_mode, 'github_codespaces');
 
-  // 2. Failure during work STILL triggers mandatory DELETE + 404 verification
+  // 2. Failure during work STILL triggers mandatory STOP (never immediate DELETE before 3 days)
+  let failStopped = false;
   let failDeleted = false;
   const failWorkFetch = async (url, init = {}) => {
     const method = init.method || 'GET';
     if (method === 'POST' && String(url).endsWith('/codespaces')) {
-      return Response.json({ name: 'atax-fail-1', state: 'Available' }, { status: 201 });
+      return Response.json({ name: 'atax-fail-1', state: 'Available', created_at: new Date().toISOString() }, { status: 201 });
     }
     if (method === 'GET' && String(url).endsWith('/user/codespaces/atax-fail-1')) {
       if (failDeleted) return Response.json({ message: 'Not Found' }, { status: 404 });
-      return Response.json({ name: 'atax-fail-1', state: 'Available' });
+      return Response.json({ name: 'atax-fail-1', state: 'Available', created_at: new Date().toISOString() });
+    }
+    if (method === 'POST' && String(url).endsWith('/user/codespaces/atax-fail-1/stop')) {
+      failStopped = true;
+      return Response.json({ name: 'atax-fail-1', state: 'Shutdown' });
     }
     if (method === 'DELETE' && String(url).endsWith('/user/codespaces/atax-fail-1')) {
       failDeleted = true;
@@ -380,7 +406,8 @@ test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, dele
   });
   assert.equal(failedRun.ok, false);
   assert.equal(failedRun.failed_stage, 'EXECUTE_DEV_WORK');
-  assert.equal(failDeleted, true);
+  assert.equal(failStopped, true);
+  assert.equal(failDeleted, false);
   assert.equal(failedRun.cleanup_verified, true);
   assert.equal(failedRun.recovery_required, false);
 
@@ -394,27 +421,28 @@ test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, dele
   assert.equal(rateLimitedVerify.verified, false);
   assert.equal(rateLimitedVerify.http_status, 429);
 
-  // 4. Orphan reconciliation reaps expired atax- workspaces and verifies 404
+  // 4. Orphan reconciliation skips Codespaces < 3 days old (even if maxAgeMinutes=60) and reaps >= 3 days old
   const reaped = new Set();
   const orphanFetch = async (url, init = {}) => {
     const method = init.method || 'GET';
     if (method === 'GET' && String(url).startsWith('https://api.github.com/user/codespaces?')) {
       return Response.json({
-        total_count: 2,
+        total_count: 3,
         codespaces: [
-          { name: 'atax-orphan-1', display_name: 'atax-task-9', state: 'Shutdown', repository: { full_name: 'dinilmusick/ATAX' }, last_used_at: '2026-12-07T00:00:00Z' },
-          { name: 'personal-ide-1', display_name: 'my-personal-dev', state: 'Shutdown', repository: { full_name: 'dinilmusick/ATAX' }, last_used_at: '2026-12-07T00:00:00Z' },
+          { name: 'atax-orphan-old', display_name: 'atax-task-9', state: 'Shutdown', repository: { full_name: 'dinilmusick/ATAX' }, created_at: '2026-12-04T00:00:00Z', last_used_at: '2026-12-04T01:00:00Z' },
+          { name: 'atax-orphan-young', display_name: 'atax-task-10', state: 'Shutdown', repository: { full_name: 'dinilmusick/ATAX' }, created_at: '2026-12-07T00:00:00Z', last_used_at: '2026-12-07T01:00:00Z' },
+          { name: 'personal-ide-1', display_name: 'my-personal-dev', state: 'Shutdown', repository: { full_name: 'dinilmusick/ATAX' }, created_at: '2026-12-01T00:00:00Z', last_used_at: '2026-12-01T01:00:00Z' },
         ],
       });
     }
-    if (method === 'DELETE' && String(url).endsWith('/user/codespaces/atax-orphan-1')) {
-      reaped.add('atax-orphan-1');
+    if (method === 'DELETE' && String(url).endsWith('/user/codespaces/atax-orphan-old')) {
+      reaped.add('atax-orphan-old');
       return new Response(null, { status: 202 });
     }
-    if (method === 'GET' && String(url).endsWith('/user/codespaces/atax-orphan-1')) {
-      return reaped.has('atax-orphan-1')
+    if (method === 'GET' && String(url).endsWith('/user/codespaces/atax-orphan-old')) {
+      return reaped.has('atax-orphan-old')
         ? Response.json({ message: 'Not Found' }, { status: 404 })
-        : Response.json({ name: 'atax-orphan-1', state: 'Deleting' });
+        : Response.json({ name: 'atax-orphan-old', state: 'Shutdown', created_at: '2026-12-04T00:00:00Z' });
     }
     return new Response('Not found', { status: 404 });
   };
@@ -427,9 +455,12 @@ test('Area D: lifecycle executes all 11 stages, persists Supabase evidence, dele
     sleepFn: noopSleep,
   });
   assert.equal(reconciled.orphan_count, 1);
+  assert.equal(reconciled.skipped_too_young_count, 1);
+  assert.equal(reconciled.skipped_too_young[0].name, 'atax-orphan-young');
   assert.equal(reconciled.deleted_count, 1);
   assert.equal(reconciled.all_cleanup_verified, true);
-  assert.equal(reaped.has('atax-orphan-1'), true);
+  assert.equal(reaped.has('atax-orphan-old'), true);
+  assert.equal(reaped.has('atax-orphan-young'), false);
   assert.equal(reaped.has('personal-ide-1'), false);
 
   // Ready poll handles failure terminal state cleanly
