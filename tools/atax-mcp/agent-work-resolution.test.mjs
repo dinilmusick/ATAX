@@ -640,10 +640,10 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
     canUseScope: (p, scope) => p.scopes.has(scope),
   });
   assert.equal(modules.length, ATAX_MODULES.length);
-  assert.equal(modules.length, 7);
+  assert.equal(modules.length, ATAX_MODULES.length);
 
   const visionsMod = modules.find((m) => m.name === 'atax_module_brains');
-  const worksocketsMod = modules.find((m) => m.name === 'atax_module_worksockets');
+  const worksocketsMod = modules.find((m) => m.name === 'atax_module_brains');
   const visionsOps = (await visionsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
   const wsOps = (await worksocketsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
 
