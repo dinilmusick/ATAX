@@ -2542,7 +2542,7 @@ function VisionsGoalsGraphCanvas({
     async (_onlyStepId?: string) => {
       if (!focusedTaskForInternals) return;
       setRunningTaskWorkflow(true);
-      setTaskWorkflowNotice('Executing canonical Capability Workflow...');
+      setTaskWorkflowNotice('Executing canonical Techne Workflow...');
       try {
         const res = await fetch(`/api/workflows/${encodeURIComponent(focusedTaskForInternals.id)}/execute`, {
           method: 'POST',
@@ -2550,12 +2550,12 @@ function VisionsGoalsGraphCanvas({
           body: JSON.stringify({ inputs: {} }),
         });
         if (res.ok) {
-          setTaskWorkflowNotice('Canonical Capability Workflow executed.');
+          setTaskWorkflowNotice('Canonical Techne Workflow executed.');
         } else {
-          setTaskWorkflowNotice('Open this Capability Workflow in the Workflows editor to configure and run.');
+          setTaskWorkflowNotice('Open this Workflow in the Techne Workflows editor to configure and run.');
         }
       } catch {
-        setTaskWorkflowNotice('Open this Capability Workflow in the Workflows editor to run.');
+        setTaskWorkflowNotice('Open this Workflow in the Techne Workflows editor to run.');
       } finally {
         setRunningTaskWorkflow(false);
       }
@@ -2565,8 +2565,8 @@ function VisionsGoalsGraphCanvas({
 
   const handleOpenCompiledTaskCode = useCallback(() => {
     setCompiledCodeModal({
-      code: '// Canonical Capability Workflow definition — edit directly in the Capability Workflow editor.',
-      title: focusedTaskForInternals?.title || 'Capability Workflow',
+      code: '// Canonical Techne Workflow definition — edit directly in the Techne Workflows editor.',
+      title: focusedTaskForInternals?.title || 'Workflow',
       run: null,
     });
   }, [focusedTaskForInternals]);
@@ -5404,17 +5404,17 @@ function VisionsGoalsGraphCanvas({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(data?.error || 'Unable to save Task as Capability Workflow.');
+          throw new Error(data?.error || 'Unable to save as Workflow.');
         }
         const wfName = data?.workflow?.name || taskData.title;
         const capsCount = data?.copiedCounts?.capabilityNodes ?? 0;
         const stepsCount = data?.copiedCounts?.taskSteps ?? 0;
         setTaskWorkflowNotice(
-          `Saved "${wfName}" as Capability Workflow (${capsCount} capabilities, ${stepsCount} steps).`
+          `Saved "${wfName}" as Techne Workflow (${capsCount} capabilities, ${stepsCount} steps).`
         );
       } catch (err) {
         setTaskWorkflowNotice(
-          err instanceof Error ? err.message : 'Unable to save Task as Capability Workflow.'
+          err instanceof Error ? err.message : 'Unable to save as Workflow.'
         );
       } finally {
         setSavingTaskWorkflow(false);
@@ -9657,13 +9657,13 @@ function VisionsGoalsGraphCanvas({
                     themeSurface={false}
                     disabled={savingTaskWorkflow}
                     data-testid="save-task-as-workflow-btn"
-                    aria-label="Save as Capability Workflow"
-                    title="Save this Task's steps, scripts, capabilities, and edges as a reusable Capability Workflow"
+                    aria-label="Save as Workflow"
+                    title="Save this node's steps, scripts, capabilities, and edges as a reusable Techne Workflow"
                     onClick={() => void handleSaveTaskAsCapabilityWorkflow(activeSelectedItem.data)}
                     className="gap-1.5 p-2 bg-[#1D4ED8] hover:bg-[#2563EB] border-transparent text-[#EFF6FF] font-mono text-xs"
                   >
                     <GitBranch className="w-4 h-4" />
-                    <span>{savingTaskWorkflow ? 'Saving Workflow…' : 'Save as Capability Workflow'}</span>
+                    <span>{savingTaskWorkflow ? 'Saving Workflow…' : 'Save as Workflow'}</span>
                   </Button>
                   {taskWorkflowNotice && (
                     <div className="p-2 rounded-xs bg-[#102238] border border-[#2563EB]/60 text-[#BFDBFE] font-mono text-[10px]">
