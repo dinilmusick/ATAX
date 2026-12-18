@@ -4,7 +4,11 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  ExternalLink,
+  Eye,
+  FileText,
   GitBranch,
+  Search,
   HardDrive,
   Plus,
   RefreshCw,
@@ -15,8 +19,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  HydraCategory,
+import {
+  searchHydraAssets,
+  type HydraAssetSearchHit,
+  type HydraCategory,
   HydraLayoutRole,
   HydraShardRecord,
   HydraSyncScheduleMode,
@@ -40,10 +46,39 @@ interface HydraOverviewPayload {
   layouts: {
     primary: { layoutId: string; role: 'primary'; label: string };
     mirror: { layoutId: string; role: 'mirror'; label: string };
+    physicalMirror?: { layoutId: string; role: 'physical_mirror'; label: string };
   };
   shards: {
     primary: HydraShardRecord[];
     mirror: HydraShardRecord[];
+    physicalMirror?: HydraShardRecord[];
+    physical_mirror?: HydraShardRecord[];
+  };
+  capacityParity?: {
+    parityMet: boolean;
+    totalPrimaryGb: number;
+    totalMirrorGb: number;
+    totalDeficitGb: number;
+    thirdMirror: {
+      role: 'physical_mirror';
+      configured: boolean;
+      shardCount: number;
+      workerIds: string[];
+      capacityGb: number | null;
+    };
+    alerts: Array<{
+      code: string;
+      severity: 'warning' | 'error';
+      category?: HydraCategory;
+      deficitGb?: number;
+      message: string;
+      recommendedAccountAdditions?: Array<{
+        provider: string;
+        label: string;
+        freeTierGb: number;
+        accountsNeeded: number;
+      }>;
+    }>;
   };
   mandatoryPolicy?: {
     primaryDriveRequired: boolean;
@@ -233,6 +268,26 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [assetSearchQuery, setAssetSearchQuery] = useState('');
+  const [assetTagFilter, setAssetTagFilter] = useState<string>('all');
+  const [viewerLoading, setViewerLoading] = useState(false);
+  const [viewerAsset, setViewerAsset] = useState<{
+    asset: { assetId: string; logicalPath: string; mimeType?: string; sizeBytes?: number; sha256Checksum?: string };
+    contentText: string | null;
+    contentBase64: string;
+    servedFromRole?: string;
+    provider?: string;
+    healedShards?: string[];
+    primaryUrl?: string | null;
+    mirrorUrl?: string | null;
+    links?: {
+      primary: { label: string; provider: string | null; url: string | null } | null;
+      mirror: { label: string; provider: string | null; url: string | null } | null;
+      physicalMirrors: Array<{ label: string; workerId?: string | null; url: string | null }>;
+    };
+    tags?: string[];
+  } | null>(null);
+  const [viewerError, setViewerError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [editingRole, setEditingRole] = useState<HydraLayoutRole | null>(null);
 
@@ -448,6 +503,43 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     );
   }
 
+  const allShardsFlat = useMemo(() => {
+    if (!overview) return [];
+    return [
+      ...(overview.shards.primary || []),
+      ...(overview.shards.mirror || []),
+      ...(overview.shards.physicalMirror || overview.shards.physical_mirror || []),
+    ];
+  }, [overview]);
+
+  const assetSearchHits = useMemo<HydraAssetSearchHit[]>(() => {
+    if (!overview) return [];
+    return searchHydraAssets(overview.assets as any, allShardsFlat as any, {
+      query: assetSearchQuery,
+      tags: assetTagFilter === 'all' ? [] : [assetTagFilter],
+      limit: 50,
+    });
+  }, [overview, allShardsFlat, assetSearchQuery, assetTagFilter]);
+
+  const handleOpenAssetViewer = useCallback(async (assetId: string) => {
+    setViewerLoading(true);
+    setViewerError(null);
+    try {
+      const resp = await fetch(`/api/hydra/assets/read?assetId=${encodeURIComponent(assetId)}`, {
+        credentials: 'include',
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.error || `Failed to load asset (${resp.status})`);
+      }
+      setViewerAsset(data);
+    } catch (err) {
+      setViewerError(err instanceof Error ? err.message : 'Unable to load asset preview.');
+    } finally {
+      setViewerLoading(false);
+    }
+  }, []);
+
   return (
     <div data-testid="hydra-view" className="flex flex-col gap-5">
       <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 flex flex-wrap items-center justify-between gap-4">
@@ -498,6 +590,18 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                 >
                   Auto-Backup Linked ({overview.shardLinks?.length ?? 0})
                 </span>
+                {overview.capacityParity && (
+                  <span
+                    data-testid="hydra-third-mirror-badge"
+                    className={`px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border ${
+                      overview.capacityParity.thirdMirror.configured
+                        ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
+                        : 'border-amber-500/40 text-amber-300 bg-amber-500/10'
+                    }`}
+                  >
+                    3rd Physical Mirror ({overview.capacityParity.thirdMirror.shardCount} worker{overview.capacityParity.thirdMirror.shardCount === 1 ? '' : 's'})
+                  </span>
+                )}
                 </>
               )}
             </div>
@@ -556,6 +660,30 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {overview?.capacityParity && overview.capacityParity.alerts.length > 0 && (
+        <section
+          data-testid="hydra-capacity-parity-alerts"
+          className="p-3 border border-amber-500/50 bg-amber-500/10 text-amber-100 text-xs font-mono rounded-sm flex flex-col gap-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold uppercase tracking-wider flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              Mirror Capacity Parity & Account Alerts (Primary: {overview.capacityParity.totalPrimaryGb} GB · Cloud Mirror: {overview.capacityParity.totalMirrorGb} GB)
+            </span>
+            {overview.capacityParity.totalDeficitGb > 0 && (
+              <span className="px-2 py-0.5 text-[10px] rounded-xs border border-rose-400/50 bg-rose-500/20 text-rose-200">
+                Deficit: {overview.capacityParity.totalDeficitGb} GB
+              </span>
+            )}
+          </div>
+          <ul className="list-disc pl-5 space-y-1">
+            {overview.capacityParity.alerts.map((alert, idx) => (
+              <li key={`${alert.code}-${idx}`}>{alert.message}</li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {actionMessage && (
@@ -846,6 +974,118 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
             )}
           </div>
 
+          <div
+            data-testid="hydra-asset-search-panel"
+            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 md:col-span-2"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                Hydrive Asset Search (Fuzzy &amp; Similarity)
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                {(['all', 'document', 'repo', 'script', 'media'] as const).map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setAssetTagFilter(tag)}
+                    className={`px-2 py-0.5 rounded-xs border uppercase cursor-pointer ${
+                      assetTagFilter === tag
+                        ? 'border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas)]'
+                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]'
+                    }`}
+                  >
+                    {tag === 'all' ? 'All' : tag === 'repo' ? 'Repos / Folders' : `${tag}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="relative mb-3">
+              <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="hydra-asset-search-input"
+                value={assetSearchQuery}
+                onChange={(e) => setAssetSearchQuery(e.target.value)}
+                placeholder="Search documents, resumes, repos, scripts, or media (typo-tolerant & similarity match)..."
+                className="w-full pl-8 pr-3 py-2 text-xs font-mono border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
+              />
+            </div>
+            {assetSearchHits.length === 0 ? (
+              <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">
+                {assetSearchQuery.trim()
+                  ? `No matching Hydrive assets for "${assetSearchQuery.trim()}".`
+                  : 'No protected assets stored yet.'}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2 max-h-80 overflow-y-auto">
+                {assetSearchHits.map((hit) => (
+                  <div
+                    key={hit.assetId}
+                    data-testid="hydra-asset-search-hit"
+                    className="p-2.5 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-xs text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <FileText className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
+                        <span className="text-[var(--atax-theme-node-text)] font-semibold truncate">
+                          {hit.logicalPath}
+                        </span>
+                        {assetSearchQuery.trim() && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded-xs border border-emerald-500/40 bg-emerald-500/10 text-emerald-300">
+                            {Math.round(hit.score * 100)}% · {hit.matchReasons.join(', ')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        {hit.tags.slice(0, 5).map((t) => (
+                          <span
+                            key={t}
+                            className="px-1.5 py-0.5 text-[10px] rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]"
+                          >
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenAssetViewer(hit.assetId)}
+                        className="px-2 py-1 text-[10px] uppercase border border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] rounded-xs cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Eye className="w-3 h-3" />
+                        View
+                      </button>
+                      {hit.primaryUrl && (
+                        <a
+                          href={hit.primaryUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-1 text-[10px] uppercase border border-sky-500/40 text-sky-300 rounded-xs inline-flex items-center gap-1 hover:bg-sky-500/10"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Primary
+                        </a>
+                      )}
+                      {hit.mirrorUrl && (
+                        <a
+                          href={hit.mirrorUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-1 text-[10px] uppercase border border-emerald-500/40 text-emerald-300 rounded-xs inline-flex items-center gap-1 hover:bg-emerald-500/10"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Mirror
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4">
             <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] mb-3 flex items-center gap-2">
               <RotateCcw className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
@@ -913,14 +1153,14 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
 
             <div className="flex flex-col gap-2">
               <h3 className="text-xs font-mono uppercase text-[var(--atax-theme-text-muted)]">
-                Configured Shards ({overview.shards[editingRole].length})
+                Configured Shards ({(overview.shards[editingRole] || []).length})
               </h3>
-              {overview.shards[editingRole].length === 0 ? (
+              {(overview.shards[editingRole] || []).length === 0 ? (
                 <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">
                   No shards configured for {editingRole} yet. Add one below.
                 </p>
               ) : (
-                overview.shards[editingRole].map((shard) => (
+                (overview.shards[editingRole] || []).map((shard) => (
                   <div
                     key={shard.shardId}
                     className="p-3 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-xs flex items-center justify-between gap-3 text-xs font-mono"
@@ -1099,6 +1339,105 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {(viewerAsset || viewerLoading || viewerError) && (
+        <div
+          data-testid="hydra-asset-viewer-modal"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-5 flex flex-col gap-3 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[var(--atax-theme-node-border)] pb-3">
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] truncate">
+                  {viewerAsset?.asset?.logicalPath || 'Hydrive Asset Viewer'}
+                </h2>
+                {viewerAsset && (
+                  <p className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+                    {viewerAsset.asset.mimeType || 'application/octet-stream'} · Served from {viewerAsset.servedFromRole || 'primary'} ({viewerAsset.provider || 'shard'})
+                    {viewerAsset.healedShards && viewerAsset.healedShards.length > 0
+                      ? ` · Auto-healed ${viewerAsset.healedShards.length} shard(s)`
+                      : ''}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewerAsset(null);
+                  setViewerError(null);
+                }}
+                className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] cursor-pointer"
+                aria-label="Close asset viewer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {viewerLoading && (
+              <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">Loading verified asset from Hydrive...</p>
+            )}
+            {viewerError && (
+              <p className="text-xs font-mono text-rose-400">{viewerError}</p>
+            )}
+            {viewerAsset && (
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                  {(viewerAsset.primaryUrl || viewerAsset.links?.primary?.url) && (
+                    <a
+                      href={viewerAsset.primaryUrl || viewerAsset.links?.primary?.url || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-xs border border-sky-500/50 bg-sky-500/10 text-sky-300 inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open in Primary Drive ({viewerAsset.links?.primary?.provider || 'Primary'})
+                    </a>
+                  )}
+                  {(viewerAsset.mirrorUrl || viewerAsset.links?.mirror?.url) && (
+                    <a
+                      href={viewerAsset.mirrorUrl || viewerAsset.links?.mirror?.url || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-xs border border-emerald-500/50 bg-emerald-500/10 text-emerald-300 inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open in Mirror Drive ({viewerAsset.links?.mirror?.provider || 'Mirror'})
+                    </a>
+                  )}
+                  {viewerAsset.links?.physicalMirrors?.map((pm, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-1 rounded-xs border border-amber-500/40 bg-amber-500/10 text-amber-200"
+                    >
+                      3rd Physical Mirror: {pm.url || pm.label}
+                    </span>
+                  ))}
+                </div>
+                {viewerAsset.contentText !== null ? (
+                  <pre className="p-3 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-xs font-mono text-[var(--atax-theme-node-text)] overflow-x-auto max-h-[55vh] whitespace-pre-wrap">
+                    {viewerAsset.contentText}
+                  </pre>
+                ) : viewerAsset.asset.mimeType?.startsWith('image/') ? (
+                  <img
+                    src={`data:${viewerAsset.asset.mimeType};base64,${viewerAsset.contentBase64}`}
+                    alt={viewerAsset.asset.logicalPath}
+                    className="max-h-[55vh] object-contain rounded-xs border border-[var(--atax-theme-node-border)]"
+                  />
+                ) : viewerAsset.asset.mimeType === 'application/pdf' ? (
+                  <iframe
+                    title={viewerAsset.asset.logicalPath}
+                    src={`data:application/pdf;base64,${viewerAsset.contentBase64}`}
+                    className="w-full h-[55vh] rounded-xs border border-[var(--atax-theme-node-border)] bg-white"
+                  />
+                ) : (
+                  <div className="p-4 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-xs font-mono text-[var(--atax-theme-text-muted)]">
+                    Binary asset verified (SHA-256: {viewerAsset.asset.sha256Checksum?.slice(0, 16)}…). Use the Primary or Mirror Drive links above to open or download directly.
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       )}
