@@ -15,7 +15,21 @@ export interface FernaProviderSpec {
   readonly vaultProviders: readonly string[];
   readonly defaultUnit: string;
   readonly supportsDualUse: boolean;
+  readonly lastResortOnly?: boolean;
+  readonly preferenceRank?: number;
   readonly description: string;
+}
+
+export interface FernaFmrlPolicy {
+  readonly element: 'ferna';
+  readonly unitName: 'Furnace';
+  readonly fmrlIncludedInFurnace: boolean;
+  readonly disposablePublicBridgePolicy: 'last_resort_only';
+  readonly ciPreferenceOrder: readonly string[];
+  readonly codespaceMinDeleteAgeDays: number;
+  readonly codespaceMinDeleteAgeHours: number;
+  readonly codespaceMinDeleteAgeMinutes: number;
+  readonly codespaceLifecycleStrategy: 'stop_after_work_delete_after_72h';
 }
 
 export interface FernaShardRecord {
@@ -69,6 +83,7 @@ export declare const FERNA_SHARD_CATEGORIES: readonly FernaShardCategory[];
 export declare const FERNA_FURNACE_STATUSES: readonly FernaFurnaceStatus[];
 export declare const FERNA_STACK_PROFILES: readonly FernaStackProfile[];
 export declare const FERNA_PROVIDER_CATALOG: Readonly<Record<string, FernaProviderSpec>>;
+export declare const FERNA_FMRL_POLICY: FernaFmrlPolicy;
 
 export declare function normalizeFernaSlug(raw: unknown, fallback?: string): string;
 export declare function normalizeFernaProvider(rawProvider: unknown, categoryHint?: string | null): string | null;
