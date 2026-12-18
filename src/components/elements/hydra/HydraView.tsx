@@ -495,14 +495,6 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
     }
   };
 
-  if (loading && !overview) {
-    return (
-      <div data-testid="hydra-view-loading" className="p-6 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm">
-        <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">Loading Hydra / Hydrive telemetry...</p>
-      </div>
-    );
-  }
-
   const allShardsFlat = useMemo(() => {
     if (!overview) return [];
     return [
@@ -539,6 +531,14 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
       setViewerLoading(false);
     }
   }, []);
+
+  if (loading && !overview) {
+    return (
+      <div data-testid="hydra-view-loading" className="p-6 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm">
+        <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">Loading Hydra / Hydrive telemetry...</p>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="hydra-view" className="flex flex-col gap-5">
