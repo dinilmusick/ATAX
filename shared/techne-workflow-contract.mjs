@@ -483,4 +483,176 @@ export function extractReferencedWorkflows(definition) {
   return refs;
 }
 
+/**
+ * Validates the full transitive Workflow dependency graph starting from a root definition.
+ *
+ * Detects:
+ *  - Direct self-cycles (A -> A)
+ *  - Indirect transitive cycles (A -> B -> C -> A, or B -> C -> B)
+ *  - Cycles introduced by editing an existing callee (when knownWorkflowsById contains callers)
+ *  - Excessive nesting depth (> maxDepth)
+ *  - Excessive expanded transitive node count (> maxTotalNodes)
+ *  - Missing referenced workflows (when requireTargetsExist is true)
+ *
+ * Returns { valid, errors, cyclePath, maxObservedDepth, estimatedTotalNodes, resolvedRevisions }.
+ */
+export function validateTransitiveWorkflowGraph({
+  rootWorkflowId = null,
+  rootDefinition,
+  knownWorkflowsById = new Map(),
+  maxDepth = DEFAULT_MAX_NESTING_DEPTH,
+  maxTotalNodes = MAX_TOTAL_EXECUTION_NODES,
+  requireTargetsExist = false,
+}) {
+  const errors = [];
+  const resolvedRevisions = {};
+  let cyclePath = null;
+  let maxObservedDepth = 0;
+  let estimatedTotalNodes = Array.isArray(rootDefinition?.nodes) ? rootDefinition.nodes.length : 0;
+
+  const effectiveMaxDepth = Math.min(Math.max(1, Number(maxDepth) || DEFAULT_MAX_NESTING_DEPTH), HARD_MAX_NESTING_DEPTH);
+  const effectiveMaxNodes = Math.max(1, Number(maxTotalNodes) || MAX_TOTAL_EXECUTION_NODES);
+
+  const rootKey = typeof rootWorkflowId === 'string' && rootWorkflowId.trim() ? rootWorkflowId.trim() : '__root__';
+
+  function dfs(currentId, currentDef, path, depth) {
+    if (depth > maxObservedDepth) maxObservedDepth = depth;
+    const refs = extractReferencedWorkflows(currentDef);
+    for (const ref of refs) {
+      const targetId = ref.targetWorkflowId;
+      const cycleIdx = path.indexOf(targetId);
+      if (cycleIdx !== -1) {
+        const chain = [...path.slice(cycleIdx), targetId];
+        if (!cyclePath) cyclePath = chain;
+        const kindLabel = chain.length === 2 ? 'Direct self-cycle' : 'Transitive workflow cycle';
+        errors.push(`${kindLabel} detected via node "${ref.nodeId}": ${chain.join(' -> ')}.`);
+        continue;
+      }
+
+      const nextDepth = depth + 1;
+      if (nextDepth > effectiveMaxDepth) {
+        errors.push(
+          `Nested workflow depth exceeded maximum (${effectiveMaxDepth}) via "${[...path, targetId].join(' -> ')}".`
+        );
+        continue;
+      }
+
+      const targetRecord = knownWorkflowsById instanceof Map ? knownWorkflowsById.get(targetId) : null;
+      if (!targetRecord) {
+        if (requireTargetsExist) {
+          errors.push(`Workflow invocation node "${ref.nodeId}" references missing workflow "${targetId}".`);
+        }
+        continue;
+      }
+
+      const targetDef = targetRecord.definition || targetRecord;
+      if (Number.isInteger(targetRecord.revision)) {
+        resolvedRevisions[targetId] = targetRecord.revision;
+      }
+      if (ref.pinnedRevision !== null && Number.isInteger(targetRecord.revision) && targetRecord.revision !== ref.pinnedRevision) {
+        // Not an error by itself unless caller requires strict pin, tracked via resolvedRevisions
+      }
+
+      const targetNodesCount = Array.isArray(targetDef?.nodes) ? targetDef.nodes.length : 0;
+      estimatedTotalNodes += targetNodesCount;
+      if (estimatedTotalNodes > effectiveMaxNodes) {
+        errors.push(
+          `Transitive workflow execution node budget exceeded (${estimatedTotalNodes} > ${effectiveMaxNodes}).`
+        );
+        return;
+      }
+
+      dfs(targetId, targetDef, [...path, targetId], nextDepth);
+    }
+  }
+
+  dfs(rootKey, rootDefinition, [rootKey], 0);
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    cyclePath,
+    maxObservedDepth,
+    estimatedTotalNodes,
+    resolvedRevisions,
+  };
+}
+
+/**
+ * Shared execution budget tracker passed across root and nested workflow runs.
+ */
+export function createExecutionBudgetTracker({
+  maxDepth = DEFAULT_MAX_NESTING_DEPTH,
+  maxTotalNodes = MAX_TOTAL_EXECUTION_NODES,
+  runTimeoutMs = 60_000,
+  startedAtMs = Date.now(),
+} = {}) {
+  const effectiveMaxDepth = Math.min(Math.max(1, Number(maxDepth) || DEFAULT_MAX_NESTING_DEPTH), HARD_MAX_NESTING_DEPTH);
+  const effectiveMaxNodes = Math.max(1, Number(maxTotalNodes) || MAX_TOTAL_EXECUTION_NODES);
+  const deadlineMs = startedAtMs + Math.max(500, Number(runTimeoutMs) || 60_000);
+  let executedNodes = 0;
+
+  return {
+    maxDepth: effectiveMaxDepth,
+    maxTotalNodes: effectiveMaxNodes,
+    deadlineMs,
+    checkDepth(depth) {
+      if (depth > effectiveMaxDepth) {
+        const err = new Error(`Nested workflow depth exceeded maximum (${effectiveMaxDepth}).`);
+        err.code = 'WORKFLOW_MAX_DEPTH_EXCEEDED';
+        throw err;
+      }
+    },
+    consumeNode(nodeId) {
+      executedNodes += 1;
+      if (executedNodes > effectiveMaxNodes) {
+        const err = new Error(
+          `Workflow total node execution budget exceeded (${executedNodes} > ${effectiveMaxNodes}) at node "${nodeId}".`
+        );
+        err.code = 'WORKFLOW_NODE_BUDGET_EXCEEDED';
+        throw err;
+      }
+      return executedNodes;
+    },
+    remainingMs(nowMs = Date.now()) {
+      return Math.max(0, deadlineMs - nowMs);
+    },
+    snapshot() {
+      return {
+        executedNodes,
+        maxTotalNodes: effectiveMaxNodes,
+        maxDepth: effectiveMaxDepth,
+        remainingMs: Math.max(0, deadlineMs - Date.now()),
+      };
+    },
+  };
+}
+
+/**
+ * Caller/callee provenance frame attached to nested workflow runs and receipts.
+ */
+export function createWorkflowCallProvenance({
+  parentWorkflowId = null,
+  parentWorkflowRevision = null,
+  parentRunId = null,
+  callerNodeId = null,
+  calleeWorkflowId,
+  calleeWorkflowRevision = 1,
+  calleeRunId = null,
+  depth = 0,
+  callChain = [],
+}) {
+  return Object.freeze({
+    parentWorkflowId,
+    parentWorkflowRevision,
+    parentRunId,
+    callerNodeId,
+    calleeWorkflowId,
+    calleeWorkflowRevision,
+    calleeRunId,
+    depth,
+    callChain: Object.freeze([...callChain]),
+  });
+}
+
 // __NEXT_CHUNK__
