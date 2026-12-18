@@ -46,7 +46,7 @@ For automated scripts or clients without OAuth 2.1 UI flows, the Worker also ret
 - Use the singular `atax_capabilities` plane:
   1. Call `atax_capabilities` (`operation: "atax_capabilities_discover"`) with a natural-language query such as `"inspect a private GitHub repo"`, `"read a GitHub file"`, `"list repository files"`, or `"inspect source code"`.
   2. Discover configured Vault GitHub aliases via `atax-platform` endpoint `atax_provider_accounts_list` (no tokens exposed).
-  3. Compose and run a Capability Workflow (`atax_workflow_compose` -> `atax_workflow_execute`) with `capabilityCategory: "stock"`, `capabilityId: "atax-platform"`, `endpointId: "atax_github_repository_inspect"` or `"atax_github_file_get"`, passing `account: "<ALIAS>"` (e.g., `PERSONAL`, `WORK`).
+  3. Compose, validate, and run a Techne **Workflow** (`atax_workflow_compose` -> `atax_workflow_validate` -> `atax_workflow_execute`) using a Techne-category `capability_endpoint` node with `capabilityCategory: "stock"`, `capabilityId: "atax-platform"`, `endpointId: "atax_github_repository_inspect"` or `"atax_github_file_get"`, passing `account: "<ALIAS>"` (e.g., `PERSONAL`, `WORK`). Capabilities are never directly invoked outside a Workflow.
 - When multiple GitHub accounts are registered, omitting `account` fails closed (`Specify an account alias when multiple accounts are configured`).
 - For FMRL CI, `atax_fmrl_create_run_dispose` returns `dispatched_account`; pass the same `account` (and optionally `dispatched_account`) to `atax_fmrl_get_status` to prevent cross-account polling mismatches.
 
