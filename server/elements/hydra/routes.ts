@@ -334,6 +334,12 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, ...result });
     }
 
+    const assetHealMatch = /^\/api\/hydra\/assets\/([^/]+)\/heal$/.exec(url.pathname);
+    if (assetHealMatch && method === 'POST') {
+      const result = await runtime.service.healAsset(owner, decodeURIComponent(assetHealMatch[1]));
+      return safeResponse(200, { ok: true, ...result });
+    }
+
     const assetMatch = /^\/api\/hydra\/assets\/([^/]+)$/.exec(url.pathname);
     if (assetMatch && method === 'DELETE') {
       const body = await parseJsonBody(request);
