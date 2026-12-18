@@ -190,4 +190,192 @@ test('Nested Workflow invocation executes with typed input/output mapping, schem
   assert.equal(badReceipt.status, 'failed');
   assert.equal(badReceipt.failure.code, 'WORKFLOW_INPUT_MAPPING_ERROR');
 });
+
+test('Transitive cycle prevention rejects direct (A->A) and indirect (A->B->C->A) cycles at edit, validate, and execution', async () => {
+  const { service, store } = makeService();
+
+  const wfC = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Workflow C',
+    definition: { nodes: [{ id: 'c1', kind: 'script', input: { ok: true } }], edges: [] },
+  });
+
+  const wfB = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Workflow B',
+    definition: {
+      nodes: [{ id: 'b1', kind: 'workflow_invoke', targetWorkflowId: wfC.workflowId }],
+      edges: [],
+    },
+  });
+
+  const wfA = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Workflow A',
+    definition: {
+      nodes: [{ id: 'a1', kind: 'workflow_invoke', targetWorkflowId: wfB.workflowId }],
+      edges: [],
+    },
+  });
+
+  // 1. Direct self-cycle on C (C -> C) rejected at edit
+  await assert.rejects(
+    () => service.editWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      workflowId: wfC.workflowId,
+      patch: {
+        nodes: [{ id: 'c1', kind: 'workflow_invoke', targetWorkflowId: wfC.workflowId }],
+        edges: [],
+      },
+    }),
+    (err) => err.code === 'TRANSITIVE_WORKFLOW_CYCLE' && /self-cycle/i.test(err.message)
+  );
+
+  // 2. Indirect transitive cycle (A -> B -> C -> A) rejected when editing C to invoke A
+  await assert.rejects(
+    () => service.editWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      workflowId: wfC.workflowId,
+      patch: {
+        nodes: [{ id: 'c1', kind: 'workflow_invoke', targetWorkflowId: wfA.workflowId }],
+        edges: [],
+      },
+    }),
+    (err) => err.code === 'TRANSITIVE_WORKFLOW_CYCLE' && /Transitive workflow cycle/i.test(err.message)
+  );
+
+  // 3. Revision-aware revalidation at execution: simulate out-of-band callee mutation introducing a cycle
+  const rawC = await store.getWorkflow(null, { ownerId: PRINCIPAL.id, workflowId: wfC.workflowId });
+  await store.saveWorkflow(null, {
+    ...rawC,
+    revision: rawC.revision + 1,
+    definition: {
+      nodes: [{ id: 'c1', kind: 'workflow_invoke', targetWorkflowId: wfA.workflowId }],
+      edges: [],
+    },
+  });
+
+  await assert.rejects(
+    () => service.executeWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      workflowId: wfA.workflowId,
+    }),
+    (err) => err.code === 'TRANSITIVE_WORKFLOW_CYCLE'
+  );
+});
+
+test('Bounded execution enforces max nesting depth, cross-tree node budget, failure propagation, and AbortSignal cancellation', async () => {
+  const { service } = makeService();
+
+  // Build 3-level chain exceeding policy.maxDepth = 1
+  const leaf = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Leaf',
+    definition: {
+      nodes: [
+        { id: 'l1', kind: 'script', input: { step: 1 } },
+        { id: 'l2', kind: 'script', input: { step: 2 } },
+      ],
+      edges: [{ source: 'l1', target: 'l2' }],
+    },
+  });
+
+  const mid = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Mid',
+    definition: {
+      nodes: [{ id: 'm1', kind: 'workflow_invoke', targetWorkflowId: leaf.workflowId }],
+      edges: [],
+    },
+  });
+
+  // Composing root with maxDepth: 1 calling mid -> leaf (depth 2) must be rejected
+  await assert.rejects(
+    () => service.composeWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      kind: 'saved',
+      name: 'Too Deep Root',
+      definition: {
+        policy: { maxDepth: 1 },
+        nodes: [{ id: 'r1', kind: 'workflow_invoke', targetWorkflowId: mid.workflowId }],
+        edges: [],
+      },
+    }),
+    /maximum \(1\)/i
+  );
+
+  // Shared total node budget enforcement (root 1 node + leaf 2 nodes = 3 > maxTotalNodes 2)
+  await assert.rejects(
+    () => service.composeWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      kind: 'saved',
+      name: 'Over Node Budget',
+      definition: {
+        policy: { maxTotalNodes: 2 },
+        nodes: [{ id: 'r1', kind: 'workflow_invoke', targetWorkflowId: leaf.workflowId }],
+        edges: [],
+      },
+    }),
+    /node budget exceeded/i
+  );
+
+  // Failure propagation from callee to caller
+  const failingCallee = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Failing Callee',
+    definition: {
+      nodes: [{ id: 'gate', kind: 'eval', expectedValue: 'PASS', input: 'FAIL' }],
+      edges: [],
+    },
+  });
+  const parentOfFail = await service.composeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    kind: 'saved',
+    name: 'Parent Of Fail',
+    definition: {
+      nodes: [{ id: 'call_fail', kind: 'workflow_invoke', targetWorkflowId: failingCallee.workflowId }],
+      edges: [],
+    },
+  });
+  const failReceipt = await service.executeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    workflowId: parentOfFail.workflowId,
+  });
+  assert.equal(failReceipt.status, 'failed');
+  assert.equal(failReceipt.failure.code, 'EVAL_FAILED');
+  assert.equal(failReceipt.nestedRuns.length, 1);
+  assert.equal(failReceipt.nestedRuns[0].status, 'failed');
+
+  // Cancellation propagation via pre-aborted AbortSignal
+  const abortController = new AbortController();
+  abortController.abort();
+  await assert.rejects(
+    () => service.executeWorkflow({
+      db: null,
+      principal: PRINCIPAL,
+      workflowId: leaf.workflowId,
+      _abortSignal: abortController.signal,
+    }),
+    (err) => err.code === 'RUN_CANCELLED'
+  );
+});
 // __NEXT_CHUNK__
