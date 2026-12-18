@@ -103,3 +103,8 @@ export declare function validateBurrowCapabilityLinkInput(input?: Record<string,
   linkMode: TerraBurrowLinkMode;
 };
 export declare function calculateBurrowUsage(shards?: TerraShardRecord[]): TerraBurrowUsage;
+
+export declare const TERRA_BURROW_NODE_KIND = 'terra_burrow';
+export declare const TERRA_BURROW_NODE_OPERATIONS: readonly ['deploy', 'redeploy', 'health_check', 'invoke', 'restart', 'pause', 'resume', 'inspect'];
+export declare const TERRA_COMPATIBLE_INPUT_TYPES: readonly ['hydra_repo', 'hydra_folder', 'furnace_artifact', 'repo_url', 'brain_context'];
+export declare function validateTerraBurrowNode(node: Record<string, unknown>): { valid: boolean; errors: string[] };
