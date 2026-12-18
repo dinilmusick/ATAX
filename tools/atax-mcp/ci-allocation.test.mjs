@@ -156,7 +156,15 @@ test('4. adding a new provider credential dynamically discovers its capabilities
   ];
 
   const before = allocateCiExecution(initial, { visibility: 'private', sourceProvider: 'github' }, { allocationState: state, nowMs: NOW });
-  assert.equal(before.tier, 'D_FMRL_LAST_RESORT');
+  assert.equal(before.tier, 'C_GITHUB_ACTIONS');
+  assert.equal(before.fmrl_used, false);
+
+  const beforeLastResort = allocateCiExecution(
+    initial,
+    { visibility: 'private', sourceProvider: 'github', allowDirectPrivateGithubActions: false },
+    { allocationState: state, nowMs: NOW }
+  );
+  assert.equal(beforeLastResort.tier, 'D_FMRL_LAST_RESORT');
 
   const withAdo = [
     ...initial,
@@ -369,14 +377,24 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
 
   const ataxBlocked = allocateCiExecution(
     accounts,
-    { visibility: 'private', sourceProvider: 'github', repository: 'dinilmusick/ATAX', mode: 'fmrl' },
+    { visibility: 'private', sourceProvider: 'github', repository: 'dinilmusick/ATAX', mode: 'fmrl', allowDirectPrivateGithubActions: false },
     { allocationState: state, nowMs: NOW }
   );
   assert.equal(ataxBlocked.tier, 'NONE_ELIGIBLE');
 
-  const decision = allocateCiExecution(
+  // By default, direct GitHub Actions is preferred ahead of disposable public FMRL bridge
+  const directPreferred = allocateCiExecution(
     accounts,
     { visibility: 'private', sourceProvider: 'github', repository: 'dinilmusick/private-app' },
+    { allocationState: state, nowMs: NOW }
+  );
+  assert.equal(directPreferred.tier, 'C_GITHUB_ACTIONS');
+  assert.equal(directPreferred.fmrl_used, false);
+
+  // Disposable public FMRL bridge is only selected as last-ditch effort when direct private Actions is disabled
+  const decision = allocateCiExecution(
+    accounts,
+    { visibility: 'private', sourceProvider: 'github', repository: 'dinilmusick/private-app', allowDirectPrivateGithubActions: false },
     { allocationState: state, nowMs: NOW }
   );
   assert.equal(decision.tier, 'D_FMRL_LAST_RESORT');
