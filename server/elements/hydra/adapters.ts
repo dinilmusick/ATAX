@@ -434,7 +434,10 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
     tokenResolver: LiveGitTokenResolver = resolveVaultTokenFromEnv
   ) {
     this.env = env;
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl =
+      fetchImpl === globalThis.fetch
+        ? (input, init) => globalThis.fetch(input, init)
+        : (input, init) => fetchImpl(input, init);
     this.tokenResolver = tokenResolver;
   }
 
