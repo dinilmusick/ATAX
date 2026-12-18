@@ -775,3 +775,91 @@ test('Mandatory Primary Hydrive + Mandatory Mirror enforcement and Cloudflare R2
   assert.equal(r2.endpoint, 'https://acct123456.r2.cloudflarestorage.com');
   assert.equal(r2.bucketName, 'atax-hydrive-mirror');
 });
+
+test('Mandatory automatic deterministic backup links analogous git (GitHub->GitLab) and bucket (B2->R2) shards', async () => {
+  const { HydraService } = await import('./service.ts');
+  const store = new InMemoryHydraStore();
+  const service = new HydraService({ store });
+
+  // Disabling automatic backup must be rejected with 409 MANDATORY_AUTO_BACKUP
+  await assert.rejects(
+    () => service.updateDriveConfig('owner-auto-link', { autoBackupEnabled: false }),
+    (err: any) => err?.code === 'MANDATORY_AUTO_BACKUP' && err?.statusCode === 409
+  );
+
+  // Add GitHub primary + GitLab mirror, and Backblaze B2 primary + Cloudflare R2 mirror
+  const gh = await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_gh_1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-hydrive',
+  });
+  await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_gl_1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-hydrive-mirror',
+  });
+  const b2 = await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_b2_1',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-primary',
+  });
+  await service.upsertShard('owner-auto-link', {
+    shardId: 'sh_r2_1',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'atax-hydrive-mirror',
+  });
+
+  const ov = await service.getOverview('owner-auto-link');
+  assert.equal(ov.autoBackup.enabled, true);
+  assert.equal(ov.autoBackup.mandatory, true);
+  assert.equal(ov.autoBackup.deterministic, true);
+  assert.equal(ov.shardLinks.length, 2);
+  assert.equal(ov.shardLinks.find((l) => l.primaryShardId === 'sh_gh_1')?.mirrorShardId, 'sh_gl_1');
+  assert.equal(ov.shardLinks.find((l) => l.primaryShardId === 'sh_b2_1')?.mirrorShardId, 'sh_r2_1');
+
+  // Edit in GitHub repo shard -> automatically propagates to linked GitLab mirror shard
+  const gitRep = await service.replicateLinkedMutation('owner-auto-link', {
+    primaryShardId: gh.shard.shardId,
+    logicalPath: 'repos/app/README.md',
+    operation: 'write',
+    content: '# Synced automatically from GitHub to GitLab',
+    mimeType: 'text/markdown',
+  });
+  assert.equal(gitRep.replicated, true);
+  assert.equal(gitRep.mirrorShardId, 'sh_gl_1');
+
+  // Edit in Backblaze B2 bucket shard -> automatically propagates to linked Cloudflare R2 mirror bucket shard
+  const bucketRep = await service.replicateLinkedMutation('owner-auto-link', {
+    primaryShardId: b2.shard.shardId,
+    logicalPath: 'media/sample.bin',
+    operation: 'write',
+    content: 'binary-bucket-payload',
+    mimeType: 'application/octet-stream',
+  });
+  assert.equal(bucketRep.replicated, true);
+  assert.equal(bucketRep.mirrorShardId, 'sh_r2_1');
+
+  // Route-level GET /api/hydra/links returns deterministic links
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-auto-link' }),
+  });
+  const linksRes = await dispatchHydraRequest(
+    new Request('https://atax.local/api/hydra/links', { method: 'GET' }),
+    runtime
+  );
+  assert.equal(linksRes.status, 200);
+  assert.equal((linksRes.body.links as any[]).length, 2);
+});
