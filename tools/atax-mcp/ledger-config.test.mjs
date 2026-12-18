@@ -60,3 +60,35 @@ test('restricted socket configuration cannot hydrate any maintainer provider cre
   assert.equal(r.SUPABASE_KEY_MAIN,undefined);
   assert.equal(r.MCP_SHARED_TOKEN_SHA256,undefined);
 });
+
+test('Cloudflare account object projects R2 bucket credentials and auto-derived S3 endpoint', async () => {
+  const r2Config = {
+    settings: {
+      MCP_SHARED_SUBJECT: 'owner',
+      MCP_SHARED_SCOPES: 'atax:read',
+      MCP_SHARED_TOKEN_SHA256: 'b'.repeat(64),
+    },
+    accounts: [
+      {
+        provider: 'cloudflare',
+        alias: 'MIRROR',
+        token: 'cf-api-token-longer-than-16-chars',
+        accountId: 'abcdef0123456789abcdef0123456789',
+        metadata: {
+          r2_access_key_id: 'r2-access-key-001',
+          r2_secret_access_key: 'r2-secret-key-longer-than-16-chars',
+          r2_bucket_name: 'atax-hydrive-mirror',
+          r2_jurisdiction: 'eu',
+        },
+      },
+    ],
+  };
+  const r = await loadMcpRuntimeConfig({}, async () => ({ rpc: async () => r2Config }));
+  assert.equal(r.CF_KEY_MIRROR, 'cf-api-token-longer-than-16-chars');
+  assert.equal(r.CLOUDFLARE_ACCOUNT_ID_MIRROR, 'abcdef0123456789abcdef0123456789');
+  assert.equal(r.CF_R2_ACCESS_KEY_ID_MIRROR, 'r2-access-key-001');
+  assert.equal(r.CF_R2_SECRET_ACCESS_KEY_MIRROR, 'r2-secret-key-longer-than-16-chars');
+  assert.equal(r.CF_R2_BUCKET_MIRROR, 'atax-hydrive-mirror');
+  assert.equal(r.CF_R2_JURISDICTION_MIRROR, 'eu');
+  assert.equal(r.CF_R2_ENDPOINT_MIRROR, 'https://abcdef0123456789abcdef0123456789.eu.r2.cloudflarestorage.com');
+});
