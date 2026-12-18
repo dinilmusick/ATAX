@@ -6,10 +6,16 @@
  * Pure ES module (zero external dependencies).
  */
 import {
+  CODESPACE_MIN_DELETE_AGE_DAYS,
+  CODESPACE_MIN_DELETE_AGE_HOURS,
+  CODESPACE_MIN_DELETE_AGE_MINUTES,
+  CODESPACE_MIN_DELETE_AGE_MS,
   CODESPACES_FREE_TIER_QUOTA,
   createCodespace,
   deleteCodespace,
+  evaluateCodespaceDeleteEligibility,
   listCodespaces,
+  stopCodespace,
   waitForCodespaceReady,
 } from './github-codespaces.mjs';
 import { createCodespaceExecutionBridge } from './github-codespaces-transport.mjs';
@@ -24,8 +30,8 @@ export const CODESPACE_LIFECYCLE_STAGES = Object.freeze([
   'RUN_CI',
   'DEPLOY_AND_VERIFY',
   'PERSIST_EVIDENCE_SUPABASE',
-  'DELETE_CODESPACE',
-  'VERIFY_DELETION_404',
+  'STOP_CODESPACE',
+  'DEFER_DELETION_MIN_AGE_72H',
 ]);
 
 async function persistEvidenceToSupabase(db, principal, record) {
@@ -92,7 +98,9 @@ export async function runCodespaceWorkspaceLifecycle({
   let deployResult = null;
   let executionError = null;
   let failedStage = null;
+  let stopResult = null;
   let deleteResult = null;
+  let deletionDeferredUntil = null;
   let cleanupError = null;
 
   try {
@@ -214,43 +222,41 @@ export async function runCodespaceWorkspaceLifecycle({
   } catch {
     // Error captured in executionError + failedStage; always proceed to mandatory teardown
   } finally {
-    // 8 & 9. MANDATORY DELETE CODESPACE + INDEPENDENT 404 VERIFICATION (never stop-only)
+    // 8 & 9. STOP CODESPACE AFTER WORK + DEFER DELETION FOR MINIMUM 3 DAYS (72 HOURS)
+    // Immediate create-and-delete cycles trigger GitHub account flags; keep newly created
+    // Codespaces stopped and let reconciliation delete them only after >= 3 days.
     if (codespaceName) {
       try {
-        deleteResult = await deleteCodespace({
+        stopResult = await stopCodespace({
           fetcher,
           token,
           name: codespaceName,
-          verifyDeletion: true,
-          verifyAttempts,
-          verifyDelayMs,
-          sleepFn,
         });
-        recordStage('DELETE_CODESPACE', 'completed', {
+        const createdMs = Date.parse(codespaceInfo?.created_at || startedAt);
+        deletionDeferredUntil = new Date((Number.isFinite(createdMs) ? createdMs : Date.now()) + CODESPACE_MIN_DELETE_AGE_MS).toISOString();
+        recordStage('STOP_CODESPACE', 'completed', {
           codespace_name: codespaceName,
-          delete_http_status: deleteResult.delete_http_status,
+          stop_http_status: stopResult.http_status,
+          state: stopResult.codespace?.state || 'Shutdown',
         });
-        recordStage('VERIFY_DELETION_404', deleteResult.cleanup_verified ? 'completed' : 'failed', {
+        recordStage('DEFER_DELETION_MIN_AGE_72H', 'completed', {
           codespace_name: codespaceName,
-          verified: deleteResult.cleanup_verified,
-          http_status: deleteResult.verification?.http_status ?? null,
-          reason: deleteResult.verification?.reason || null,
+          min_delete_age_days: CODESPACE_MIN_DELETE_AGE_DAYS,
+          min_delete_age_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
+          earliest_delete_at: deletionDeferredUntil,
         });
-        if (!deleteResult.cleanup_verified) {
-          cleanupError = deleteResult.verification?.error || 'Independent HTTP 404 deletion verification failed';
-        }
       } catch (err) {
         cleanupError = err instanceof Error ? err.message : String(err);
-        recordStage('DELETE_CODESPACE', 'failed', { codespace_name: codespaceName, error: cleanupError });
-        recordStage('VERIFY_DELETION_404', 'failed', { codespace_name: codespaceName, verified: false, error: cleanupError });
+        recordStage('STOP_CODESPACE', 'failed', { codespace_name: codespaceName, error: cleanupError });
+        recordStage('DEFER_DELETION_MIN_AGE_72H', 'skipped', { codespace_name: codespaceName, error: cleanupError });
       }
     } else {
-      recordStage('DELETE_CODESPACE', 'skipped', { reason: 'no_codespace_created' });
-      recordStage('VERIFY_DELETION_404', 'skipped', { reason: 'no_codespace_created' });
+      recordStage('STOP_CODESPACE', 'skipped', { reason: 'no_codespace_created' });
+      recordStage('DEFER_DELETION_MIN_AGE_72H', 'skipped', { reason: 'no_codespace_created' });
     }
   }
 
-  const cleanupVerified = codespaceName ? Boolean(deleteResult?.cleanup_verified && !cleanupError) : true;
+  const cleanupVerified = codespaceName ? Boolean(stopResult && !cleanupError) : true;
   const completedAt = new Date().toISOString();
 
   // 10. PERSIST EVIDENCE IN SUPABASE
@@ -263,7 +269,7 @@ export async function runCodespaceWorkspaceLifecycle({
     alias: accountAlias || 'DEFAULT',
     execution_id: codespaceName || `failed-create-${Date.now()}`,
     status: !executionError && cleanupVerified ? 'completed' : 'failed',
-    reason: executionError || cleanupError || 'codespace_lifecycle_completed_and_deleted',
+    reason: executionError || cleanupError || 'codespace_lifecycle_completed_and_stopped_pending_72h_retention',
     evidence: {
       task_id: taskId,
       repository,
@@ -297,7 +303,10 @@ export async function runCodespaceWorkspaceLifecycle({
     pr_result: prResult,
     ci_result: ciResult,
     deploy_result: deployResult,
+    stop_result: stopResult,
     delete_result: deleteResult,
+    cleanup_policy: 'stop_and_retain_min_72h',
+    deletion_deferred_until: deletionDeferredUntil,
     supabase_evidence: supabaseEvidence,
     stages: stageLog,
   };
@@ -313,7 +322,7 @@ export async function reconcileOrphanCodespaces({
   repository = null,
   namePrefix = 'atax-',
   explicitNames = null,
-  maxAgeMinutes = 60,
+  maxAgeMinutes = CODESPACE_MIN_DELETE_AGE_MINUTES,
   dryRun = false,
   verifyAttempts = 4,
   verifyDelayMs = 250,
@@ -324,30 +333,51 @@ export async function reconcileOrphanCodespaces({
   const explicitSet = Array.isArray(explicitNames) && explicitNames.length > 0
     ? new Set(explicitNames.map((n) => String(n).trim()))
     : null;
-  const minAgeMs = Math.max(0, Number(maxAgeMinutes) || 0) * 60_000;
+  const effectiveMinAgeMs = Math.max(CODESPACE_MIN_DELETE_AGE_MS, Math.max(0, Number(maxAgeMinutes) || 0) * 60_000);
 
-  const candidates = listed.codespaces.filter((cs) => {
-    if (!cs?.name) return false;
-    if (explicitSet) return explicitSet.has(cs.name);
-    const displayMatch = String(cs.display_name || '').toLowerCase().startsWith(String(namePrefix || 'atax-').toLowerCase());
-    const nameMatch = String(cs.name || '').toLowerCase().startsWith(String(namePrefix || 'atax-').toLowerCase());
-    if (!displayMatch && !nameMatch) return false;
-    const refTime = Date.parse(cs.last_used_at || cs.updated_at || cs.created_at || '');
-    if (!Number.isFinite(refTime)) return true;
-    return nowMs - refTime >= minAgeMs;
-  });
+  const candidates = [];
+  const skippedTooYoung = [];
+  for (const cs of listed.codespaces) {
+    if (!cs?.name) continue;
+    const matched = explicitSet
+      ? explicitSet.has(cs.name)
+      : String(cs.display_name || '').toLowerCase().startsWith(String(namePrefix || 'atax-').toLowerCase()) ||
+        String(cs.name || '').toLowerCase().startsWith(String(namePrefix || 'atax-').toLowerCase());
+    if (!matched) continue;
+
+    const eligibility = evaluateCodespaceDeleteEligibility(cs, { nowMs, minAgeMs: effectiveMinAgeMs });
+    if (!eligibility.eligible) {
+      skippedTooYoung.push({
+        name: cs.name,
+        display_name: cs.display_name,
+        repository: cs.repository,
+        created_at: eligibility.created_at,
+        age_hours: eligibility.age_hours,
+        remaining_hours: eligibility.remaining_hours,
+        earliest_delete_at: eligibility.earliest_delete_at,
+        reason: eligibility.reason,
+      });
+      continue;
+    }
+    candidates.push(cs);
+  }
 
   if (dryRun) {
     return {
       operation: 'codespace_reconcile',
       dry_run: true,
+      min_delete_age_days: CODESPACE_MIN_DELETE_AGE_DAYS,
+      min_delete_age_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
       scanned_count: listed.codespaces.length,
       orphan_count: candidates.length,
+      skipped_too_young_count: skippedTooYoung.length,
+      skipped_too_young: skippedTooYoung,
       orphans: candidates.map((c) => ({
         name: c.name,
         display_name: c.display_name,
         repository: c.repository,
         state: c.state,
+        created_at: c.created_at,
         last_used_at: c.last_used_at,
       })),
       deleted_count: 0,
@@ -367,6 +397,8 @@ export async function reconcileOrphanCodespaces({
         verifyAttempts,
         verifyDelayMs,
         sleepFn,
+        nowMs,
+        minAgeMs: effectiveMinAgeMs,
       });
       results.push({
         name: cs.name,
@@ -395,8 +427,12 @@ export async function reconcileOrphanCodespaces({
   return {
     operation: 'codespace_reconcile',
     dry_run: false,
+    min_delete_age_days: CODESPACE_MIN_DELETE_AGE_DAYS,
+    min_delete_age_hours: CODESPACE_MIN_DELETE_AGE_HOURS,
     scanned_count: listed.codespaces.length,
     orphan_count: candidates.length,
+    skipped_too_young_count: skippedTooYoung.length,
+    skipped_too_young: skippedTooYoung,
     deleted_count: deletedCount,
     failed_count: failedCount,
     all_cleanup_verified: failedCount === 0,
