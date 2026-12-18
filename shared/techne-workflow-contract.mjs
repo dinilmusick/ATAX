@@ -655,4 +655,181 @@ export function createWorkflowCallProvenance({
   });
 }
 
-// __NEXT_CHUNK__
+/**
+ * Preserves hierarchy: Goal -> Workflow Nodes -> Workflow Node Graph -> Graph Nodes.
+ *
+ * Creates a Goal-scoped Workflow instance from a reusable preset Workflow.
+ * - Uses the exact same canonical Workflow schema/runtime as reusable Workflows.
+ * - Retains sourceWorkflowId and sourceWorkflowRevision provenance.
+ * - Deep-clones the definition so editing the Goal-scoped instance NEVER mutates
+ *   the reusable preset unless explicitly saved back.
+ */
+export function createGoalWorkflowInstanceProvenance({
+  goalId,
+  goalNodeId = null,
+  sourceWorkflowId,
+  sourceWorkflowRevision = 1,
+  instantiatedAt = new Date().toISOString(),
+  syncedRevision = sourceWorkflowRevision,
+  lastSavedBackAt = null,
+}) {
+  const cleanGoalId = typeof goalId === 'string' ? goalId.trim() : '';
+  const cleanSourceId = typeof sourceWorkflowId === 'string' ? sourceWorkflowId.trim() : '';
+  if (!cleanGoalId) throw new TypeError('goalId is required for Goal-scoped Workflow provenance.');
+  if (!cleanSourceId) throw new TypeError('sourceWorkflowId is required for Goal-scoped Workflow provenance.');
+  if (!Number.isInteger(sourceWorkflowRevision) || sourceWorkflowRevision < 1) {
+    throw new TypeError('sourceWorkflowRevision must be a positive integer.');
+  }
+  return Object.freeze({
+    goalId: cleanGoalId,
+    goalNodeId: typeof goalNodeId === 'string' && goalNodeId.trim() ? goalNodeId.trim() : null,
+    sourceWorkflowId: cleanSourceId,
+    sourceWorkflowRevision,
+    syncedRevision: Number.isInteger(syncedRevision) && syncedRevision >= 1 ? syncedRevision : sourceWorkflowRevision,
+    instantiatedAt,
+    lastSavedBackAt,
+  });
+}
+
+export function createGoalWorkflowNodeInstance({
+  goalId,
+  goalNodeId = null,
+  sourceWorkflow,
+  ownerId,
+  label = null,
+  nowMs = Date.now(),
+  idFactory,
+}) {
+  if (!isObj(sourceWorkflow) || typeof sourceWorkflow.id !== 'string' || !sourceWorkflow.id.trim()) {
+    throw new TypeError('A valid sourceWorkflow record is required to instantiate a Goal Workflow Node.');
+  }
+  if (typeof ownerId !== 'string' || !ownerId.trim()) {
+    throw new TypeError('ownerId is required to instantiate a Goal Workflow Node.');
+  }
+  if (typeof idFactory !== 'function') {
+    throw new TypeError('idFactory is required to generate the Goal-scoped Workflow instance ID.');
+  }
+  const cleanGoalId = typeof goalId === 'string' ? goalId.trim() : '';
+  if (!cleanGoalId) throw new TypeError('goalId is required.');
+
+  const instanceId = idFactory();
+  const resolvedGoalNodeId = typeof goalNodeId === 'string' && goalNodeId.trim()
+    ? goalNodeId.trim()
+    : `gwn_${instanceId.replace(/^w_/, '')}`;
+  const createdAt = new Date(nowMs).toISOString();
+  const sourceRev = Number.isInteger(sourceWorkflow.revision) && sourceWorkflow.revision >= 1
+    ? sourceWorkflow.revision
+    : 1;
+  const clonedDefinition = cloneSafe(sourceWorkflow.definition || { schemaVersion: 1, nodes: [], edges: [] });
+
+  const provenance = createGoalWorkflowInstanceProvenance({
+    goalId: cleanGoalId,
+    goalNodeId: resolvedGoalNodeId,
+    sourceWorkflowId: sourceWorkflow.id,
+    sourceWorkflowRevision: sourceRev,
+    instantiatedAt: createdAt,
+    syncedRevision: sourceRev,
+  });
+
+  const instanceWorkflow = {
+    id: instanceId,
+    entityKind: WORKFLOW_ENTITY_KIND,
+    kind: 'saved',
+    scope: 'goal_instance',
+    ownerId,
+    goalId: cleanGoalId,
+    goalNodeId: resolvedGoalNodeId,
+    provenance,
+    name: label || sourceWorkflow.name || sourceWorkflow.definition?.name || instanceId,
+    description: sourceWorkflow.description || sourceWorkflow.definition?.description || '',
+    slug: null,
+    tags: Array.isArray(sourceWorkflow.tags) ? [...sourceWorkflow.tags] : [],
+    stickyNotes: Array.isArray(sourceWorkflow.stickyNotes) ? cloneSafe(sourceWorkflow.stickyNotes) : [],
+    annotations: Array.isArray(sourceWorkflow.annotations) ? cloneSafe(sourceWorkflow.annotations) : [],
+    dependencies: Array.isArray(sourceWorkflow.dependencies) ? [...sourceWorkflow.dependencies] : [],
+    mentionGrants: Array.isArray(sourceWorkflow.mentionGrants) ? cloneSafe(sourceWorkflow.mentionGrants) : [],
+    definition: clonedDefinition,
+    revision: 1,
+    status: 'draft',
+    createdAt,
+    updatedAt: createdAt,
+    expiresAt: null,
+  };
+
+  const goalWorkflowNode = Object.freeze({
+    id: resolvedGoalNodeId,
+    type: GOAL_WORKFLOW_NODE_TYPE,
+    goalId: cleanGoalId,
+    data: Object.freeze({
+      kind: WORKFLOW_ENTITY_KIND,
+      scope: 'goal_instance',
+      workflowId: instanceId,
+      revision: 1,
+      goalId: cleanGoalId,
+      goalNodeId: resolvedGoalNodeId,
+      sourceWorkflowId: sourceWorkflow.id,
+      sourceWorkflowRevision: sourceRev,
+      label: instanceWorkflow.name,
+    }),
+  });
+
+  return {
+    instanceWorkflow,
+    goalWorkflowNode,
+    provenance,
+  };
+}
+
+/**
+ * Explicitly saves edits from a Goal-scoped Workflow instance back to its reusable preset.
+ * Never runs implicitly on normal instance edits.
+ */
+export function saveGoalWorkflowInstanceBackToPreset({
+  instanceWorkflow,
+  presetWorkflow,
+  ownerId,
+  nowMs = Date.now(),
+}) {
+  if (!isObj(instanceWorkflow) || instanceWorkflow.scope !== 'goal_instance') {
+    throw new Error('Only a Goal-scoped Workflow instance (scope: "goal_instance") can be saved back to a preset.');
+  }
+  if (!isObj(presetWorkflow) || typeof presetWorkflow.id !== 'string') {
+    throw new Error('A valid reusable preset Workflow is required.');
+  }
+  if (typeof ownerId !== 'string' || !ownerId.trim() || instanceWorkflow.ownerId !== ownerId || presetWorkflow.ownerId !== ownerId) {
+    throw new Error('Workflow owner authorization failed.');
+  }
+  const prov = instanceWorkflow.provenance;
+  if (!isObj(prov) || prov.sourceWorkflowId !== presetWorkflow.id) {
+    throw new Error(
+      `Goal-scoped Workflow instance "${instanceWorkflow.id}" does not originate from preset "${presetWorkflow.id}".`
+    );
+  }
+
+  const updatedAt = new Date(nowMs).toISOString();
+  const nextPresetRevision = (Number.isInteger(presetWorkflow.revision) ? presetWorkflow.revision : 1) + 1;
+
+  const updatedPreset = {
+    ...presetWorkflow,
+    entityKind: WORKFLOW_ENTITY_KIND,
+    scope: presetWorkflow.scope || 'reusable',
+    definition: cloneSafe(instanceWorkflow.definition),
+    revision: nextPresetRevision,
+    updatedAt,
+  };
+
+  const updatedInstance = {
+    ...instanceWorkflow,
+    provenance: createGoalWorkflowInstanceProvenance({
+      ...prov,
+      syncedRevision: nextPresetRevision,
+      lastSavedBackAt: updatedAt,
+    }),
+    updatedAt,
+  };
+
+  return {
+    updatedPreset,
+    updatedInstance,
+  };
+}
