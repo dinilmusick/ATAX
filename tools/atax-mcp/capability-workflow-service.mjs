@@ -1523,6 +1523,8 @@ export function createCapabilityWorkflowService({
             const payload = {
               driveId: resolveMandatoryDriveAlias(nodeInput?.driveId || node.driveId),
               mandatoryPrimaryDrive: true,
+              autoMirrorBackup: true,
+              mirrorReplicationMode: 'automatic_deterministic',
               operation: runtimeOp,
               shardCategory: classification ? classification.category : (explicitCategory || 'auto'),
               requestedShardCategory: runtimeShardCategory,
