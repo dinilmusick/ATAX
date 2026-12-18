@@ -233,6 +233,11 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, ...linkState });
     }
 
+    if (url.pathname === '/api/hydra/capacity-parity' && method === 'GET') {
+      const capacityParity = await runtime.service.getCapacityParity(owner);
+      return safeResponse(200, { ok: true, capacityParity });
+    }
+
     if (url.pathname === '/api/hydra/links/replicate' && method === 'POST') {
       const body = await parseJsonBody(request);
       assertNoHydraCredentials(body, 'Hydra linked replication request');
@@ -285,6 +290,29 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, classification });
     }
 
+    if (url.pathname === '/api/hydra/assets/search' && method === 'GET') {
+      const query = url.searchParams.get('q') ?? url.searchParams.get('query') ?? '';
+      const category = url.searchParams.get('category') as any;
+      const shardId = url.searchParams.get('shardId') || null;
+      const rawTags = url.searchParams.get('tags') || '';
+      const tags = rawTags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
+      const limitParam = url.searchParams.get('limit');
+      const limit = limitParam ? Number(limitParam) : undefined;
+      const result = await runtime.service.searchAssets(owner, {
+        query,
+        category: category || null,
+        shardId,
+        tags,
+        includeDeleted,
+        limit,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
     if (url.pathname === '/api/hydra/assets' && method === 'GET') {
       const category = url.searchParams.get('category') as any;
       const pathPrefix = url.searchParams.get('pathPrefix');
@@ -322,6 +350,8 @@ export async function dispatchHydraRequest(
         targetShardId: typeof body.targetShardId === 'string' ? body.targetShardId : null,
         structuredRecord: body.structuredRecord === true,
         tableName: typeof body.tableName === 'string' ? body.tableName : null,
+        tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
         requireVerifiedCapacity: Boolean(body.requireVerifiedCapacity),
       });
