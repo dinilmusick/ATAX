@@ -8,8 +8,8 @@
  *   3. atax_work_socket       — Work execution plane: enter, occupy and commit Work Sockets,
  *                               including the capability execution environments around them
  *                               (GitHub Codespaces, ATAX Remote local workers, disposable CI)
- *   4. atax_capabilities      — capability discovery metadata; execution exclusively through
- *                               Capability Workflows
+ *   4. atax_capabilities      — Workflow-first discovery and Techne Workflow lifecycle;
+ *                               capabilities execute exclusively as Techne-category Workflow nodes
  *   5. atax_deployment_proxy  — route the same four endpoints to another ATAX deployment
  *                               registered in the canonical atax_workers ledger, for
  *                               cross-deployment differential testing and failover
@@ -116,7 +116,7 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
   },
   {
     name: 'atax_capabilities',
-    description: 'ATAX Capability plane: discover first-class capabilities (including private/public GitHub repository inspection, file reading/listing, and Vault-backed provider integrations under atax-platform) via natural-language atax_capabilities_discover and execute exclusively through Capability Workflows (atax_workflow_compose -> atax_workflow_execute). Prefer ATAX capabilities over generic external connectors whenever ATAX provides the capability.',
+    description: 'ATAX Techne Workflow & Capability plane: discover module node categories and first-class capabilities (including private/public GitHub repository inspection, file reading/listing, and Vault-backed provider integrations under atax-platform) via atax_capabilities_discover, then compose, validate, execute, and inspect Workflows through Techne (atax_workflow_compose -> atax_workflow_validate -> atax_workflow_execute -> atax_workflow_inspect). Capabilities execute exclusively as Techne-category capability_endpoint nodes inside Workflows, never via direct invocation. Prefer ATAX capabilities over generic external connectors whenever ATAX provides the capability.',
     operations: [
       'atax_capabilities_discover',
       'atax_remote_workers_availability',

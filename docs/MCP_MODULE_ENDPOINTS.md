@@ -1,6 +1,8 @@
-# ATAX Tab-Aligned MCP Module Surface & Agent Onboarding Contract
+# ATAX MCP Surface & Agent Onboarding Contract
 
-## Architecture
+> **ATAX 3.0 Consolidated Surface & Techne Workflow-First Execution:** The live MCP gateway (`tools/atax-mcp/consolidated-tools.mjs`) exposes five consolidated public endpoints (`atax_core`, `atax_brains`, `atax_work_socket`, `atax_capabilities`, `atax_deployment_proxy`) with **Techne Workflows** as the primary execution interface. Capabilities execute exclusively as Techne-category `capability_endpoint` nodes inside Workflows (`atax_capabilities_discover -> atax_workflow_compose -> atax_workflow_validate -> atax_workflow_execute -> atax_workflow_inspect`); direct capability invocation (`atax_capability_endpoint_invoke`, `atax_code_execution_run`) is disabled. See [`docs/atax-3-mcp-workflow-first-contract.md`](./atax-3-mcp-workflow-first-contract.md) for the full ATAX 3.0 MCP client contract, heterogeneous module node categories, nested Workflow cycle prevention, and Goal-scoped Workflow Node instances.
+
+## Tab-Aligned Module Registry Architecture
 
 The authenticated dashboard and remote MCP gateway share `shared/atax-module-registry.mjs`. The registry exposes **seven** stable public module tools aligned 1-to-1 with the first-class UI tabs in `src/App.tsx` (Systems are managed directly inside the Brains/Visions graph):
 
