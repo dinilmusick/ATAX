@@ -12,9 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  FERNA_FMRL_POLICY,
   FERNA_PROVIDER_CATALOG,
   FERNA_SHARD_CATEGORIES,
   FERNA_STACK_PROFILES,
+  type FernaFmrlPolicy,
   type FernaFurnaceRecord,
   type FernaShardCategory,
 } from '../../../../shared/elements/ferna/contract.mjs';
@@ -40,6 +42,7 @@ interface FernaAccountCandidate {
 interface FernaOverviewPayload {
   element: 'ferna';
   unitName: 'Furnace';
+  fmrlPolicy?: FernaFmrlPolicy;
   furnaces: FernaFurnaceRecord[];
   accounts: FernaAccountCandidate[];
   summary: {
@@ -283,6 +286,24 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
           {error}
         </div>
       )}
+
+      {/* Furnace FMRL Account-Safety Policy Banner */}
+      <div
+        className="border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 rounded-sm flex flex-wrap items-center justify-between gap-2 text-xs"
+        data-testid="ferna-fmrl-policy-banner"
+      >
+        <div className="flex items-center gap-2 text-[var(--atax-theme-text)]">
+          <span className="font-mono uppercase tracking-wider text-[10px] px-1.5 py-0.5 rounded-xs border border-amber-500/40 bg-amber-500/15 text-amber-300 font-semibold">
+            FMRL in Furnace
+          </span>
+          <span>
+            Public FMRL CI bridge is strictly <strong>last-resort only</strong> (external CI &amp; direct GitHub Actions across accounts run first).
+          </span>
+        </div>
+        <span className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
+          Codespace delete cooldown: min {overview?.fmrlPolicy?.codespaceMinDeleteAgeDays ?? FERNA_FMRL_POLICY.codespaceMinDeleteAgeDays} days ({overview?.fmrlPolicy?.codespaceMinDeleteAgeHours ?? FERNA_FMRL_POLICY.codespaceMinDeleteAgeHours}h)
+        </span>
+      </div>
 
       {/* Summary KPI Row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
