@@ -162,7 +162,7 @@ export async function dispatchHydraRequest(
   const auth = await runtime.authenticate(request);
   if (requiresAuth && (!auth.authenticated || !auth.ownerSubject)) {
     return safeResponse(401, {
-      error: 'Operator authentication required for Hydra mutations and asset reads. Unlock Settings to continue.',
+      error: 'Operator authentication required for Hydra mutations and asset reads. Sign in to continue.',
       code: 'UNAUTHORIZED',
     });
   }
