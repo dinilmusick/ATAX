@@ -1,4 +1,5 @@
 import {
+  FERNA_FMRL_POLICY,
   FERNA_PROVIDER_CATALOG,
   FERNA_SHARD_CATEGORIES,
   FERNA_STACK_PROFILES,
@@ -382,6 +383,7 @@ export class FernaService {
       categories: FERNA_SHARD_CATEGORIES,
       stackProfiles: FERNA_STACK_PROFILES,
       providerCatalog: FERNA_PROVIDER_CATALOG,
+      fmrlPolicy: FERNA_FMRL_POLICY,
       furnaces,
       accounts,
       summary: {
