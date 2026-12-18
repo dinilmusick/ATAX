@@ -2032,6 +2032,30 @@ export function createCapabilityWorkflowService({
               operation: runtimeOp,
               brainContext: rawBrainResult?.brainContext || rawBrainResult?.context || rawBrainResult,
             });
+          } else {
+            const registeredAdapter = adapterRegistry.getByNodeKind(kind);
+            if (!registeredAdapter || typeof registeredAdapter.executeNode !== 'function') {
+              const err = new Error(`No executor registered for workflow node kind "${kind}".`);
+              err.code = 'NODE_EXECUTOR_UNAVAILABLE';
+              throw err;
+            }
+            const rawAdapterOutput = await withTimeout(
+              () => registeredAdapter.executeNode({
+                node,
+                nodeInput,
+                principal,
+                db,
+                env,
+                fetcher,
+                context,
+                signal: runAbortController.signal,
+                invokeTool,
+                confirmed: Boolean(confirmed || node.confirmed),
+              }),
+              nodeTimeout,
+              `Module node ${registeredAdapter.category}/${kind}`
+            );
+            output = redactSecretFields(rawAdapterOutput);
           }
         }
 
@@ -2059,8 +2083,10 @@ export function createCapabilityWorkflowService({
           summary: {
             nodeId: node.id,
             kind,
+            ...(moduleCategory ? { moduleCategory } : {}),
             ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
             ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+            ...nestedStepMeta,
             status: 'completed',
             durationMs: Date.now() - nodeStart,
             ...(anyRemoteExecution || stepMeta.placement === 'remote' ? stepMeta : {}),
@@ -2079,8 +2105,10 @@ export function createCapabilityWorkflowService({
           summary: {
             nodeId: node.id,
             kind,
+            ...(moduleCategory ? { moduleCategory } : {}),
             ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
             ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+            ...nestedStepMeta,
             status: 'failed',
             durationMs: Date.now() - nodeStart,
             ...(err?.dispatchId ? { dispatchId: err.dispatchId } : {}),
@@ -2156,10 +2184,28 @@ export function createCapabilityWorkflowService({
       }
     }
 
+    activeRunControllers.delete(run.id);
+    if (_abortSignal) {
+      _abortSignal.removeEventListener('abort', onParentAbort);
+    }
+
     const completedIso = new Date(Math.max(nowMs, Date.now())).toISOString();
     const terminalNodeId = workflow.definition.outputNodeId
       || validation.topologicalOrder[validation.topologicalOrder.length - 1];
-    const finalOutput = finalStatus === 'completed' ? nodeOutputs.get(terminalNodeId) : null;
+    let finalOutput = finalStatus === 'completed' ? nodeOutputs.get(terminalNodeId) : null;
+
+    if (finalStatus === 'completed' && isObj(workflow.definition.outputSchema)) {
+      const outputCheck = validateValueAgainstPortSchema(finalOutput, workflow.definition.outputSchema, 'output');
+      if (!outputCheck.valid) {
+        finalStatus = 'failed';
+        failure = {
+          nodeId: terminalNodeId,
+          code: 'WORKFLOW_OUTPUT_SCHEMA_INVALID',
+          message: `Workflow output schema validation failed: ${outputCheck.errors.join(' ')}`,
+        };
+        finalOutput = null;
+      }
+    }
 
     run.status = finalStatus;
     run.completedAt = completedIso;
@@ -2195,6 +2241,10 @@ export function createCapabilityWorkflowService({
       failure,
       distributed: distributedSummary,
       fmrl: fmrlReceipt,
+      callProvenance,
+      nestedRuns,
+      budget: budgetTracker.snapshot(),
+      resolvedRevisions: validation.transitiveGraph?.resolvedRevisions || null,
     });
     run.finalOutputSummary = receipt.finalOutputSummary;
 
