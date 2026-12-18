@@ -238,7 +238,7 @@ test('MCP atax_module_worksockets executes atax_work_socket_discover end-to-end 
       id: 1,
       method: 'tools/call',
       params: {
-        name: 'atax_module_worksockets',
+        name: 'atax_module_brains',
         arguments: {
           operation: 'atax_work_socket_discover',
           input: { limit: 10 },
