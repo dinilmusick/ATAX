@@ -161,6 +161,8 @@ test('Capability Workflow executes hydra_drive nodes with shard routing (git, bu
   assert.equal(recordedCalls.length, 3);
   assert.equal(recordedCalls[0].driveId, 'primary');
   assert.equal(recordedCalls[0].mandatoryPrimaryDrive, true);
+  assert.equal(recordedCalls[0].autoMirrorBackup, true);
+  assert.equal(recordedCalls[0].mirrorReplicationMode, 'automatic_deterministic');
   assert.equal(recordedCalls[0].shardCategory, 'git');
   assert.equal(recordedCalls[1].shardCategory, 'database');
   assert.equal(recordedCalls[1].shardId, 'shard_neon_1');
@@ -198,4 +200,28 @@ test('evaluateMandatoryMirrorCompliance enforces independent mirror coverage for
   );
   assert.equal(full.compliant, true);
   assert.deepEqual(full.missingMirrorCategories, []);
+});
+
+test('computeDeterministicAnalogousLinks produces order-independent primary->mirror category linkages', async () => {
+  const { computeDeterministicAnalogousLinks } = await import('../../../shared/elements/hydra/contract.mjs');
+  const primaries = [
+    { shardId: 'gh_2', role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', priority: 20, enabled: true },
+    { shardId: 'gh_1', role: 'primary', category: 'git', provider: 'github', providerFamily: 'github', priority: 10, enabled: true },
+    { shardId: 'b2_1', role: 'primary', category: 'bucket', provider: 'backblaze_b2', providerFamily: 'backblaze', priority: 10, enabled: true },
+  ];
+  const mirrors = [
+    { shardId: 'gl_1', role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', priority: 10, enabled: true },
+    { shardId: 'r2_1', role: 'mirror', category: 'bucket', provider: 'cloudflare_r2', providerFamily: 'cloudflare', priority: 10, enabled: true },
+  ];
+
+  const runA = computeDeterministicAnalogousLinks(primaries, mirrors, 'drv_1');
+  const runB = computeDeterministicAnalogousLinks([...primaries].reverse(), [...mirrors].reverse(), 'drv_1');
+
+  assert.equal(runA.fullyLinked, true);
+  assert.deepEqual(runA.links, runB.links);
+  assert.equal(runA.links.length, 3);
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'gh_1')?.mirrorShardId, 'gl_1');
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'gh_2')?.mirrorShardId, 'gl_1');
+  assert.equal(runA.links.find((l) => l.primaryShardId === 'b2_1')?.mirrorShardId, 'r2_1');
+  assert.equal(runA.links.every((l) => l.autoReplicate === true && l.isMandatory === true && l.replicationMode === 'automatic_deterministic'), true);
 });
