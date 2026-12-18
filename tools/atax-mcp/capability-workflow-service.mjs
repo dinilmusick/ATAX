@@ -2310,11 +2310,22 @@ export function createCapabilityWorkflowService({
 
   async function cancelWorkflowRun({ db, principal, runId, reason = 'cancelled_by_user', context = {} }) {
     if (!principal?.id || !runId) throw new Error('principal and runId are required.');
+    let localCancelled = false;
+    const ctrl = activeRunControllers.get(runId);
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort();
+      localCancelled = true;
+    }
     const activeDispatcher = context.dispatcher || dispatcher || null;
     if (!activeDispatcher || typeof activeDispatcher.cancelRunDispatches !== 'function') {
-      return { cancelledCount: 0, runId };
+      return { cancelledCount: localCancelled ? 1 : 0, localCancelled, runId, reason };
     }
-    return activeDispatcher.cancelRunDispatches({ db, principal, runId, reason });
+    const remoteRes = await activeDispatcher.cancelRunDispatches({ db, principal, runId, reason });
+    return {
+      ...remoteRes,
+      localCancelled,
+      cancelledCount: (remoteRes?.cancelledCount || 0) + (localCancelled ? 1 : 0),
+    };
   }
 
   async function inspectWorkflow({ db, principal, workflowId, nowMs = Date.now() }) {
@@ -2327,8 +2338,13 @@ export function createCapabilityWorkflowService({
     }
     const runs = await store.listRuns(db, { ownerId: principal.id, workflowId: wf.id, nowMs });
     return {
+      entityKind: WORKFLOW_ENTITY_KIND,
       workflowId: wf.id,
       kind: wf.kind,
+      scope: wf.scope || (wf.kind === 'temporary' ? 'temporary' : 'reusable'),
+      ...(wf.goalId ? { goalId: wf.goalId } : {}),
+      ...(wf.goalNodeId ? { goalNodeId: wf.goalNodeId } : {}),
+      ...(wf.provenance ? { provenance: wf.provenance } : {}),
       name: wf.definition?.name || wf.name || wf.id,
       description: wf.definition?.description || wf.description || '',
       tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
@@ -2357,13 +2373,25 @@ export function createCapabilityWorkflowService({
       throw err;
     }
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: updated.definition });
+    const knownWorkflowsById = await loadTransitiveWorkflowGraph({
+      db,
+      principal,
+      rootDefinition: updated.definition,
+      selfWorkflowId: updated.id,
+      includeCallers: true,
+      nowMs,
+    });
     const validation = validateWorkflowDefinition(updated.definition, {
       endpointResolver,
+      adapterRegistry,
+      knownWorkflowsById,
       selfWorkflowId: updated.id,
+      maxSubworkflowDepth: updated.definition?.policy?.maxDepth ?? MAX_SUBWORKFLOW_DEPTH,
+      maxTotalNodes: updated.definition?.policy?.maxTotalNodes ?? MAX_TOTAL_EXECUTION_NODES,
     });
     if (!validation.valid) {
       const err = new Error(`Edited workflow validation failed: ${validation.errors.join(' ')}`);
-      err.code = 'VALIDATION_FAILED';
+      err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
       err.validation = validation;
       throw err;
     }
@@ -2454,10 +2482,22 @@ export function createCapabilityWorkflowService({
       promotedFromWorkflowId: source.id,
     };
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: promotedDef });
-    const validation = validateWorkflowDefinition(promotedDef, { endpointResolver });
+    const knownWorkflowsById = await loadTransitiveWorkflowGraph({
+      db,
+      principal,
+      rootDefinition: promotedDef,
+      nowMs,
+    });
+    const validation = validateWorkflowDefinition(promotedDef, {
+      endpointResolver,
+      adapterRegistry,
+      knownWorkflowsById,
+      maxSubworkflowDepth: promotedDef?.policy?.maxDepth ?? MAX_SUBWORKFLOW_DEPTH,
+      maxTotalNodes: promotedDef?.policy?.maxTotalNodes ?? MAX_TOTAL_EXECUTION_NODES,
+    });
     if (!validation.valid) {
       const err = new Error(`Cannot save invalid workflow: ${validation.errors.join(' ')}`);
-      err.code = 'VALIDATION_FAILED';
+      err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
       throw err;
     }
     const saved = createSavedWorkflowRecord({
@@ -2491,8 +2531,128 @@ export function createCapabilityWorkflowService({
     return store.cleanupExpired(db, { ownerId: principal.id, nowMs });
   }
 
+  async function instantiateGoalWorkflowNode({
+    db,
+    principal,
+    goalId,
+    sourceWorkflowId,
+    goalNodeId = null,
+    label = null,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const source = await store.getWorkflow(db, { ownerId: principal.id, workflowId: sourceWorkflowId, nowMs });
+    if (!source) {
+      const err = new Error(`Source workflow "${sourceWorkflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const { instanceWorkflow, goalWorkflowNode, provenance } = createGoalWorkflowNodeInstance({
+      goalId,
+      goalNodeId,
+      sourceWorkflow: source,
+      ownerId: principal.id,
+      label,
+      nowMs,
+      idFactory: createTemporaryWorkflowId,
+    });
+    const persisted = await store.saveWorkflow(db, instanceWorkflow);
+    return {
+      entityKind: WORKFLOW_ENTITY_KIND,
+      workflowId: persisted.id,
+      goalId: provenance.goalId,
+      goalNodeId: provenance.goalNodeId,
+      scope: 'goal_instance',
+      revision: persisted.revision,
+      provenance,
+      goalWorkflowNode,
+      createdAt: persisted.createdAt,
+    };
+  }
+
+  async function saveGoalWorkflowInstanceBack({
+    db,
+    principal,
+    instanceWorkflowId,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const instanceWorkflow = await store.getWorkflow(db, {
+      ownerId: principal.id,
+      workflowId: instanceWorkflowId,
+      nowMs,
+    });
+    if (!instanceWorkflow) {
+      const err = new Error(`Goal-scoped workflow instance "${instanceWorkflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const presetId = instanceWorkflow.provenance?.sourceWorkflowId;
+    if (!presetId) {
+      const err = new Error(`Workflow "${instanceWorkflowId}" has no source preset provenance to save back to.`);
+      err.code = 'VALIDATION_FAILED';
+      throw err;
+    }
+    const presetWorkflow = await store.getWorkflow(db, {
+      ownerId: principal.id,
+      workflowId: presetId,
+      nowMs,
+    });
+    if (!presetWorkflow) {
+      const err = new Error(`Source preset workflow "${presetId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+
+    // Revalidate transitive dependency graph against preset ID before saving back
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: instanceWorkflow.definition });
+    const knownWorkflowsById = await loadTransitiveWorkflowGraph({
+      db,
+      principal,
+      rootDefinition: instanceWorkflow.definition,
+      selfWorkflowId: presetWorkflow.id,
+      includeCallers: true,
+      nowMs,
+    });
+    const validation = validateWorkflowDefinition(instanceWorkflow.definition, {
+      endpointResolver,
+      adapterRegistry,
+      knownWorkflowsById,
+      selfWorkflowId: presetWorkflow.id,
+    });
+    if (!validation.valid) {
+      const err = new Error(`Cannot save back to preset "${presetWorkflow.id}": ${validation.errors.join(' ')}`);
+      err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
+      throw err;
+    }
+
+    const { updatedPreset, updatedInstance } = saveGoalWorkflowInstanceBackToPreset({
+      instanceWorkflow,
+      presetWorkflow,
+      ownerId: principal.id,
+      nowMs,
+    });
+    const savedPreset = await store.saveWorkflow(db, updatedPreset);
+    const savedInstance = await store.saveWorkflow(db, updatedInstance);
+    return {
+      entityKind: WORKFLOW_ENTITY_KIND,
+      presetWorkflowId: savedPreset.id,
+      presetRevision: savedPreset.revision,
+      instanceWorkflowId: savedInstance.id,
+      instanceRevision: savedInstance.revision,
+      syncedRevision: savedInstance.provenance.syncedRevision,
+      provenance: savedInstance.provenance,
+    };
+  }
+
+  function getModuleNodeCatalog() {
+    return adapterRegistry.describeCatalog();
+  }
+
   return {
     store,
+    adapterRegistry,
+    getModuleNodeCatalog,
     discoverCapabilities,
     composeWorkflow,
     validateWorkflow,
@@ -2503,8 +2663,12 @@ export function createCapabilityWorkflowService({
     getCheckpoint,
     listWorkflowHistory,
     saveWorkflow,
+    instantiateGoalWorkflowNode,
+    saveGoalWorkflowInstanceBack,
     cleanupExpiredWorkflows,
     resumeWorkflowRun,
     cancelWorkflowRun,
   };
 }
+
+export const createWorkflowService = createCapabilityWorkflowService;
