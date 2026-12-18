@@ -8,6 +8,66 @@
 import { CAPABILITY_WORKFLOW_ENTITY_KIND } from './capability-workflow-identity-contract.mjs';
 import { STORAGE_VOLUME_NODE_KIND, validateStorageVolumeNode } from './storage-volume-contract.mjs';
 import { HYDRA_DRIVE_NODE_KIND, validateHydraDriveNode } from './elements/hydra/contract.mjs';
+import { FERNA_FURNACE_NODE_KIND, validateFernaFurnaceNode } from './elements/ferna/contract.mjs';
+import { TERRA_BURROW_NODE_KIND, validateTerraBurrowNode } from './elements/terra/contract.mjs';
+
+export const BRAIN_CONTEXT_NODE_KIND = 'brain_context';
+export const BRAIN_CONTEXT_NODE_OPERATIONS = Object.freeze([
+  'get_context',
+  'viewport',
+  'search_memory',
+  'store_memory',
+]);
+
+export function validateBrainContextNode(node) {
+  const errors = [];
+  if (!node || typeof node !== 'object') {
+    return { valid: false, errors: ['Brain Context node must be an object.'] };
+  }
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '(unnamed)';
+  const op = typeof node.operation === 'string' && node.operation.trim()
+    ? node.operation.trim().toLowerCase()
+    : 'get_context';
+  if (!BRAIN_CONTEXT_NODE_OPERATIONS.includes(op)) {
+    errors.push(`Brain Context node "${id}" has invalid operation "${node.operation}". Expected one of: ${BRAIN_CONTEXT_NODE_OPERATIONS.join(', ')}.`);
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+export const WORKFLOW_MODULE_PORT_COMPATIBILITY = Object.freeze({
+  [HYDRA_DRIVE_NODE_KIND]: Object.freeze({
+    emits: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'hydra_file', 'hydra_script', 'hydra_media', 'hydra_document']),
+    accepts: Object.freeze(['any', 'brain_context', 'furnace_artifact', 'capability_output', 'script_output']),
+  }),
+  [FERNA_FURNACE_NODE_KIND]: Object.freeze({
+    emits: Object.freeze(['furnace_output', 'furnace_artifact', 'repo_ref']),
+    accepts: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'hydra_file', 'hydra_script', 'brain_context', 'capability_output', 'script_output']),
+  }),
+  [TERRA_BURROW_NODE_KIND]: Object.freeze({
+    emits: Object.freeze(['terra_deployment', 'app_url']),
+    accepts: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'furnace_output', 'furnace_artifact', 'brain_context', 'capability_output']),
+  }),
+  [BRAIN_CONTEXT_NODE_KIND]: Object.freeze({
+    emits: Object.freeze(['brain_context', 'context_bundle']),
+    accepts: Object.freeze(['any', 'hydra_asset', 'furnace_output', 'terra_deployment', 'capability_output']),
+  }),
+});
+
+export function validateWorkflowPortCompatibility(sourceNode, targetNode) {
+  const sourceKind = sourceNode?.kind || 'capability_endpoint';
+  const targetKind = targetNode?.kind || 'capability_endpoint';
+  if (sourceKind === HYDRA_DRIVE_NODE_KIND && targetKind === TERRA_BURROW_NODE_KIND) {
+    const assetKind = String(sourceNode.assetKind || '').toLowerCase();
+    const tags = Array.isArray(sourceNode.tags) ? sourceNode.tags.map((t) => String(t).toLowerCase()) : [];
+    if (assetKind === 'media' || (tags.includes('media') && !tags.includes('repo') && !tags.includes('folder'))) {
+      return {
+        compatible: false,
+        warning: `Hydra node "${sourceNode.id}" outputs a media asset which is not directly deployable to Terra Burrow "${targetNode.id}". Select a repo/folder or route through a Ferna Furnace first.`,
+      };
+    }
+  }
+  return { compatible: true, warning: null };
+}
 
 export const TEMPORARY_WORKFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const WORKFLOW_ID_PREFIX = 'w_';
@@ -33,6 +93,9 @@ export const WORKFLOW_NODE_KINDS = Object.freeze([
   'eval',
   STORAGE_VOLUME_NODE_KIND,
   HYDRA_DRIVE_NODE_KIND,
+  FERNA_FURNACE_NODE_KIND,
+  TERRA_BURROW_NODE_KIND,
+  BRAIN_CONTEXT_NODE_KIND,
 ]);
 export const WORKFLOW_PLACEMENT_MODES = Object.freeze([
   'local_only',
@@ -607,6 +670,21 @@ export function validateWorkflowDefinition(definition, options = {}) {
       if (!hydraValidation.valid) {
         errors.push(...hydraValidation.errors);
       }
+    } else if (kind === FERNA_FURNACE_NODE_KIND) {
+      const fernaValidation = validateFernaFurnaceNode(node);
+      if (!fernaValidation.valid) {
+        errors.push(...fernaValidation.errors);
+      }
+    } else if (kind === TERRA_BURROW_NODE_KIND) {
+      const terraValidation = validateTerraBurrowNode(node);
+      if (!terraValidation.valid) {
+        errors.push(...terraValidation.errors);
+      }
+    } else if (kind === BRAIN_CONTEXT_NODE_KIND) {
+      const brainValidation = validateBrainContextNode(node);
+      if (!brainValidation.valid) {
+        errors.push(...brainValidation.errors);
+      }
     }
   }
 
@@ -640,6 +718,10 @@ export function validateWorkflowDefinition(definition, options = {}) {
     if (source === target) {
       errors.push(`Edge at index ${i} creates a self-loop on node "${source}".`);
       continue;
+    }
+    const portCheck = validateWorkflowPortCompatibility(nodeMap.get(source), nodeMap.get(target));
+    if (!portCheck.compatible && portCheck.warning) {
+      warnings.push(portCheck.warning);
     }
     adjacency.get(source).push(target);
     inDegree.set(target, (inDegree.get(target) || 0) + 1);
@@ -781,4 +863,3 @@ export function buildBoundedExecutionReceipt({
     ...(fmrl ? { fmrl } : {}),
   };
 }
-
