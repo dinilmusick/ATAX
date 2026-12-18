@@ -158,4 +158,164 @@ export function createWorkflowNodeAdapterRegistry(initialAdapters = []) {
       }
     }
 
+    const normalized = Object.freeze({
+      contractVersion: adapter.contractVersion ?? WORKFLOW_MODULE_ADAPTER_CONTRACT_VERSION,
+      category,
+      nodeKinds: Object.freeze([...nodeKinds]),
+      operations: isObj(adapter.operations) ? cloneSafe(adapter.operations) : {},
+      portSpec: isObj(adapter.portSpec) ? cloneSafe(adapter.portSpec) : {},
+      validateNode: adapter.validateNode || null,
+      executeNode: adapter.executeNode || null,
+    });
+
+    adapters.push(normalized);
+    for (const kind of nodeKinds) {
+      byNodeKind.set(kind, normalized);
+    }
+    return normalized;
+  }
+
+  function unregister(nodeKind) {
+    return byNodeKind.delete(nodeKind);
+  }
+
+  function getByNodeKind(nodeKind) {
+    return byNodeKind.get(nodeKind) || null;
+  }
+
+  function hasNodeKind(nodeKind) {
+    return byNodeKind.has(nodeKind);
+  }
+
+  function listNodeKinds() {
+    return Array.from(byNodeKind.keys());
+  }
+
+  function listByCategory(category) {
+    const clean = String(category || '').trim().toLowerCase();
+    return adapters.filter((a) => a.category === clean);
+  }
+
+  function validateNode(node, ctx = {}) {
+    const kind = node?.kind || 'capability_endpoint';
+    const adapter = byNodeKind.get(kind);
+    if (!adapter || !adapter.validateNode) {
+      return { handled: false, valid: true, errors: [], warnings: [] };
+    }
+    const res = adapter.validateNode(node, ctx) || { valid: true, errors: [] };
+    return {
+      handled: true,
+      valid: Boolean(res.valid),
+      errors: Array.isArray(res.errors) ? res.errors : [],
+      warnings: Array.isArray(res.warnings) ? res.warnings : [],
+    };
+  }
+
+  function describeCatalog() {
+    const byCategory = {};
+    for (const cat of WORKFLOW_MODULE_CATEGORIES) {
+      byCategory[cat] = {
+        category: cat,
+        nodeKinds: [],
+        operations: {},
+        portSpec: {},
+      };
+    }
+    for (const [kind, cat] of Object.entries(BUILT_IN_NODE_KIND_TO_CATEGORY)) {
+      if (byCategory[cat] && !byCategory[cat].nodeKinds.includes(kind)) {
+        byCategory[cat].nodeKinds.push(kind);
+      }
+    }
+    for (const adapter of adapters) {
+      const entry = byCategory[adapter.category];
+      if (!entry) continue;
+      for (const kind of adapter.nodeKinds) {
+        if (!entry.nodeKinds.includes(kind)) entry.nodeKinds.push(kind);
+      }
+      Object.assign(entry.operations, adapter.operations);
+      Object.assign(entry.portSpec, adapter.portSpec);
+    }
+    return {
+      contractVersion: WORKFLOW_MODULE_ADAPTER_CONTRACT_VERSION,
+      categories: byCategory,
+    };
+  }
+
+  for (const adapter of Array.isArray(initialAdapters) ? initialAdapters : []) {
+    register(adapter);
+  }
+
+  return {
+    register,
+    unregister,
+    getByNodeKind,
+    hasNodeKind,
+    listNodeKinds,
+    listByCategory,
+    validateNode,
+    describeCatalog,
+  };
+}
+
+/**
+ * Lightweight runtime type checker for typed Workflow input/output ports and mappings.
+ */
+export function matchesPortType(value, expectedType) {
+  if (!expectedType || expectedType === 'any') return true;
+  if (expectedType === 'null') return value === null;
+  if (expectedType === 'array') return Array.isArray(value);
+  if (expectedType === 'object') return isObj(value);
+  if (expectedType === 'integer') return Number.isInteger(value);
+  if (expectedType === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (expectedType === 'string') return typeof value === 'string';
+  if (expectedType === 'boolean') return typeof value === 'boolean';
+  return true;
+}
+
+export function validateValueAgainstPortSchema(value, schema, label = 'value') {
+  const errors = [];
+  if (!isObj(schema)) return { valid: true, errors };
+
+  if (schema.type && !matchesPortType(value, schema.type)) {
+    errors.push(`${label} expected type "${schema.type}", received "${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}".`);
+    return { valid: false, errors };
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    errors.push(`${label} value is not in allowed enum [${schema.enum.join(', ')}].`);
+  }
+
+  if (isObj(value)) {
+    if (Array.isArray(schema.required)) {
+      for (const req of schema.required) {
+        if (!Object.prototype.hasOwnProperty.call(value, req) || value[req] === undefined) {
+          errors.push(`${label} is missing required field "${req}".`);
+        }
+      }
+    }
+    if (isObj(schema.properties)) {
+      for (const [prop, propSchema] of Object.entries(schema.properties)) {
+        if (Object.prototype.hasOwnProperty.call(value, prop) && value[prop] !== undefined) {
+          const nested = validateValueAgainstPortSchema(value[prop], propSchema, `${label}.${prop}`);
+          if (!nested.valid) errors.push(...nested.errors);
+        }
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+function readNestedPath(root, pathStr) {
+  if (pathStr === undefined || pathStr === null || pathStr === '' || pathStr === '$') return root;
+  const parts = String(pathStr).split('.').filter(Boolean);
+  let cur = root;
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
 // __NEXT_CHUNK__
