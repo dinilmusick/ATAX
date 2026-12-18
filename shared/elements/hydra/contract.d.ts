@@ -189,3 +189,30 @@ export function mapLogicalPathToBackendKey(input: {
 }): HydraBackendKeyMapping;
 export function resolveScheduleIntervalMinutes(scheduleMode: HydraSyncScheduleMode, customMinutes?: number): number | null;
 export function computeNextSyncAt(scheduleMode: HydraSyncScheduleMode, customMinutes?: number, fromDate?: Date): string | null;
+
+export interface HydraMandatoryMirrorCompliance {
+  primaryDriveRequired: boolean;
+  primaryDriveDeletable: boolean;
+  mirrorRequired: boolean;
+  hasPrimaryShards: boolean;
+  hasMirrorShards: boolean;
+  providerIndependent: boolean;
+  primaryCategories: HydraCategory[];
+  coveredMirrorCategories: HydraCategory[];
+  missingMirrorCategories: HydraCategory[];
+  compliant: boolean;
+  warnings: Array<{ code: string; severity: 'warning' | 'error'; message: string; category?: HydraCategory }>;
+}
+
+export const HYDRA_PRIMARY_DRIVE_ALIAS: 'primary';
+export const HYDRA_MANDATORY_INVARIANTS: {
+  readonly primaryDriveRequired: true;
+  readonly primaryDriveDeletable: false;
+  readonly mirrorRequired: true;
+  readonly workflowDefaultDrive: 'primary';
+};
+export function resolveMandatoryDriveAlias(driveId?: string | null): string;
+export function evaluateMandatoryMirrorCompliance(
+  primaryShards?: Partial<HydraShardRecord>[],
+  mirrorShards?: Partial<HydraShardRecord>[]
+): HydraMandatoryMirrorCompliance;
