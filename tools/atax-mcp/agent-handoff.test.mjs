@@ -129,13 +129,13 @@ function makeMockDb(overrides = {}) {
 
 describe('MCP Agent WorkSocket Handoff Contract & Runtime', () => {
   it('routes all 4 handoff tool names cleanly inside existing ATAX_MODULES and registers them in worker TOOLS', () => {
-    assert.equal(ATAX_MODULES.length, 7);
+    assert.equal(ATAX_MODULES.length, 9);
     assert.equal(agentHandoffTools.length, 4);
     assert.equal(CANONICAL_RPC_ALLOWLIST.has('atax_work_socket_handoff_enqueue_v1'), true);
     assert.equal(CANONICAL_RPC_ALLOWLIST.has('atax_work_socket_handoff_status_v1'), true);
 
     const intelligenceModule = ATAX_MODULES.find((mod) => mod.toolName === 'atax_module_intelligence');
-    const workSocketsModule = ATAX_MODULES.find((mod) => mod.toolName === 'atax_module_worksockets');
+    const workSocketsModule = ATAX_MODULES.find((mod) => mod.toolName === 'atax_module_brains');
 
     assert.ok(intelligenceModule);
     assert.ok(workSocketsModule);
@@ -581,7 +581,7 @@ describe('MCP Agent WorkSocket Handoff Contract & Runtime', () => {
         id: 77,
         method: 'tools/call',
         params: {
-          name: 'atax_module_worksockets',
+          name: 'atax_module_brains',
           arguments: {
             operation: 'atax_work_socket_periodic_attend',
             input: {
