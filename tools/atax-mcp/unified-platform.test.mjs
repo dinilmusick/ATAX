@@ -309,11 +309,21 @@ test('routeCicdExecution enforces strict order A -> B -> C -> D (FMRL strictly l
   assert.equal(tierC.tier, 'C_GITHUB_ACTIONS');
   assert.equal(tierC.fmrl_used, false);
 
-  // D: Private repo with ONLY GitHub and no eligible external CI falls back to FMRL LAST RESORT
+  // C (private): Private repo with GitHub configured prefers direct GitHub Actions BEFORE disposable FMRL bridge
+  const tierCPrivate = routeCicdExecution([accounts[0]], {
+    visibility: 'private',
+    sourceProvider: 'github',
+    requireRemoteEvidence: true,
+  }, now);
+  assert.equal(tierCPrivate.tier, 'C_GITHUB_ACTIONS');
+  assert.equal(tierCPrivate.fmrl_used, false);
+
+  // D: Disposable public FMRL-* bridge is strictly LAST-DITCH when direct private GitHub Actions is disallowed
   const tierD = routeCicdExecution([accounts[0]], {
     visibility: 'private',
     sourceProvider: 'github',
     requireRemoteEvidence: true,
+    allowDirectPrivateGithubActions: false,
   }, now);
   assert.equal(tierD.tier, 'D_FMRL_LAST_RESORT');
   assert.equal(tierD.fmrl_used, true);
