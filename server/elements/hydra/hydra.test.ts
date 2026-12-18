@@ -662,34 +662,45 @@ test('SupabaseHydraStore and LiveGitHydraAdapter never invoke fetchImpl with cla
   }) as unknown as typeof fetch;
 
   const store = new SupabaseHydraStore('https://example.supabase.co', 'svc_key_test', strictFetch);
-  const drives = await store.listDrives();
-  assert.deepEqual(drives, []);
+  const drive = await store.getDriveByOwner('atax-operator');
+  assert.equal(drive, null);
 
   const adapter = new LiveGitHydraAdapter(
     { GH_KEY_MAIN: 'ghp_testtoken1234567890' },
     strictFetch,
     () => 'ghp_testtoken1234567890'
   );
-  const probe = await adapter.probe({
-    id: 'sh_1',
+  const nowIso = new Date().toISOString();
+  const probe = await adapter.probeCapacity({
+    shardId: 'sh_1',
     driveId: 'hd_1',
     layoutId: 'ly_1',
+    ownerSubject: 'atax-operator',
     role: 'primary',
     category: 'git',
     provider: 'github',
     providerFamily: 'github',
     accountAlias: 'MAIN',
+    providerAccountId: null,
     credentialRef: 'vault:github:MAIN',
-    name: 'Git Shard',
-    capacityBytes: 1024,
-    usedBytes: 0,
+    workerId: null,
+    targetNamespace: 'dinilmusick/test-repo',
+    basePath: '',
     enabled: true,
+    writable: true,
     healthStatus: 'healthy',
-    config: { repository: 'dinilmusick/test-repo', branch: 'main' },
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    quotaTotalBytes: 1024,
+    quotaUsedBytes: 0,
+    quotaAvailableBytes: 1024,
+    capacityStatus: 'verified',
+    capacityMeasuredAt: nowIso,
+    priority: 10,
+    metadata: { branch: 'main' },
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
-  assert.equal(probe.healthy, true);
+  assert.equal(probe.healthStatus, 'healthy');
+  assert.equal(probe.writable, true);
 });
 
 test('Mandatory Primary Hydrive + Mandatory Mirror enforcement and Cloudflare R2 credential resolution', async () => {
@@ -721,6 +732,7 @@ test('Mandatory Primary Hydrive + Mandatory Mirror enforcement and Cloudflare R2
     }),
     runtime
   );
+  assert.ok(delRes);
   assert.equal(delRes.status, 409);
   assert.equal(delRes.body.code, 'MANDATORY_PRIMARY_DRIVE');
 
@@ -860,6 +872,124 @@ test('Mandatory automatic deterministic backup links analogous git (GitHub->GitL
     new Request('https://atax.local/api/hydra/links', { method: 'GET' }),
     runtime
   );
+  assert.ok(linksRes);
   assert.equal(linksRes.status, 200);
   assert.equal((linksRes.body.links as any[]).length, 2);
+});
+
+test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror outage and regrows severed heads', async () => {
+  const { HydraService } = await import('./service.ts');
+  const { createHydraAdapterRegistry, InMemoryHydraShardAdapter } = await import('./adapters.ts');
+  const store = new InMemoryHydraStore();
+  const gitAdapter = new InMemoryHydraShardAdapter('git');
+  const adapters = createHydraAdapterRegistry({ git: gitAdapter });
+  const service = new HydraService({ store, adapters });
+
+  // Configure 3 GitHub primary shards + 2 independent mirror shards (GitLab + Bitbucket)
+  const gh1 = await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'DINILMUSICK',
+    targetNamespace: 'dinilmusick/atax-primary-1',
+    priority: 10,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head2',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'SUNILGOVINDA',
+    targetNamespace: 'sunilgovinda/atax-primary-2',
+    priority: 20,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gh_head3',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'THESHROOMROOM',
+    targetNamespace: 'theshroomroom/atax-primary-3',
+    priority: 30,
+  });
+  const glMirror = await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_gl_mirror1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'TODADJP',
+    targetNamespace: 'todadjp/atax-mirror-1',
+    priority: 10,
+  });
+  await service.upsertShard('owner-hydra-heads', {
+    shardId: 'sh_bb_mirror2',
+    role: 'mirror',
+    category: 'git',
+    provider: 'bitbucket',
+    accountAlias: 'BACKUP_BB',
+    targetNamespace: 'backup/atax-mirror-2',
+    priority: 20,
+  });
+
+  // 1. Write once -> Hydra fans out verified copies across ALL 5 heads (1 primary + 2 mirrors + 2 extra primaries)
+  const payload = 'immortal-hydra-data-payload-v1';
+  const written = await service.writeAsset('owner-hydra-heads', {
+    logicalPath: 'repos/core/immortal.ts',
+    content: payload,
+    mimeType: 'text/plain',
+    targetShardId: gh1.shard.shardId,
+  });
+  assert.equal(written.protected, true);
+  assert.equal(written.replicaCount, 5);
+  assert.equal((written.replicas || []).length, 5);
+
+  // 2. Catastrophic double-failure: wipe primary shard AND take primary linked GitLab mirror offline!
+  await gitAdapter.deleteObject(gh1.shard, written.asset.primaryObjectKey!);
+  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
+
+  // Reading still succeeds with SHA-256-verified bytes from a surviving head (Bitbucket mirror)
+  // AND automatically regrows ("self-heals") the wiped primary head!
+  const readAfterDisaster = await service.readAsset('owner-hydra-heads', {
+    assetId: written.asset.assetId,
+  });
+  assert.equal(readAfterDisaster.contentText, payload);
+  assert.equal(readAfterDisaster.verifiedChecksum, written.asset.sha256Checksum);
+  assert.ok(readAfterDisaster.healedShards.includes(gh1.shard.shardId));
+
+  // Verify the wiped primary head was actually regrown and now passes independent verification
+  const primaryCheck = await gitAdapter.verifyObject(
+    gh1.shard,
+    readAfterDisaster.asset.primaryObjectKey!,
+    written.asset.sha256Checksum,
+    written.asset.sizeBytes
+  );
+  assert.equal(primaryCheck.exists, true);
+  assert.equal(primaryCheck.checksumMatches, true);
+
+  // 3. Bring GitLab mirror back online (after wiping its copy) and call POST /api/hydra/assets/:id/heal
+  gitAdapter.setFault(glMirror.shard.shardId, null);
+  await gitAdapter.deleteObject(glMirror.shard, written.asset.mirrorObjectKey!);
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-hydra-heads' }),
+  });
+  const healRes = await dispatchHydraRequest(
+    new Request(`https://atax.local/api/hydra/assets/${written.asset.assetId}/heal`, {
+      method: 'POST',
+      headers: { origin: 'https://atax.local' },
+    }),
+    runtime
+  );
+  assert.ok(healRes);
+  assert.equal(healRes.status, 200);
+  assert.equal(healRes.body.replicaCount, 5);
+  assert.ok((healRes.body.healedShards as string[]).includes(glMirror.shard.shardId));
+
+  // 4. Delete (tombstone) + take linked GitLab mirror offline -> restoreAsset STILL recovers from surviving Bitbucket head!
+  await service.deleteAsset('owner-hydra-heads', written.asset.assetId, { reason: 'accidental-delete' });
+  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
+  const restored = await service.restoreAsset('owner-hydra-heads', written.asset.assetId);
+  assert.equal(restored.verifiedChecksum, written.asset.sha256Checksum);
+  assert.equal(restored.asset.protectionStatus, 'protected');
 });
