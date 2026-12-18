@@ -106,7 +106,7 @@ test('status is structured, backend-owned, and never exposes legacy env requirem
   const result = await controller.status(req('https://atax.example/api/settings/status'));
   assert.equal(result.httpStatus,200);
   assert.deepEqual(result.status.backend,{configured:true,reachable:true,hostLabel:'vcaerawuwffziufvpbvw.supabase.co'});
-  assert.deepEqual(result.status.authentication,{required:true,authenticated:false});
+  assert.deepEqual(result.status.authentication,{required:true,authenticated:false,supabaseUrl:'https://vcaerawuwffziufvpbvw.supabase.co',googleEnabled:true});
   assert.deepEqual(result.status.providers,{github:true,cloudflare:true,neon:true,vercel:true,supabase:true});
   assert.equal(JSON.stringify(result).includes('ATAX_SUPABASE_SECRET_KEY'),false);
   assert.equal(JSON.stringify(result).includes('operatorClaimed'),false);
@@ -333,4 +333,91 @@ test('unified catalog is readable without secret leakage; overview, routing, and
   const backups = await ctrl.listBackups(req('https://atax.example/api/settings/backups', { headers: { cookie } }));
   assert.equal(backups.status, 200);
   assert.equal((backups.body.policies as Array<unknown>).length, 1);
+});
+
+test('loginWithSupabase verifies Google user against canonical owner and issues 30-day persistent cookie', async () => {
+  const { state } = makeFixture();
+  const ledgerFactory = async () => ({
+    ping: async () => true,
+    rpc: async (name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'atax_mcp_instance_auth_status_v1') return { passkeyConfigured: true };
+      if (name === 'atax_mcp_instance_owner_subject_v1') return 'canonical-owner';
+      if (name === 'atax_mcp_create_instance_session_v1') {
+        state.createdSessionHash = String(params.session_hash_in);
+        state.sessionValid = true;
+        return null;
+      }
+      if (name === 'atax_mcp_validate_instance_session_v1') return state.sessionValid;
+      return null;
+    },
+  });
+  const vaultFactory = () => ({
+    listAccounts: async () => [],
+    upsertSecret: async () => ({ id: 'a1', provider: 'github' as const, alias: 'PRIMARY', accountId: null, enabled: true }),
+    setAccountEnabled: async () => undefined,
+    deleteAccount: async () => undefined,
+    testAccountConnection: async () => ({
+      ok: true,
+      provider: 'github' as const,
+      alias: 'PRIMARY',
+      statusCode: 200,
+      summary: 'ok',
+      checkedAt: new Date().toISOString(),
+    }),
+  });
+  const mockFetcher: typeof fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/auth/v1/user')) {
+      const authHeader = init?.headers as Record<string, string> | undefined;
+      const authVal = authHeader?.Authorization || '';
+      if (authVal === 'Bearer valid-owner-google-jwt-1234567890') {
+        return new Response(JSON.stringify({ id: 'canonical-owner', email: 'owner@example.com' }), { status: 200 });
+      }
+      if (authVal === 'Bearer other-user-google-jwt-1234567890') {
+        return new Response(JSON.stringify({ id: 'stranger-uuid', email: 'stranger@example.com' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'invalid_token' }), { status: 401 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const ctrl = createSettingsControlPlane(
+    { ATAX_SUPABASE_URL: 'https://demo.supabase.co', ATAX_SUPABASE_SECRET_KEY: 'sb_secret_demo_key_1234567890' },
+    mockFetcher,
+    ledgerFactory,
+    vaultFactory
+  );
+
+  // Status advertises googleEnabled and supabaseUrl
+  const st = await ctrl.status(req('https://atax.example/api/settings/status'));
+  assert.equal(st.httpStatus, 200);
+  assert.equal(st.status.authentication.googleEnabled, true);
+  assert.equal(st.status.authentication.supabaseUrl, 'https://demo.supabase.co');
+
+  // Invalid JWT -> 401
+  const bad = await ctrl.loginWithSupabase(
+    req('https://atax.example/api/settings/auth/supabase', { method: 'POST', headers: { origin: 'https://atax.example' } }),
+    'expired-jwt-token-000000000000'
+  );
+  assert.equal(bad.status, 401);
+
+  // Non-owner Google account -> 403
+  const forbidden = await ctrl.loginWithSupabase(
+    req('https://atax.example/api/settings/auth/supabase', { method: 'POST', headers: { origin: 'https://atax.example' } }),
+    'other-user-google-jwt-1234567890'
+  );
+  assert.equal(forbidden.status, 403);
+
+  // Authorized owner Google account -> 200 + 30-day persistent HttpOnly cookie
+  const ok = await ctrl.loginWithSupabase(
+    req('https://atax.example/api/settings/auth/supabase', { method: 'POST', headers: { origin: 'https://atax.example' } }),
+    'valid-owner-google-jwt-1234567890'
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.authenticated, true);
+  const setCookie = ok.headers.get('set-cookie') || '';
+  assert.ok(setCookie.includes('atax_settings_session='));
+  assert.ok(setCookie.includes('Max-Age=2592000'));
+  assert.ok(setCookie.includes('HttpOnly'));
+  assert.ok(state.createdSessionHash && state.createdSessionHash.length === 64);
 });
