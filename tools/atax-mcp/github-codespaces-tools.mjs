@@ -6,6 +6,7 @@
  */
 import { resolveProviderAccount } from './provider-accounts.mjs';
 import {
+  CODESPACE_MIN_DELETE_AGE_MINUTES,
   CODESPACES_FREE_TIER_QUOTA,
   createCodespace,
   deleteCodespace,
@@ -38,7 +39,7 @@ function resolveGithub(ctx, principal, account) {
 export const githubCodespacesTools = [
   tool(
     'atax_github_codespace_create',
-    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) as Tier 3 scarce interactive cloud (120 core-hours/month free tier). Follows cloud-first policy (minimizing Tier 4 local compute) and does not block when a local worker is online unless allow_when_local_worker_online is explicitly set to false. Prefer Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel) when sufficient; never use for standard CI; delete after work.',
+    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) inside Ferna/Furnace as Tier 3 scarce interactive cloud (120 core-hours/month free tier). Follows cloud-first policy (minimizing Tier 4 local compute). Prefer Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel) when sufficient; never use for standard CI; STOP after work and do not delete until at least 3 days (72 hours) old.',
     'atax:github:create',
     one('Create GitHub Codespace', {
       repository: s('GitHub owner/name repository', 205),
@@ -209,7 +210,7 @@ export const githubCodespacesTools = [
 
   tool(
     'atax_github_codespace_stop',
-    'Stop a running GitHub Codespace (POST /user/codespaces/{name}/stop). Note: stopped Codespaces still consume 15 GB-month storage quota; prefer deletion for disposable agent workspaces.',
+    'Stop a running GitHub Codespace (POST /user/codespaces/{name}/stop). Preferred teardown action after finishing work: ATAX enforces a minimum 3-day (72-hour) retention age before deletion to prevent GitHub account flags.',
     'atax:github:create',
     one('Stop GitHub Codespace', {
       name: s('GitHub Codespace name', 128),
@@ -224,7 +225,7 @@ export const githubCodespacesTools = [
 
   tool(
     'atax_github_codespace_delete',
-    'Delete a GitHub Codespace (DELETE /user/codespaces/{name}) and independently verify deletion via HTTP 404 on GET /user/codespaces/{name}. Never mistakes 403/429 for deletion proof.',
+    'Delete a GitHub Codespace (DELETE /user/codespaces/{name}) and independently verify deletion via HTTP 404. Blocked unless the Codespace is at least 3 days (72 hours) old; stop younger Codespaces instead.',
     'atax:github:create',
     one('Delete GitHub Codespace', {
       name: s('GitHub Codespace name', 128),
@@ -326,15 +327,15 @@ export const githubCodespacesTools = [
 
   tool(
     'atax_github_codespace_reconcile',
-    'Recovery path for interrupted agents or failed cleanups: find orphaned ATAX-managed GitHub Codespaces, delete them, and independently verify HTTP 404 for each.',
+    'Recovery path for expired ATAX-managed GitHub Codespaces: reaps only Codespaces that are at least 3 days (72 hours / 4320 minutes) old and independently verifies HTTP 404 for each. Younger Codespaces are skipped.',
     'atax:fmrl:execute',
     one('Reconcile orphan Codespaces', {
       account: { type: 'string', maxLength: 48, description: 'Named GH_KEY_<ALIAS> credential' },
       repository: { type: 'string', maxLength: 205, description: 'Optional repository owner/name filter' },
       name_prefix: { type: 'string', maxLength: 64, description: 'Display/name prefix identifying ATAX workspaces (default atax-)' },
-      explicit_names: { type: 'array', maxItems: 50, items: s('Codespace name', 128), description: 'Optional explicit list of Codespace names to delete and verify' },
-      max_age_minutes: { type: 'integer', minimum: 0, maximum: 43200, description: 'Minimum inactivity age in minutes before reaping (default 60)' },
-      dry_run: { type: 'boolean', description: 'Preview orphaned Codespaces without deleting (default false)' },
+      explicit_names: { type: 'array', maxItems: 50, items: s('Codespace name', 128), description: 'Optional explicit list of Codespace names to evaluate (still enforces 3-day minimum age)' },
+      max_age_minutes: { type: 'integer', minimum: 4320, maximum: 43200, description: 'Minimum age in minutes before deletion (minimum and default 4320 = 3 days / 72 hours)' },
+      dry_run: { type: 'boolean', description: 'Preview eligible Codespaces without deleting (default false)' },
     }),
     async (a, _db, p, ctx) => {
       const selected = resolveGithub(ctx, p, a.account);
@@ -344,7 +345,7 @@ export const githubCodespacesTools = [
         repository: a.repository || null,
         namePrefix: a.name_prefix || 'atax-',
         explicitNames: a.explicit_names || null,
-        maxAgeMinutes: a.max_age_minutes ?? 60,
+        maxAgeMinutes: Math.max(CODESPACE_MIN_DELETE_AGE_MINUTES, a.max_age_minutes ?? CODESPACE_MIN_DELETE_AGE_MINUTES),
         dryRun: Boolean(a.dry_run),
       });
       return { account: selected.alias, execution_plane: 'github_codespaces', ...res };
