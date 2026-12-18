@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Download, ExternalLink, KeyRound, Laptop, RefreshCw, ShieldAlert, Smartphone, Terminal } from 'lucide-react';
 import type { SettingsStatusResponse } from '../types/substrate';
+import { AtaxRemoteDownloadModal, useAtaxRemoteDownloads } from './AtaxRemoteDownloadModal';
 import { Button } from './ui/Button';
 import { TextInput } from './ui/Surface';
 
@@ -61,6 +62,8 @@ export function AppAuthGate({ children }: AppAuthGateProps) {
   const [showPasskeyForm, setShowPasskeyForm] = useState(false);
   const [passkey, setPasskey] = useState('');
   const [unlockingPasskey, setUnlockingPasskey] = useState(false);
+  const [remoteDownloadOpen, setRemoteDownloadOpen] = useState(false);
+  const { sortedDownloads, detectedPlatform } = useAtaxRemoteDownloads(!checking && !authenticated);
 
   const checkSession = useCallback(async () => {
     setChecking(true);
@@ -285,7 +288,79 @@ export function AppAuthGate({ children }: AppAuthGateProps) {
               </form>
             )}
           </div>
+
+          <div
+            data-testid="login-atax-remote-downloads"
+            className="pt-5 border-t border-[var(--atax-theme-node-border)] space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Download className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
+                  Download ATAX Remote
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="login-remote-download-more"
+                onClick={() => setRemoteDownloadOpen(true)}
+                className="text-[11px] font-mono text-[var(--atax-theme-accent)] hover:underline cursor-pointer"
+              >
+                Install steps &amp; CLI
+              </button>
+            </div>
+            <p className="text-[11px] text-[var(--atax-theme-text-muted)]">
+              Get ATAX Remote on your device without signing in.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {sortedDownloads.map((item) => {
+                const href =
+                  (item.available && item.downloadUrl) ||
+                  item.fallbackDownloadUrl ||
+                  item.releasesUrl ||
+                  item.portalUrl ||
+                  null;
+                const isDirect = Boolean((item.available && item.downloadUrl) || item.fallbackDownloadUrl);
+                const isRecommended = item.id === detectedPlatform;
+                const Icon =
+                  item.id === 'macos'
+                    ? Laptop
+                    : item.id === 'android' || item.id === 'ios'
+                      ? Smartphone
+                      : Terminal;
+                if (!href) return null;
+                return (
+                  <a
+                    key={item.id}
+                    href={href}
+                    target={isDirect ? undefined : '_blank'}
+                    rel="noopener noreferrer"
+                    data-testid={`login-remote-download-${item.id}`}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-sm border text-left transition-colors ${
+                      isRecommended
+                        ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)]'
+                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]/60 text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0 text-[var(--atax-theme-accent)]" />
+                      <span className="text-xs font-medium truncate">{item.platform}</span>
+                    </span>
+                    {isDirect ? (
+                      <Download className="w-3 h-3 shrink-0 text-[var(--atax-theme-text-muted)]" />
+                    ) : (
+                      <ExternalLink className="w-3 h-3 shrink-0 text-[var(--atax-theme-text-muted)]" />
+                    )}
+                  </a>
+                );
+              })}
+            </div>
+          </div>
         </div>
+        <AtaxRemoteDownloadModal
+          open={remoteDownloadOpen}
+          onClose={() => setRemoteDownloadOpen(false)}
+        />
       </div>
     );
   }
