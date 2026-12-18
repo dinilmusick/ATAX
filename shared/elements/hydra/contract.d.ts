@@ -216,3 +216,53 @@ export function evaluateMandatoryMirrorCompliance(
   primaryShards?: Partial<HydraShardRecord>[],
   mirrorShards?: Partial<HydraShardRecord>[]
 ): HydraMandatoryMirrorCompliance;
+
+export interface HydraAutoBackupPolicy {
+  readonly enabled: true;
+  readonly mandatory: true;
+  readonly default: true;
+  readonly deterministic: true;
+  readonly mode: 'automatic_deterministic';
+  readonly direction: 'primary_to_mirror_analogous';
+}
+
+export interface HydraAnalogousShardLink {
+  linkId: string;
+  driveId: string;
+  category: HydraCategory;
+  primaryShardId: string;
+  primaryProvider: string;
+  primaryAccountAlias: string | null;
+  mirrorShardId: string;
+  mirrorProvider: string;
+  mirrorAccountAlias: string | null;
+  autoReplicate: true;
+  replicationMode: 'automatic_deterministic';
+  isMandatory: true;
+  status: 'active' | 'degraded' | 'pending_mirror';
+}
+
+export interface HydraDeterministicLinkageReport {
+  policy: HydraAutoBackupPolicy;
+  links: HydraAnalogousShardLink[];
+  unlinkedPrimaryShards: Array<{
+    shardId: string;
+    category: HydraCategory;
+    provider: string;
+    accountAlias: string | null;
+    reason: string;
+  }>;
+  fullyLinked: boolean;
+}
+
+export const HYDRA_AUTO_BACKUP_POLICY: HydraAutoBackupPolicy;
+export function computeDeterministicAnalogousLinks(
+  primaryShards?: Partial<HydraShardRecord>[],
+  mirrorShards?: Partial<HydraShardRecord>[],
+  driveId?: string
+): HydraDeterministicLinkageReport;
+export function resolveLinkedMirrorShard(
+  primaryShard: Partial<HydraShardRecord> | null | undefined,
+  mirrorShards?: Partial<HydraShardRecord>[],
+  existingLinks?: Array<{ primaryShardId: string; mirrorShardId: string; category: HydraCategory }>
+): HydraShardRecord | null;
