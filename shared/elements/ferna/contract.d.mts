@@ -95,3 +95,8 @@ export declare function validateFernaShardInput(input?: Record<string, unknown>)
   normalizedProvider: string | null;
 };
 export declare function calculateFurnaceUsage(shards?: FernaShardRecord[]): FernaFurnaceUsage;
+
+export declare const FERNA_FURNACE_NODE_KIND = 'ferna_furnace';
+export declare const FERNA_FURNACE_NODE_OPERATIONS: readonly ['run', 'build', 'attach_repo', 'exec_script', 'inspect'];
+export declare const FERNA_COMPATIBLE_INPUT_TYPES: readonly ['hydra_repo', 'hydra_folder', 'hydra_file', 'hydra_script', 'brain_context', 'repo_url'];
+export declare function validateFernaFurnaceNode(node: Record<string, unknown>): { valid: boolean; errors: string[] };
