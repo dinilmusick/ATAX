@@ -23,7 +23,7 @@ const schema = (properties = {}, required = []) => ({
 
 function apiBase(ctx) {
   const env = ctx?.env || {};
-  const base = String(env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  const base = String(env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || env.__appOrigin || env.APP_URL || '').trim().replace(/\/+$/, '');
   return base || null;
 }
 
