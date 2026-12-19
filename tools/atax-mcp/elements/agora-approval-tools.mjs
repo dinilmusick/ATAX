@@ -28,13 +28,18 @@ const schema = (properties = {}, required = []) => ({
 });
 
 function resolveRuntimeCtx(db, principal, ctx) {
+  let base;
   if (ctx && typeof ctx === 'object') {
-    return principal && !ctx.principal ? { ...ctx, principal } : ctx;
+    base = principal && !ctx.principal ? { ...ctx, principal } : { ...ctx };
+  } else if (db && typeof db === 'object' && ('env' in db || 'fetcher' in db || 'principal' in db)) {
+    base = principal && !db.principal ? { ...db, principal } : { ...db };
+  } else {
+    base = principal ? { principal } : {};
   }
-  if (db && typeof db === 'object' && ('env' in db || 'fetcher' in db || 'principal' in db)) {
-    return principal && !db.principal ? { ...db, principal } : db;
+  if (db && typeof db.request === 'function' && !base.db) {
+    base.db = db;
   }
-  return principal ? { principal } : {};
+  return base;
 }
 
 function getSupabaseConfig(ctx) {
@@ -47,6 +52,13 @@ function getSupabaseConfig(ctx) {
 }
 
 async function supabaseRest(ctx, path, { method = 'GET', body = undefined, prefer = null } = {}) {
+  if (ctx?.db && typeof ctx.db.request === 'function') {
+    return ctx.db.request(path, {
+      method,
+      body,
+      headers: prefer ? { Prefer: prefer } : undefined,
+    });
+  }
   const { url, key } = getSupabaseConfig(ctx);
   if (!url || !key) {
     throw new Error('Agora approvals Supabase ledger is not configured (missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY).');
