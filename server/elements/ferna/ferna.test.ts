@@ -156,4 +156,42 @@ test('dispatchFernaRequest enforces same-origin on mutations and serves overview
   assert.ok(actions.includes('furnace.created'));
   assert.ok(actions.includes('repo.checkout'));
   assert.ok(actions.includes('shard.attached'));
+
+  // Furnace CLI built-in + Skipo maintenance commands + shell injection guard
+  const checkoutRes = await dispatchFernaRequest(
+    new Request(`https://atax.local/api/ferna/furnaces/${furnaceId}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'repo checkout https://github.com/dinilmusick/calculator main' }),
+    }),
+    runtime
+  );
+  assert.equal(checkoutRes?.status, 200);
+  assert.equal((checkoutRes?.body as any).ok, true);
+  assert.equal((checkoutRes?.body as any).furnace.attachedRepoUrl, 'https://github.com/dinilmusick/calculator');
+
+  const skipoRes = await dispatchFernaRequest(
+    new Request(`https://atax.local/api/ferna/furnaces/${furnaceId}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'skipo check .' }),
+    }),
+    runtime
+  );
+  assert.equal(skipoRes?.status, 200);
+  assert.equal((skipoRes?.body as any).ok, true);
+  assert.match((skipoRes?.body as any).output, /skipo check \./);
+
+  const blockedShell = await dispatchFernaRequest(
+    new Request(`https://atax.local/api/ferna/furnaces/${furnaceId}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'skipo check . && rm -rf /' }),
+    }),
+    runtime
+  );
+  assert.equal(blockedShell?.status, 200);
+  assert.equal((blockedShell?.body as any).ok, false);
+  assert.equal((blockedShell?.body as any).exitCode, 1);
+  assert.match((blockedShell?.body as any).output, /Blocked: shell control operators/);
 });
