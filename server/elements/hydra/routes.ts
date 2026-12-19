@@ -272,7 +272,8 @@ export async function dispatchHydraRequest(
     }
 
     if (shardMatch && method === 'DELETE') {
-      const result = await runtime.service.deleteShard(owner, decodeURIComponent(shardMatch[1]));
+      const force = url.searchParams.get('force') === 'true';
+      const result = await runtime.service.deleteShard(owner, decodeURIComponent(shardMatch[1]), { force });
       return safeResponse(200, { ok: true, ...result });
     }
 
@@ -375,6 +376,16 @@ export async function dispatchHydraRequest(
       const body = await parseJsonBody(request);
       const result = await runtime.service.deleteAsset(owner, decodeURIComponent(assetMatch[1]), {
         reason: typeof body.reason === 'string' ? body.reason : null,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/rebalance' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra rebalance request');
+      const result = await runtime.service.reconcileMirrorPlacement(owner, {
+        dryRun: body.dryRun === true,
+        requireVerifiedCapacity: body.requireVerifiedCapacity === true,
       });
       return safeResponse(200, { ok: true, ...result });
     }

@@ -10,6 +10,8 @@ import {
   mapLogicalPathToBackendKey,
   normalizeHydraProvider,
   resolveProviderFamily,
+  planAutonomousMirrorDistribution,
+  selectDeterministicMirrorPlacement,
   validateProviderIndependence,
 } from '../../../shared/elements/hydra/contract.mjs';
 import {
@@ -292,7 +294,8 @@ test('H4 & H6: dual-write verifies both copies, degrades on mirror outage, heals
 
   bucketAdapter.setFault(mBucket.shardId, null);
   const syncRun = await service.runSync('owner-1', { triggerType: 'manual' });
-  assert.equal(syncRun.status, 'completed');
+  assert.equal(syncRun.assetsFailed, 0);
+  assert.ok(syncRun.status === 'completed' || syncRun.status === 'completed_with_warnings');
   assert.equal(syncRun.assetsSynced, 1);
   assert.equal(syncRun.assetsVerified, 2);
 
@@ -932,7 +935,8 @@ test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror
     priority: 20,
   });
 
-  // 1. Write once -> Hydra fans out verified copies across ALL 5 heads (1 primary + 2 mirrors + 2 extra primaries)
+  // 1. Write once -> Hydrive stores strictly 1 primary copy + 1 deterministically placed verified mirror copy
+  //    (zero extra primary-side copies and zero blanket fan-out to all mirror shards).
   const payload = 'immortal-hydra-data-payload-v1';
   const written = await service.writeAsset('owner-hydra-heads', {
     logicalPath: 'repos/core/immortal.ts',
@@ -941,20 +945,25 @@ test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror
     targetShardId: gh1.shard.shardId,
   });
   assert.equal(written.protected, true);
-  assert.equal(written.replicaCount, 5);
-  assert.equal((written.replicas || []).length, 5);
+  assert.equal(written.replicaCount, 2);
+  assert.equal((written.replicas || []).length, 2);
+  assert.equal((written.replicas || []).filter((r) => r.role === 'primary').length, 1);
+  assert.equal((written.replicas || []).filter((r) => r.role === 'mirror').length, 1);
 
-  // 2. Catastrophic double-failure: wipe primary shard AND take primary linked GitLab mirror offline!
+  const chosenMirrorId = written.asset.mirrorShardId!;
+  const chosenMirrorShard = chosenMirrorId === glMirror.shard.shardId
+    ? glMirror.shard
+    : (await service.store.listShards(written.asset.driveId)).find((s) => s.shardId === chosenMirrorId)!;
+
+  // 2. Wipe primary shard -> readAsset falls back to verified mirror copy with SHA-256 verification
+  //    AND automatically regrows ("self-heals") the wiped primary shard!
   await gitAdapter.deleteObject(gh1.shard, written.asset.primaryObjectKey!);
-  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
-
-  // Reading still succeeds with SHA-256-verified bytes from a surviving head (Bitbucket mirror)
-  // AND automatically regrows ("self-heals") the wiped primary head!
   const readAfterDisaster = await service.readAsset('owner-hydra-heads', {
     assetId: written.asset.assetId,
   });
   assert.equal(readAfterDisaster.contentText, payload);
   assert.equal(readAfterDisaster.verifiedChecksum, written.asset.sha256Checksum);
+  assert.equal(readAfterDisaster.servedFromRole, 'mirror');
   assert.ok(readAfterDisaster.healedShards.includes(gh1.shard.shardId));
 
   // Verify the wiped primary head was actually regrown and now passes independent verification
@@ -967,9 +976,8 @@ test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror
   assert.equal(primaryCheck.exists, true);
   assert.equal(primaryCheck.checksumMatches, true);
 
-  // 3. Bring GitLab mirror back online (after wiping its copy) and call POST /api/hydra/assets/:id/heal
-  gitAdapter.setFault(glMirror.shard.shardId, null);
-  await gitAdapter.deleteObject(glMirror.shard, written.asset.mirrorObjectKey!);
+  // 3. Wipe the assigned mirror copy and call POST /api/hydra/assets/:id/heal -> regrows strictly 2 copies (primary + mirror)
+  await gitAdapter.deleteObject(chosenMirrorShard, written.asset.mirrorObjectKey!);
   const runtime = createHydraRouteRuntime({}, {
     service,
     authenticate: async () => ({ authenticated: true, ownerSubject: 'owner-hydra-heads' }),
@@ -983,12 +991,11 @@ test('Hydra multi-head redundancy & self-healing: survives primary wipe + mirror
   );
   assert.ok(healRes);
   assert.equal(healRes.status, 200);
-  assert.equal(healRes.body.replicaCount, 5);
-  assert.ok((healRes.body.healedShards as string[]).includes(glMirror.shard.shardId));
+  assert.equal(healRes.body.replicaCount, 2);
+  assert.ok((healRes.body.healedShards as string[]).includes(chosenMirrorId));
 
-  // 4. Delete (tombstone) + take linked GitLab mirror offline -> restoreAsset STILL recovers from surviving Bitbucket head!
+  // 4. Delete (tombstone) -> restoreAsset recovers verified bytes from the retained mirror copy
   await service.deleteAsset('owner-hydra-heads', written.asset.assetId, { reason: 'accidental-delete' });
-  gitAdapter.setFault(glMirror.shard.shardId, { offline: true });
   const restored = await service.restoreAsset('owner-hydra-heads', written.asset.assetId);
   assert.equal(restored.verifiedChecksum, written.asset.sha256Checksum);
   assert.equal(restored.asset.protectionStatus, 'protected');
@@ -1216,4 +1223,510 @@ test('Test 18: Fuzzy & similarity search returns ranked assets with Primary and 
   );
   assert.equal(searchResp?.status, 200);
   assert.equal((searchResp?.body as any).hits[0].assetId, resume.asset.assetId);
+});
+test('PR #2014: Deterministic placement is order-independent, capacity-aware, and reports failure-domain diversity', () => {
+  const GB = 1024 ** 3;
+  const primary: any = {
+    shardId: 'p_gh_1',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    providerFamily: 'github',
+    accountAlias: 'GH_MAIN',
+    enabled: true,
+    writable: true,
+    healthStatus: 'healthy',
+  };
+  const mirrors: any[] = [
+    { shardId: 'm_gl_a', role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', accountAlias: 'GL_A', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 5 * GB, priority: 10 },
+    { shardId: 'm_gl_b', role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', accountAlias: 'GL_B', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 5 * GB, priority: 20 },
+    { shardId: 'm_gl_c', role: 'mirror', category: 'git', provider: 'gitlab', providerFamily: 'gitlab', accountAlias: 'GL_C', enabled: true, writable: true, healthStatus: 'healthy', capacityStatus: 'verified', quotaAvailableBytes: 5 * GB, priority: 30 },
+  ];
+
+  const asset = { assetId: 'hast_1', logicalPath: 'repos/atax/README.md', sizeBytes: 4096, classificationCategory: 'git' as const };
+  const d1 = selectDeterministicMirrorPlacement({ asset, primaryShard: primary, primaryShards: [primary], mirrorShards: mirrors });
+  const d2 = selectDeterministicMirrorPlacement({ asset, primaryShard: primary, primaryShards: [primary], mirrorShards: [...mirrors].reverse() });
+
+  assert.equal(d1.algorithm, 'weighted_rendezvous_v1');
+  assert.equal(d1.selectedShard?.shardId, d2.selectedShard?.shardId);
+  assert.deepEqual(
+    d1.rankedCandidates.map((s) => s.shardId),
+    d2.rankedCandidates.map((s) => s.shardId)
+  );
+  assert.equal(d1.failureDomainDiversity.level, 'multi_account_same_provider');
+  assert.equal(d1.failureDomainDiversity.mirrorAccountCount, 3);
+  assert.equal(d1.failureDomainDiversity.mirrorProviderFamilyCount, 1);
+  assert.equal(d1.failureDomainDiversity.sameProviderMultiAccount, true);
+});
+
+test('PR #2014: Multiple compatible Git mirrors (3 GitLab accounts) & Bucket mirrors (3 Backblaze B2 accounts) distribute autonomously with 1 verified backup copy per asset', async () => {
+  const { service, gitAdapter, bucketAdapter } = buildConfiguredService();
+  const owner = 'owner-multi-pool';
+  const GB = 1024 ** 3;
+
+  // Git: 1 GitHub primary + 3 GitLab mirror accounts
+  const pGit = await service.upsertShard(owner, {
+    shardId: 'p_gh_main',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'GH_MAIN',
+    targetNamespace: 'dinilmusick/primary-git',
+    quotaTotalBytes: 20 * GB,
+    quotaAvailableBytes: 20 * GB,
+    capacityStatus: 'verified',
+  });
+  const mGitIds = ['m_gl_1', 'm_gl_2', 'm_gl_3'];
+  const mGitShards = [];
+  for (let i = 0; i < mGitIds.length; i += 1) {
+    const res = await service.upsertShard(owner, {
+      shardId: mGitIds[i],
+      role: 'mirror',
+      category: 'git',
+      provider: 'gitlab',
+      accountAlias: `GL_ACC_${i + 1}`,
+      targetNamespace: `mirror-org-${i + 1}/git-backup`,
+      quotaTotalBytes: 10 * GB,
+      quotaAvailableBytes: 10 * GB,
+      capacityStatus: 'verified',
+    });
+    mGitShards.push(res.shard);
+  }
+
+  // Bucket: 1 Cloudflare R2 primary + 3 Backblaze B2 mirror accounts
+  await service.upsertShard(owner, {
+    shardId: 'p_r2_main',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'R2_MAIN',
+    targetNamespace: 'hydrive-primary-r2',
+    quotaTotalBytes: 30 * GB,
+    quotaAvailableBytes: 30 * GB,
+    capacityStatus: 'verified',
+  });
+  const mBucketIds = ['m_b2_1', 'm_b2_2', 'm_b2_3'];
+  const mBucketShards = [];
+  for (let i = 0; i < mBucketIds.length; i += 1) {
+    const res = await service.upsertShard(owner, {
+      shardId: mBucketIds[i],
+      role: 'mirror',
+      category: 'bucket',
+      provider: 'backblaze_b2',
+      accountAlias: `B2_ACC_${i + 1}`,
+      targetNamespace: `hydrive-b2-mirror-${i + 1}`,
+      quotaTotalBytes: 10 * GB,
+      quotaAvailableBytes: 10 * GB,
+      capacityStatus: 'verified',
+    });
+    mBucketShards.push(res.shard);
+  }
+
+  // Write 18 Git assets and verify they distribute across all 3 GitLab accounts with strictly 1 mirror copy each
+  const gitMirrorCounts: Record<string, number> = {};
+  for (let i = 0; i < 18; i += 1) {
+    const res = await service.writeAsset(owner, {
+      logicalPath: `repos/service-${i}/index.ts`,
+      content: `export const serviceId = ${i};`,
+      mimeType: 'text/typescript',
+      explicitCategory: 'git',
+    });
+    assert.equal(res.protected, true);
+    assert.equal(res.replicaCount, 2, 'Expected strictly 1 primary + 1 mirror copy');
+    assert.equal(res.asset.primaryShardId, pGit.shard.shardId);
+    assert.equal(res.asset.placementState, 'aligned');
+    const chosenId = res.asset.mirrorShardId!;
+    gitMirrorCounts[chosenId] = (gitMirrorCounts[chosenId] || 0) + 1;
+
+    // Verify actual bytes exist ONLY on the chosen mirror shard and NOT on unselected mirror shards
+    for (const ms of mGitShards) {
+      const check = await gitAdapter.verifyObject(ms, res.asset.mirrorObjectKey!, res.asset.sha256Checksum, res.asset.sizeBytes);
+      assert.equal(check.exists, ms.shardId === chosenId);
+    }
+  }
+  assert.equal(Object.keys(gitMirrorCounts).length, 3, `Expected distribution across all 3 GitLab shards, got ${JSON.stringify(gitMirrorCounts)}`);
+
+  // Write 18 Bucket assets and verify they distribute across all 3 Backblaze B2 accounts with strictly 1 mirror copy each
+  const bucketMirrorCounts: Record<string, number> = {};
+  for (let i = 0; i < 18; i += 1) {
+    const res = await service.writeAsset(owner, {
+      logicalPath: `media/clip-${i}.bin`,
+      content: new Uint8Array([i, i + 1, i + 2, 42, 99]),
+      mimeType: 'application/octet-stream',
+      explicitCategory: 'bucket',
+    });
+    assert.equal(res.protected, true);
+    assert.equal(res.replicaCount, 2);
+    const chosenId = res.asset.mirrorShardId!;
+    bucketMirrorCounts[chosenId] = (bucketMirrorCounts[chosenId] || 0) + 1;
+
+    for (const ms of mBucketShards) {
+      const check = await bucketAdapter.verifyObject(ms, res.asset.mirrorObjectKey!, res.asset.sha256Checksum, res.asset.sizeBytes);
+      assert.equal(check.exists, ms.shardId === chosenId);
+    }
+  }
+  assert.equal(Object.keys(bucketMirrorCounts).length, 3, `Expected distribution across all 3 Backblaze B2 shards, got ${JSON.stringify(bucketMirrorCounts)}`);
+});
+
+test('PR #2014: Provisioning a new mirror shard triggers safe copy->verify->update->retire redistribution, preserves primary, maintains search continuity, and is idempotent', async () => {
+  const { service, gitAdapter } = buildConfiguredService();
+  const owner = 'owner-redistrib';
+  const GB = 1024 ** 3;
+
+  const pGit = await service.upsertShard(owner, {
+    shardId: 'p_gh',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'GH_1',
+    targetNamespace: 'dinilmusick/repos',
+    quotaTotalBytes: 20 * GB,
+    quotaAvailableBytes: 20 * GB,
+    capacityStatus: 'verified',
+  });
+  const m1 = await service.upsertShard(owner, {
+    shardId: 'm_gl_1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'GL_1',
+    targetNamespace: 'mirror1/repos',
+    quotaTotalBytes: 20 * GB,
+    quotaAvailableBytes: 20 * GB,
+    capacityStatus: 'verified',
+  });
+
+  // Write 12 assets while only 1 GitLab mirror exists -> all 12 go to m_gl_1
+  const writtenAssets = [];
+  for (let i = 0; i < 12; i += 1) {
+    const w = await service.writeAsset(owner, {
+      logicalPath: `repos/project-${i}/app.ts`,
+      content: `// project ${i} source code`,
+      mimeType: 'text/typescript',
+      explicitCategory: 'git',
+    });
+    assert.equal(w.asset.mirrorShardId, 'm_gl_1');
+    writtenAssets.push(w.asset);
+  }
+
+  // Provision a 2nd compatible GitLab mirror shard -> upsertShard recalculates desired placement
+  const m2 = await service.upsertShard(owner, {
+    shardId: 'm_gl_2',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'GL_2',
+    targetNamespace: 'mirror2/repos',
+    quotaTotalBytes: 20 * GB,
+    quotaAvailableBytes: 20 * GB,
+    capacityStatus: 'verified',
+  });
+  assert.ok(m2.placementPlan.migrationsNeeded > 0 && m2.placementPlan.migrationsNeeded < 12, 'Expected low-churn partial migration');
+
+  // Execute reconciliation via runSync
+  const syncRun = await service.runSync(owner, { triggerType: 'manual' });
+  assert.equal(syncRun.assetsFailed, 0);
+  assert.ok(syncRun.status === 'completed' || syncRun.status === 'completed_with_warnings');
+  assert.equal(syncRun.placementReconciled, true);
+  assert.equal(syncRun.assetsMigrated, m2.placementPlan.migrationsNeeded);
+  assert.equal(syncRun.assetsRetired, m2.placementPlan.migrationsNeeded);
+
+  // Verify actual stored bytes: moved assets exist on m_gl_2 and were retired from m_gl_1; primary is untouched
+  const ov = await service.getOverview(owner);
+  let onM1 = 0;
+  let onM2 = 0;
+  for (const a of ov.assets) {
+    assert.equal(a.primaryShardId, pGit.shard.shardId);
+    assert.equal(a.placementState, 'aligned');
+    assert.equal(a.protectionStatus, 'protected');
+    const inM1 = await gitAdapter.verifyObject(m1.shard, a.mirrorObjectKey!, a.sha256Checksum, a.sizeBytes);
+    const inM2 = await gitAdapter.verifyObject(m2.shard, a.mirrorObjectKey!, a.sha256Checksum, a.sizeBytes);
+    if (a.mirrorShardId === 'm_gl_1') {
+      onM1 += 1;
+      assert.equal(inM1.exists, true);
+      assert.equal(inM2.exists, false);
+    } else {
+      onM2 += 1;
+      assert.equal(a.mirrorShardId, 'm_gl_2');
+      assert.equal(inM2.exists, true);
+      assert.equal(inM1.exists, false);
+    }
+  }
+  assert.ok(onM1 > 0 && onM2 > 0, `Expected balanced split across m_gl_1 (${onM1}) and m_gl_2 (${onM2})`);
+
+  // Asset-search continuity: search finds moved asset with updated mirror URL pointing to mirror2/repos
+  const movedAsset = ov.assets.find((a) => a.mirrorShardId === 'm_gl_2')!;
+  const searchRes = await service.searchAssets(owner, { query: movedAsset.logicalPath });
+  assert.ok(searchRes.hits.length >= 1);
+  assert.equal(searchRes.hits[0].assetId, movedAsset.assetId);
+  assert.ok(searchRes.hits[0].mirrorUrl?.includes('mirror2/repos'), `Expected updated mirrorUrl, got ${searchRes.hits[0].mirrorUrl}`);
+
+  // Idempotency: re-running reconcileMirrorPlacement performs 0 migrations and 0 retirements
+  const secondRec = await service.reconcileMirrorPlacement(owner);
+  assert.equal(secondRec.assetsMigrated, 0);
+  assert.equal(secondRec.assetsRetired, 0);
+  assert.equal(secondRec.assetsAligned, 12);
+});
+
+test('PR #2014: Interrupted redistribution preserves old verified copy and resumes cleanly; checksum mismatch aborts migration without deleting old backup', async () => {
+  const { service, bucketAdapter } = buildConfiguredService();
+  const owner = 'owner-interrupt';
+  const GB = 1024 ** 3;
+
+  await service.upsertShard(owner, {
+    shardId: 'p_r2',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'R2_1',
+    targetNamespace: 'primary-r2',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+  const m1 = await service.upsertShard(owner, {
+    shardId: 'm_b2_1',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_1',
+    targetNamespace: 'b2-mirror-1',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+
+  // Write 8 assets to m_b2_1
+  for (let i = 0; i < 8; i += 1) {
+    await service.writeAsset(owner, {
+      logicalPath: `media/file-${i}.bin`,
+      content: `payload-bytes-${i}`,
+      explicitCategory: 'bucket',
+    });
+  }
+
+  // Add m_b2_2
+  const m2 = await service.upsertShard(owner, {
+    shardId: 'm_b2_2',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_2',
+    targetNamespace: 'b2-mirror-2',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+
+  // 1. Corrupt verification on m_b2_2 -> migration must fail and MUST NOT delete old verified copies on m_b2_1!
+  bucketAdapter.setFault('m_b2_2', { corruptVerifyChecksum: true });
+  const failedRec = await service.reconcileMirrorPlacement(owner);
+  assert.ok(failedRec.assetsFailed > 0);
+  assert.equal(failedRec.assetsMigrated, 0);
+  assert.equal(failedRec.assetsRetired, 0);
+
+  const afterFail = await service.getOverview(owner);
+  for (const a of afterFail.assets) {
+    assert.equal(a.mirrorShardId, 'm_b2_1', 'Old mirror reference must remain intact on verification failure');
+    const stillOnM1 = await bucketAdapter.verifyObject(m1.shard, a.mirrorObjectKey!, a.sha256Checksum, a.sizeBytes);
+    assert.equal(stillOnM1.exists, true);
+    assert.equal(stillOnM1.checksumMatches, true);
+  }
+
+  // 2. Clear fault and simulate interruption BEFORE retiring old copy
+  bucketAdapter.setFault('m_b2_2', null);
+  const interrupted = await service.reconcileMirrorPlacement(owner, { interruptBeforeRetire: true });
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(interrupted.assetsMigrated, 1);
+  assert.equal(interrupted.assetsRetired, 0);
+
+  const midAssets = (await service.getOverview(owner)).assets;
+  const retiringAsset = midAssets.find((a) => a.placementState === 'retiring_old')!;
+  assert.ok(retiringAsset, 'Expected 1 asset in retiring_old state');
+  // Both old copy on m_b2_1 AND new verified copy on m_b2_2 must exist right now!
+  const oldStillPresent = await bucketAdapter.verifyObject(m1.shard, retiringAsset.mirrorObjectKey!, retiringAsset.sha256Checksum, retiringAsset.sizeBytes);
+  const newPresent = await bucketAdapter.verifyObject(m2.shard, retiringAsset.mirrorObjectKey!, retiringAsset.sha256Checksum, retiringAsset.sizeBytes);
+  assert.equal(oldStillPresent.exists, true);
+  assert.equal(newPresent.exists, true);
+
+  // 3. Resume reconciliation -> retires old copy and completes remaining migrations cleanly
+  const resumed = await service.reconcileMirrorPlacement(owner);
+  assert.equal(resumed.interrupted, false);
+  assert.ok(resumed.assetsRetired >= 1);
+  const oldAfterResume = await bucketAdapter.verifyObject(m1.shard, retiringAsset.mirrorObjectKey!, retiringAsset.sha256Checksum, retiringAsset.sizeBytes);
+  assert.equal(oldAfterResume.exists, false, 'Old copy should be retired after resumed verification');
+});
+
+test('PR #2014: Capacity exhaustion, offline mirror failover, and last-verified-backup guard on deleteShard', async () => {
+  const { service, bucketAdapter } = buildConfiguredService();
+  const owner = 'owner-cap-guard';
+
+  await service.upsertShard(owner, {
+    shardId: 'p_r2',
+    role: 'primary',
+    category: 'bucket',
+    provider: 'cloudflare_r2',
+    accountAlias: 'R2_1',
+    targetNamespace: 'p-r2',
+    quotaTotalBytes: 10_000,
+    quotaAvailableBytes: 10_000,
+    capacityStatus: 'verified',
+  });
+  // m_small has only 10 bytes available
+  await service.upsertShard(owner, {
+    shardId: 'm_small',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_SMALL',
+    targetNamespace: 'b2-small',
+    quotaTotalBytes: 100,
+    quotaAvailableBytes: 10,
+    capacityStatus: 'verified',
+  });
+
+  // Write 50-byte asset -> capacity exhausted on all mirrors -> degraded_mirror_pending, NEVER protected
+  const exhaustedWrite = await service.writeAsset(owner, {
+    logicalPath: 'media/too-big-for-small.bin',
+    content: 'x'.repeat(50),
+    explicitCategory: 'bucket',
+  });
+  assert.equal(exhaustedWrite.protected, false);
+  assert.equal(exhaustedWrite.degraded, true);
+  assert.equal(exhaustedWrite.asset.protectionStatus, 'degraded_mirror_pending');
+  assert.equal(exhaustedWrite.asset.lastErrorCode, 'MIRROR_CAPACITY_EXHAUSTED');
+  assert.equal(exhaustedWrite.asset.retryCount, 1);
+
+  // Add m_large (5000 bytes) and m_backup (5000 bytes)
+  await service.upsertShard(owner, {
+    shardId: 'm_large',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'backblaze_b2',
+    accountAlias: 'B2_LARGE',
+    targetNamespace: 'b2-large',
+    quotaTotalBytes: 5000,
+    quotaAvailableBytes: 5000,
+    capacityStatus: 'verified',
+  });
+  await service.upsertShard(owner, {
+    shardId: 'm_backup',
+    role: 'mirror',
+    category: 'bucket',
+    provider: 'tigris',
+    accountAlias: 'TIG_1',
+    targetNamespace: 'tig-backup',
+    quotaTotalBytes: 5000,
+    quotaAvailableBytes: 5000,
+    capacityStatus: 'verified',
+  });
+
+  // Sync heals the previously degraded asset onto m_large or m_backup (skipping m_small)
+  const syncHeal = await service.runSync(owner);
+  assert.equal(syncHeal.status, 'completed');
+  const healed = (await service.getOverview(owner)).assets[0];
+  assert.equal(healed.protectionStatus, 'protected');
+  assert.notEqual(healed.mirrorShardId, 'm_small');
+
+  // Offline failover during write: take m_large offline -> write succeeds deterministically on m_backup
+  bucketAdapter.setFault('m_large', { offline: true });
+  const failoverWrite = await service.writeAsset(owner, {
+    logicalPath: 'media/failover-test.bin',
+    content: 'y'.repeat(50),
+    explicitCategory: 'bucket',
+  });
+  assert.equal(failoverWrite.protected, true);
+  assert.equal(failoverWrite.asset.mirrorShardId, 'm_backup');
+  bucketAdapter.setFault('m_large', null);
+
+  // Deleting m_backup when m_large is healthy automatically evacuates/migrates assets safely first!
+  const delBackup = await service.deleteShard(owner, 'm_backup');
+  assert.equal(delBackup.deleted, true);
+  assert.ok(delBackup.migratedAssets >= 1);
+
+  // Now m_large holds the LAST verified backup for 50-byte assets (m_small cannot fit them).
+  // Deleting m_large without force MUST be rejected with 409 LAST_VERIFIED_BACKUP_GUARD!
+  await assert.rejects(
+    () => service.deleteShard(owner, 'm_large'),
+    (err: any) => err instanceof HydraServiceError && err.code === 'LAST_VERIFIED_BACKUP_GUARD' && err.statusCode === 409
+  );
+});
+
+test('PR #2014: All 4 supported categories (git, bucket, database, physical) verify actual backup, redistribution, and restoration', async () => {
+  const gitAdapter = new InMemoryHydraShardAdapter('git');
+  const bucketAdapter = new InMemoryHydraShardAdapter('bucket');
+  const dbAdapter = new InMemoryHydraShardAdapter('database');
+  const physicalAdapter = new InMemoryHydraShardAdapter('physical');
+  const service = createHydraService({
+    store: new InMemoryHydraStore(),
+    adapters: createHydraAdapterRegistry({
+      git: gitAdapter,
+      bucket: bucketAdapter,
+      database: dbAdapter,
+      physical: physicalAdapter,
+    }),
+  });
+  const owner = 'owner-all-4';
+  const GB = 1024 ** 3;
+
+  // Seed 1 primary + 2 independent mirrors for EVERY category
+  await service.upsertShard(owner, { shardId: 'p_git', role: 'primary', category: 'git', provider: 'github', accountAlias: 'GH', targetNamespace: 'u/git', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_git_1', role: 'mirror', category: 'git', provider: 'gitlab', accountAlias: 'GL1', targetNamespace: 'm1/git', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_git_2', role: 'mirror', category: 'git', provider: 'gitlab', accountAlias: 'GL2', targetNamespace: 'm2/git', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+
+  await service.upsertShard(owner, { shardId: 'p_bkt', role: 'primary', category: 'bucket', provider: 'cloudflare_r2', accountAlias: 'R2', targetNamespace: 'u-bkt', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_bkt_1', role: 'mirror', category: 'bucket', provider: 'backblaze_b2', accountAlias: 'B2_1', targetNamespace: 'm1-bkt', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_bkt_2', role: 'mirror', category: 'bucket', provider: 'backblaze_b2', accountAlias: 'B2_2', targetNamespace: 'm2-bkt', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+
+  await service.upsertShard(owner, { shardId: 'p_db', role: 'primary', category: 'database', provider: 'supabase_db', accountAlias: 'SUPA', targetNamespace: 'public.records', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_db_1', role: 'mirror', category: 'database', provider: 'neon', accountAlias: 'NEON1', targetNamespace: 'main.records_1', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_db_2', role: 'mirror', category: 'database', provider: 'turso', accountAlias: 'TURSO1', targetNamespace: 'main.records_2', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+
+  await service.upsertShard(owner, { shardId: 'p_phys', role: 'primary', category: 'physical', provider: 'atax_remote', workerId: 'worker-primary', targetNamespace: '/srv/p', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_phys_1', role: 'mirror', category: 'physical', provider: 'atax_remote', workerId: 'worker-m1', targetNamespace: '/srv/m1', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+  await service.upsertShard(owner, { shardId: 'm_phys_2', role: 'mirror', category: 'physical', provider: 'atax_remote', workerId: 'worker-m2', targetNamespace: '/srv/m2', quotaTotalBytes: 10 * GB, quotaAvailableBytes: 10 * GB, capacityStatus: 'verified' });
+
+  const samples = [
+    { path: 'repos/core/main.ts', content: 'export const ok = true;', category: 'git' as const, sensitivity: 'standard' as const },
+    { path: 'media/photo.bin', content: 'binary-media-bytes', category: 'bucket' as const, sensitivity: 'standard' as const },
+    { path: 'tables/users.ndjson', content: '{"id":1,"role":"admin"}\n', category: 'database' as const, sensitivity: 'standard' as const },
+    { path: 'private/vault-note.txt', content: 'local-only-secret-note', category: 'physical' as const, sensitivity: 'private_local_only' as const },
+  ];
+
+  for (const s of samples) {
+    const w = await service.writeAsset(owner, {
+      logicalPath: s.path,
+      content: s.content,
+      explicitCategory: s.category,
+      sensitivity: s.sensitivity,
+    });
+    assert.equal(w.protected, true, `Expected protected write for ${s.category}`);
+    assert.equal(w.replicaCount, 2, `Expected 1 primary + 1 mirror for ${s.category}`);
+    assert.equal(w.asset.classificationCategory, s.category);
+
+    // Tombstone & restore from mirror to prove end-to-end backup & recovery for every category
+    await service.deleteAsset(owner, w.asset.assetId, { reason: 'verify-restore' });
+    const restored = await service.restoreAsset(owner, w.asset.assetId);
+    assert.equal(restored.verifiedChecksum, w.asset.sha256Checksum);
+    const readBack = await service.readAsset(owner, { assetId: w.asset.assetId });
+    assert.equal(Buffer.from(readBack.contentBase64, 'base64').toString('utf8'), s.content);
+  }
+});
+
+test('PR #2014: Autonomous placement Supabase migration preserves RLS and contains zero raw credential columns', () => {
+  const migrationPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/20261219120000_hydra_autonomous_mirror_placement.sql'
+  );
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.ok(sql.includes('desired_mirror_shard_id'));
+  assert.ok(sql.includes('placement_state'));
+  assert.ok(sql.includes('migration_target_shard_id'));
+  assert.ok(sql.includes('retry_count'));
+  assert.ok(sql.includes("'rebalance'"));
+  assert.ok(sql.includes("'retire'"));
+  assert.ok(sql.includes('ALTER TABLE public.hydra_assets ENABLE ROW LEVEL SECURITY'));
+  assert.ok(sql.includes('ALTER TABLE public.hydra_replications ENABLE ROW LEVEL SECURITY'));
+  assert.ok(sql.includes('ALTER TABLE public.hydra_sync_runs ENABLE ROW LEVEL SECURITY'));
+  assert.equal(/\b(raw_token|access_token|secret_key|password_hash|api_key)\b/i.test(sql), false);
 });

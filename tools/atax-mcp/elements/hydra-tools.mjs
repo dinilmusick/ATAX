@@ -12,6 +12,8 @@ import {
   buildHydraAssetLinks,
   classifyHydraAssetKind,
   deriveHydraAssetTags,
+  selectDeterministicMirrorPlacement,
+  evaluateMirrorFailureDomainDiversity,
   searchHydraAssets,
   validateProviderIndependence,
 } from '../../../shared/elements/hydra/contract.mjs';
@@ -262,6 +264,7 @@ async function hydraOverview(args, ctx) {
     shardLinks: analogousLinks.links,
     unlinkedPrimaryShards: analogousLinks.unlinkedPrimaryShards,
     primaryDriveEnforced: true,
+    mirrorFailureDomainDiversity: evaluateMirrorFailureDomainDiversity(mirrorShards),
     capacity,
     connectedStorageAccounts,
   };
@@ -326,10 +329,18 @@ async function hydraAssetWrite(args, ctx) {
     throw new Error(`No healthy writable primary "${classification.category}" shard is available on this Hydrive.`);
   }
 
-  const mirrorShard =
-    mirrorShards.find(
-      (s) => s.category === classification.category && s.enabled && s.writable && s.healthStatus === 'healthy'
-    ) || null;
+  const mirrorPlacement = selectDeterministicMirrorPlacement({
+    asset: {
+      logicalPath: args.logical_path,
+      sizeBytes: rawBytes.byteLength,
+      classificationCategory: classification.category,
+    },
+    category: classification.category,
+    primaryShard,
+    primaryShards,
+    mirrorShards,
+  });
+  const mirrorShard = mirrorPlacement.selectedShard;
   const primaryMapping = mapLogicalPathToBackendKey({ logicalPath: args.logical_path, shard: primaryShard });
   const mirrorMapping = mirrorShard
     ? mapLogicalPathToBackendKey({ logicalPath: args.logical_path, shard: mirrorShard })
@@ -362,6 +373,10 @@ async function hydraAssetWrite(args, ctx) {
       mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
       mirror_object_key: mirrorMapping ? mirrorMapping.objectKey : null,
       mirror_verified_at: mirrorShard ? now : null,
+      desired_mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
+      placement_state: mirrorShard ? 'aligned' : 'unprotected',
+      placement_version: 1,
+      placement_updated_at: now,
       version: 1,
       metadata: {
         via: 'capability_workflow',
