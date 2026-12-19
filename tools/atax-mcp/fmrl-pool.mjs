@@ -2,10 +2,10 @@ import nacl from './vendor/sealed-box.mjs';
 
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
-const MIN_POOL_RETENTION_HOURS = 168;
+export const MIN_POOL_RETENTION_HOURS = 168;
 const DEFAULT_POOL_TTL_HOURS = 168;
 const MAX_POOL_TTL_HOURS = 720;
-const MIN_POOL_PR_RUNS_BEFORE_DELETE = 2000;
+export const MIN_POOL_PR_RUNS_BEFORE_DELETE = 2000;
 const NAME_SAFE = /^[A-Za-z0-9_.-]{1,100}$/;
 
 const POOL_WORKFLOW = [
