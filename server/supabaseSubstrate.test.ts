@@ -873,7 +873,14 @@ test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-
   }) as typeof fetch;
 
   const svc = createSubstrateService(makeEnv(), mockFetcher);
-  const res = await svc.getLocalComputeEnvironments();
+  const strictRes = await svc.getLocalComputeEnvironments();
+  assert.equal(strictRes.providerId, 'local_daemon');
+  assert.equal(strictRes.backend, 'supabase');
+  assert.equal(strictRes.count, 2);
+  assert.equal(strictRes.onlineCount, 0);
+  assert.equal(strictRes.workers[0].online, false);
+
+  const res = await svc.getLocalComputeEnvironments({ staleAfterSeconds: null });
   assert.equal(res.providerId, 'local_daemon');
   assert.equal(res.backend, 'supabase');
   assert.equal(res.count, 2);
