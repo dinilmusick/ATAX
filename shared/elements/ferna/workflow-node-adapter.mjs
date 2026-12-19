@@ -292,17 +292,12 @@ export async function executeFernaWorkflowNode({
       attachedRepoBranch: repoBranch,
     });
   } else {
-    rawResult = {
-      ok: true,
-      furnaceId: furnaceId || furnaceName,
-      operation: runtimeOp,
-      attachedInput: attachedAsset || (repoUrl ? { repoUrl } : null),
-      artifactRef: `furnace://${furnaceId || furnaceName}/build/${Date.now().toString(36)}`,
-      repoRef: repoUrl,
-    };
+    const error = new Error('Ferna operation "' + runtimeOp + '" has no configured executor; refusing to fabricate a successful Furnace artifact.');
+    error.code = 'FERNA_EXECUTOR_UNAVAILABLE';
+    throw error;
   }
 
-  const resolvedFurnaceId = rawResult?.furnaceId || furnaceId || furnaceName;
+  const resolvedFurnaceId = rawResult?.furnaceId || rawResult?.furnace?.id || rawResult?.id || furnaceId || furnaceName;
   return redactSecrets({
     ...rawResult,
     nodeKind: FERNA_FURNACE_NODE_KIND,
