@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   Cpu,
+  ExternalLink,
   Flame,
   GitBranch,
   Plus,
   RefreshCw,
   Server,
+  Terminal,
   Trash2,
   Wrench,
   X,
@@ -59,6 +61,29 @@ interface FernaOverviewPayload {
   fetchedAt: string;
 }
 
+interface FernaActivityEntry {
+  id: string;
+  timestamp: string;
+  source: 'furnace' | 'repo' | 'shard' | 'worker';
+  level: 'info' | 'success' | 'warn' | 'error';
+  action: string;
+  message: string;
+}
+
+interface FernaActivityPayload {
+  furnaceId: string;
+  furnaceName: string;
+  furnaceSlug: string;
+  status: string;
+  loadedRepo: {
+    url: string | null;
+    branch: string;
+  };
+  shardCount: number;
+  events: FernaActivityEntry[];
+  fetchedAt: string;
+}
+
 interface FernaViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
@@ -93,6 +118,12 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
   const [shardLabel, setShardLabel] = useState('');
   const [shardWorkerId, setShardWorkerId] = useState('');
 
+  // Furnace Live Activity Terminal state
+  const [activity, setActivity] = useState<FernaActivityPayload | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [livePolling, setLivePolling] = useState(false);
+
   const loadOverview = useCallback(async () => {
     setLoading(true);
     onLoadingChange?.(true);
@@ -123,12 +154,41 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
     [overview, selectedFurnaceId]
   );
 
+  const loadActivity = useCallback(async (furnaceId: string) => {
+    setActivityLoading(true);
+    setActivityError(null);
+    try {
+      const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(furnaceId)}/activity`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Failed to load Furnace activity (${res.status})`);
+      setActivity(data as FernaActivityPayload);
+    } catch (err) {
+      setActivityError(err instanceof Error ? err.message : 'Unable to load Furnace activity.');
+    } finally {
+      setActivityLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (selectedFurnace) {
       setRepoInput(selectedFurnace.attachedRepoUrl || '');
       setBranchInput(selectedFurnace.attachedRepoBranch || 'main');
+      void loadActivity(selectedFurnace.id);
+    } else {
+      setActivity(null);
     }
-  }, [selectedFurnace]);
+  }, [selectedFurnace, loadActivity]);
+
+  useEffect(() => {
+    if (!livePolling || !selectedFurnace) return;
+    const timer = window.setInterval(() => {
+      void loadActivity(selectedFurnace.id);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [livePolling, selectedFurnace, loadActivity]);
 
   const categoryProviders = useMemo(
     () => Object.values(FERNA_PROVIDER_CATALOG).filter((p) => p.category === shardCategory),
@@ -186,6 +246,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update attached repo');
       await loadOverview();
+      await loadActivity(selectedFurnace.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update attached repo');
     }
@@ -227,6 +288,7 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
       setShardLabel('');
       setShardWorkerId('');
       await loadOverview();
+      await loadActivity(payload.furnaceId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to attach Ferna Shard');
     }
@@ -434,10 +496,47 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
                 </button>
               </div>
 
+              {/* Currently Loaded Repository Card */}
+              <div
+                data-testid="ferna-loaded-repo"
+                className="border border-amber-500/30 bg-amber-500/5 rounded-xs p-3 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex flex-col gap-0.5">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-amber-300">
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                    <span>Currently Loaded Repository</span>
+                  </div>
+                  {selectedFurnace.attachedRepoUrl ? (
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className="font-mono text-xs text-[var(--atax-theme-node-text)] break-all">
+                        {selectedFurnace.attachedRepoUrl}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-xs border border-amber-400/40 bg-amber-500/15 text-amber-200">
+                        {selectedFurnace.attachedRepoBranch || 'main'}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="font-mono text-xs text-[var(--atax-theme-text-muted)]">
+                      No repository currently loaded — check out a repository below.
+                    </span>
+                  )}
+                </div>
+                {selectedFurnace.attachedRepoUrl && /^https?:\/\//i.test(selectedFurnace.attachedRepoUrl) && (
+                  <a
+                    href={selectedFurnace.attachedRepoUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono uppercase border border-amber-400/40 text-amber-200 hover:bg-amber-500/15 rounded-xs shrink-0"
+                  >
+                    Open Repo <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
               {/* Swappable Repo Bar */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
-                  Swappable Active Repository (optional — not permanently bound)
+                  Load / Swap Active Repository (not permanently bound)
                 </label>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -461,6 +560,70 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
                   >
                     Save Repo
                   </button>
+                </div>
+              </div>
+
+              {/* Furnace Live Activity Terminal */}
+              <div className="flex flex-col gap-2" data-testid="ferna-activity-terminal">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-amber-300">
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span>Furnace Activity Console</span>
+                    <span className="text-[var(--atax-theme-text-muted)]">
+                      ({activity?.events.length ?? 0} events)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setLivePolling((prev) => !prev)}
+                      data-testid="ferna-activity-live-toggle"
+                      className={`px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border cursor-pointer ${
+                        livePolling
+                          ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
+                          : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:border-amber-400/50'
+                      }`}
+                    >
+                      {livePolling ? 'Live (10s) · On' : 'Live (10s)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadActivity(selectedFurnace.id)}
+                      data-testid="ferna-activity-refresh-btn"
+                      className="px-2 py-0.5 text-[10px] font-mono uppercase border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:border-amber-400/50 rounded-xs inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${activityLoading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  </div>
+                </div>
+                <div className="bg-[#0B0F14] border border-slate-800 rounded-xs p-3 font-mono text-[11px] text-slate-200 min-h-[160px] max-h-[260px] overflow-y-auto flex flex-col gap-1.5">
+                  {activityError ? (
+                    <div className="text-rose-400">{activityError}</div>
+                  ) : !activity || activity.events.length === 0 ? (
+                    <div className="text-slate-400">
+                      [furnace@{selectedFurnace.slug}] Ready — waiting for repo checkouts, shard updates, or remote worker activity.
+                    </div>
+                  ) : (
+                    activity.events.map((ev) => {
+                      const timeStr = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString([], { hour12: false }) : '--:--:--';
+                      const levelClass =
+                        ev.level === 'error'
+                          ? 'text-rose-400'
+                          : ev.level === 'warn'
+                            ? 'text-amber-300'
+                            : ev.level === 'success'
+                              ? 'text-emerald-400'
+                              : 'text-sky-300';
+                      return (
+                        <div key={ev.id} className="flex items-start gap-2 leading-relaxed">
+                          <span className="text-slate-500 shrink-0">{timeStr}</span>
+                          <span className={`uppercase shrink-0 ${levelClass}`}>[{ev.source}]</span>
+                          <span className="text-slate-200 break-words">{ev.message}</span>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
