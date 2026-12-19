@@ -70,7 +70,8 @@ test('agoraApprovalTools queues repo delete as pending without calling GitHub di
     request: async (path, init = {}) => {
       requests.push({ path, init });
       if (init.method === 'POST') {
-        return [init.body];
+        const parsed = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+        return [parsed];
       }
       if (path.includes('id=eq.')) {
         return [{ id: 'agap_test_1', status: 'pending', target_resource: 'dinilmusick/old-repo' }];
