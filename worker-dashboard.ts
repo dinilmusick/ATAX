@@ -137,6 +137,46 @@ export function createDashboardWorker(
   let fernaRuntime: FernaRouteRuntime | null = null;
   let terraRuntime: TerraRouteRuntime | null = null;
 
+  const createInProcessElementDispatchers = (
+    typedEnv: Record<string, string | undefined>,
+    appOrigin: string
+  ) => ({
+    __dispatchFerna: async (
+      path: string,
+      opts: { method?: string; body?: unknown } = {}
+    ) => {
+      if (!fernaRuntime) fernaRuntime = createFernaRouteRuntime(typedEnv);
+      const method = String(opts.method || 'GET').toUpperCase();
+      const syntheticReq = new Request(`${appOrigin}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Origin: appOrigin },
+        ...(opts.body != null && method !== 'GET' ? { body: JSON.stringify(opts.body) } : {}),
+      });
+      const result = await dispatchFernaRequest(syntheticReq, {
+        ...fernaRuntime,
+        authenticate: async () => ({ authenticated: true, ownerSubject: 'atax-operator' }),
+      });
+      return result || { status: 404, body: { error: 'Not found' } };
+    },
+    __dispatchTerra: async (
+      path: string,
+      opts: { method?: string; body?: unknown } = {}
+    ) => {
+      if (!terraRuntime) terraRuntime = createTerraRouteRuntime(typedEnv);
+      const method = String(opts.method || 'GET').toUpperCase();
+      const syntheticReq = new Request(`${appOrigin}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Origin: appOrigin },
+        ...(opts.body != null && method !== 'GET' ? { body: JSON.stringify(opts.body) } : {}),
+      });
+      const result = await dispatchTerraRequest(syntheticReq, {
+        ...terraRuntime,
+        authenticate: async () => ({ authenticated: true, ownerSubject: 'atax-operator' }),
+      });
+      return result || { status: 404, body: { error: 'Not found' } };
+    },
+  });
+
   const ensureBrowserRuntime = async (
     env: Record<string, string | undefined>,
     controller?: ReturnType<SettingsFactory>,
@@ -308,6 +348,10 @@ export function createDashboardWorker(
             runPeriodicAttendanceCycle(env, opts),
           __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
             ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
+          ...createInProcessElementDispatchers(
+            typedEnv,
+            canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin))
+          ),
           __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
         };
         const response = await mcpHandler(request, mcpEnv, ctx);
@@ -1206,6 +1250,10 @@ export function createDashboardWorker(
                 runPeriodicAttendanceCycle(env, opts),
               __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
                 ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
+              ...createInProcessElementDispatchers(
+                typedEnv,
+                canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin))
+              ),
               __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
             };
             const llmOutcome = await maybeInvokeMentionedModel({
