@@ -1478,6 +1478,26 @@ export function createCapabilityWorkflowService({
         }
 
         if (!handledRemotely) {
+          const invokeWorkflowNodeTool = async (toolName, toolArgs = {}) => {
+            const raw = await invokeTool(
+              toolName,
+              toolArgs,
+              principal,
+              env,
+              fetcher,
+              {
+                skipEnvelope: true,
+                internalWorkflowExecution: true,
+                workflowId: workflow.id,
+                runId: run.id,
+                nodeId: node.id,
+                sessionId: context.sessionId || null,
+                clientSessionId: context.clientSessionId || null,
+                executionCtx: context.executionCtx || null,
+              }
+            );
+            return unwrapInnerResult(raw);
+          };
           if (kind === 'capability_endpoint') {
             const category = node.capabilityCategory || node.category || 'stock';
             if (category === 'stock') {
@@ -1804,7 +1824,7 @@ export function createCapabilityWorkflowService({
                 err.code = 'HYDRA_OPERATION_UNSUPPORTED';
                 throw err;
               }
-              rawHydraResult = await invokeTool(targetTool, {
+              rawHydraResult = await invokeWorkflowNodeTool(targetTool, {
                 drive_id: payload.driveId,
                 logical_path: payload.logicalPath || undefined,
                 shard_category: explicitCategory || undefined,
@@ -1873,13 +1893,14 @@ export function createCapabilityWorkflowService({
             const brainContext = nodeInput?.brainContext || nodeInput?.context || null;
             const repoUrl = nodeInput?.repoUrl || node.repoUrl || attachedAsset?.primaryUrl || null;
             const scriptContent = nodeInput?.scriptContent || node.scriptContent || attachedAsset?.contentText || null;
+            const repoBranch = nodeInput?.repoBranch || node.repoBranch || 'main';
             const fernaPayload = {
               furnaceId,
               furnaceName,
               operation: runtimeOp,
               attachedAsset,
               repoUrl,
-              repoBranch: nodeInput?.repoBranch || node.repoBranch || 'main',
+              repoBranch,
               scriptContent,
               command: nodeInput?.command || node.command || null,
               brainContext,
@@ -1890,23 +1911,131 @@ export function createCapabilityWorkflowService({
             if (typeof fernaFurnaceExecutor === 'function') {
               rawFernaResult = await fernaFurnaceExecutor(fernaPayload);
             } else if (runtimeOp === 'inspect') {
-              rawFernaResult = await invokeTool('atax_ferna_overview', {});
+              rawFernaResult = await invokeWorkflowNodeTool('atax_ferna_overview', {});
             } else if (runtimeOp === 'attach_repo' && (furnaceName || furnaceId)) {
-              rawFernaResult = await invokeTool('atax_ferna_furnace_upsert', {
+              rawFernaResult = await invokeWorkflowNodeTool('atax_ferna_furnace_upsert', {
                 ...(furnaceId ? { id: furnaceId } : {}),
                 name: furnaceName || furnaceId,
                 ...(repoUrl ? { attachedRepoUrl: repoUrl } : {}),
-                attachedRepoBranch: fernaPayload.repoBranch,
+                attachedRepoBranch: repoBranch,
               });
-            } else {
+            } else if (runtimeOp === 'build' || runtimeOp === 'run' || runtimeOp === 'exec_script') {
+              if (!furnaceId && !furnaceName) {
+                const err = new Error('A real Ferna Furnace must be created or selected before executing work.');
+                err.code = 'FERNA_FURNACE_REQUIRED';
+                throw err;
+              }
+              const repository = String(repoUrl || '').trim()
+                .replace(/^https?:\/\/github\.com\//i, '')
+                .replace(/^git@github\.com:/i, '')
+                .replace(/\.git$/i, '')
+                .split(/[?#]/)[0];
+              if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+                const err = new Error('Ferna build requires a valid GitHub owner/repository URL.');
+                err.code = 'FERNA_REPOSITORY_REQUIRED';
+                throw err;
+              }
+              const accountAlias = String(nodeInput?.githubAccount || nodeInput?.accountAlias || repository.split('/')[0]).toUpperCase();
+              const branchResult = await invokeWorkflowNodeTool('atax_github_repository_branches_list', {
+                repository,
+                account: accountAlias,
+              });
+              const branches = Array.isArray(branchResult?.branches) ? branchResult.branches : [];
+              const branchInfo = branches.find((item) => String(item?.name || '') === repoBranch);
+              const ref = branchInfo?.commit_sha || branchInfo?.commitSha || branchInfo?.sha || branchInfo?.commit?.sha || null;
+              if (!ref) {
+                const err = new Error('Could not resolve an exact commit SHA for ' + repository + '@' + repoBranch + '.');
+                err.code = 'FERNA_BRANCH_SHA_UNAVAILABLE';
+                throw err;
+              }
+              let command = fernaPayload.command;
+              if (runtimeOp === 'build' && !command) {
+                command = 'npm install --omit=dev && npm run build && npm test';
+              } else if (runtimeOp === 'exec_script' && !command && scriptContent) {
+                if (scriptContent.length > 2500) {
+                  const err = new Error('Ferna exec_script content exceeds the safe inline limit; provide a bounded command instead.');
+                  err.code = 'FERNA_SCRIPT_TOO_LARGE';
+                  throw err;
+                }
+                const bytes = new TextEncoder().encode(scriptContent);
+                let binary = '';
+                for (let index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index]);
+                const encoded = btoa(binary);
+                command = "printf '%s' '" + encoded + "' | base64 -d > /tmp/ferna-script.sh && bash /tmp/ferna-script.sh";
+              }
+              if (!command) {
+                const err = new Error('Ferna ' + runtimeOp + ' requires a bounded command or scriptContent.');
+                err.code = 'FERNA_COMMAND_REQUIRED';
+                throw err;
+              }
+              if (command.length > 4000) {
+                const err = new Error('Ferna command exceeds the FMRL command limit of 4000 characters.');
+                err.code = 'FERNA_COMMAND_TOO_LARGE';
+                throw err;
+              }
+              const dispatch = await invokeWorkflowNodeTool('atax_fmrl_create_run_dispose', {
+                repository,
+                ref,
+                account: accountAlias,
+                source_account: accountAlias,
+                host_account: accountAlias,
+                event: 'workflow_dispatch',
+                mode: 'direct',
+                command,
+                runner_os: nodeInput?.runnerOs || 'ubuntu-latest',
+              });
+              const requestId = dispatch?.request_id || dispatch?.requestId || null;
+              if (!requestId) {
+                const err = new Error(dispatch?.error || 'FMRL did not return a dispatch request ID.');
+                err.code = 'FERNA_FMRL_DISPATCH_FAILED';
+                throw err;
+              }
+              const statusInput = {
+                request_id: requestId,
+                account: dispatch?.account || accountAlias,
+                dispatched_account: dispatch?.dispatched_account || dispatch?.dispatchedAccount || accountAlias,
+              };
+              let status = null;
+              const maxPolls = Math.max(1, Math.min(30, Math.floor((nodeTimeout - 4000) / 2000)));
+              for (let poll = 0; poll < maxPolls; poll += 1) {
+                status = await invokeWorkflowNodeTool('atax_fmrl_get_status', statusInput);
+                const state = String(status?.state || status?.status || '').toLowerCase();
+                const conclusion = String(status?.conclusion || '').toLowerCase();
+                if (['completed', 'failed', 'cancelled', 'canceled', 'error', 'success', 'succeeded'].includes(state) || conclusion) break;
+                if (poll + 1 < maxPolls) await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+              const state = String(status?.state || status?.status || '').toLowerCase();
+              const conclusion = String(status?.conclusion || '').toLowerCase();
+              const cleanupVerified = status?.cleanup_verified === true || status?.cleanupVerified === true;
+              const succeeded = conclusion === 'success' || status?.success === true || state === 'success' || state === 'succeeded';
+              if (!succeeded || !cleanupVerified) {
+                const err = new Error('Ferna execution did not reach verified success and cleanup. Request ' + requestId + '; state=' + (state || 'unknown') + '; conclusion=' + (conclusion || 'unknown') + '; cleanupVerified=' + cleanupVerified + '.');
+                err.code = state === 'in_progress' || state === 'queued' ? 'FERNA_EXECUTION_PENDING' : 'FERNA_EXECUTION_FAILED';
+                err.details = { requestId, state, conclusion, cleanupVerified };
+                throw err;
+              }
               rawFernaResult = {
                 ok: true,
                 furnaceId: furnaceId || furnaceName,
                 operation: runtimeOp,
-                attachedInput: attachedAsset || (repoUrl ? { repoUrl } : null),
-                artifactRef: `furnace://${furnaceId || furnaceName}/build/${Date.now().toString(36)}`,
                 repoRef: repoUrl,
+                artifactRef: 'furnace://' + (furnaceId || furnaceName) + '/build/' + ref,
+                buildReceipt: {
+                  provider: 'fmrl',
+                  requestId,
+                  repository,
+                  branch: repoBranch,
+                  ref,
+                  command,
+                  state,
+                  conclusion,
+                  cleanupVerified,
+                },
               };
+            } else {
+              const err = new Error('Ferna operation "' + runtimeOp + '" has no real executor; no success result was fabricated.');
+              err.code = 'FERNA_OPERATION_UNSUPPORTED';
+              throw err;
             }
             output = redactSecretFields({
               ...rawFernaResult,
@@ -1918,6 +2047,7 @@ export function createCapabilityWorkflowService({
                 artifactRef: rawFernaResult?.artifactRef || null,
                 repoRef: rawFernaResult?.repoRef || repoUrl || null,
                 attachedAsset,
+                buildReceipt: rawFernaResult?.buildReceipt || null,
               },
             });
           } else if (kind === TERRA_BURROW_NODE_KIND) {
@@ -1939,6 +2069,7 @@ export function createCapabilityWorkflowService({
             const furnaceOutput = nodeInput?.furnaceOutput || null;
             const brainContext = nodeInput?.brainContext || nodeInput?.context || null;
             const coreRepoUrl = nodeInput?.coreRepoUrl || node.coreRepoUrl || furnaceOutput?.repoRef || sourceAsset?.primaryUrl || null;
+            const deploymentConfig = isObj(nodeInput?.deploymentConfig) ? nodeInput.deploymentConfig : {};
             const terraPayload = {
               burrowId,
               burrowName,
@@ -1947,6 +2078,11 @@ export function createCapabilityWorkflowService({
               furnaceOutput,
               coreRepoUrl,
               furnaceId: nodeInput?.furnaceId || node.furnaceId || furnaceOutput?.furnaceId || null,
+              deploymentConfig,
+              appUrl: nodeInput?.appUrl || deploymentConfig.appUrl || null,
+              endpointPath: nodeInput?.endpointPath || '/',
+              method: nodeInput?.method || 'GET',
+              body: nodeInput?.body ?? null,
               brainContext,
               principal,
               context,
@@ -1955,22 +2091,179 @@ export function createCapabilityWorkflowService({
             if (typeof terraBurrowExecutor === 'function') {
               rawTerraResult = await terraBurrowExecutor(terraPayload);
             } else if (runtimeOp === 'inspect') {
-              rawTerraResult = await invokeTool('atax_terra_overview', {});
-            } else if ((runtimeOp === 'deploy' || runtimeOp === 'redeploy') && (burrowName || burrowId)) {
-              rawTerraResult = await invokeTool('atax_terra_burrow_upsert', {
+              rawTerraResult = await invokeWorkflowNodeTool('atax_terra_overview', {});
+            } else if (runtimeOp === 'deploy' || runtimeOp === 'redeploy') {
+              const provider = String(deploymentConfig.provider || 'cloudflare_pages').toLowerCase();
+              if (provider !== 'cloudflare_pages') {
+                const err = new Error('Terra deployment provider "' + provider + '" is not wired in this runtime. Supported provider: cloudflare_pages.');
+                err.code = 'TERRA_PROVIDER_UNSUPPORTED';
+                throw err;
+              }
+              const repository = String(coreRepoUrl || '').trim()
+                .replace(/^https?:\/\/github\.com\//i, '')
+                .replace(/^git@github\.com:/i, '')
+                .replace(/\.git$/i, '')
+                .split(/[?#]/)[0];
+              if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+                const err = new Error('Terra deployment requires a valid GitHub owner/repository URL.');
+                err.code = 'TERRA_REPOSITORY_REQUIRED';
+                throw err;
+              }
+              const account = String(deploymentConfig.account || 'TODADJP');
+              const projectName = String(deploymentConfig.projectName || burrowName || burrowId || '')
+                .toLowerCase()
+                .replace(/[^a-z0-9-]+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, 58);
+              if (!projectName) {
+                const err = new Error('Terra deployment requires a Burrow name or Cloudflare Pages projectName.');
+                err.code = 'TERRA_PROJECT_NAME_REQUIRED';
+                throw err;
+              }
+              const productionBranch = String(deploymentConfig.productionBranch || nodeInput?.repoBranch || 'main');
+              const deployResult = await invokeWorkflowNodeTool('atax_cloudflare_pages_deploy', {
+                account,
+                project_name: projectName,
+                repository,
+                production_branch: productionBranch,
+                build_command: typeof deploymentConfig.buildCommand === 'string' ? deploymentConfig.buildCommand : '',
+                destination_dir: deploymentConfig.destinationDir || '.',
+              });
+              let pagesStatus = await invokeWorkflowNodeTool('atax_cloudflare_pages_get', {
+                account,
+                project_name: projectName,
+              });
+              const maxPolls = Math.max(1, Math.min(20, Math.floor((nodeTimeout - 4000) / 3000)));
+              let stageStatus = String(pagesStatus?.latest_deployment?.latest_stage?.status || pagesStatus?.latestDeployment?.latestStage?.status || '').toLowerCase();
+              for (let poll = 0; poll < maxPolls && stageStatus !== 'success'; poll += 1) {
+                if (stageStatus === 'failed' || stageStatus === 'failure' || stageStatus === 'canceled' || stageStatus === 'cancelled') break;
+                await new Promise((resolve) => setTimeout(resolve, 3000));
+                pagesStatus = await invokeWorkflowNodeTool('atax_cloudflare_pages_get', {
+                  account,
+                  project_name: projectName,
+                });
+                stageStatus = String(pagesStatus?.latest_deployment?.latest_stage?.status || pagesStatus?.latestDeployment?.latestStage?.status || '').toLowerCase();
+              }
+              if (stageStatus !== 'success') {
+                const err = new Error('Cloudflare Pages deployment did not reach success; project=' + projectName + '; stage=' + (stageStatus || 'unknown') + '.');
+                err.code = stageStatus === 'queued' || stageStatus === 'building' || stageStatus === 'deploying' ? 'TERRA_DEPLOY_PENDING' : 'TERRA_DEPLOY_FAILED';
+                err.details = { projectName, stageStatus, deploymentId: deployResult?.deployment_id || deployResult?.id || null };
+                throw err;
+              }
+              const appUrl = pagesStatus?.production_url || pagesStatus?.productionUrl || deployResult?.production_url || deployResult?.url || null;
+              if (!appUrl) {
+                const err = new Error('Cloudflare Pages reported a successful deployment but returned no production URL.');
+                err.code = 'TERRA_APP_URL_MISSING';
+                throw err;
+              }
+              const burrow = await invokeWorkflowNodeTool('atax_terra_burrow_upsert', {
                 ...(burrowId ? { id: burrowId } : {}),
-                name: burrowName || burrowId,
+                name: burrowName || projectName,
+                description: nodeInput?.description || 'Deployed by Terra through a Techne Workflow.',
+                appUrl,
+                uiEnabled: true,
                 ...(coreRepoUrl ? { coreRepoUrl } : {}),
                 ...(terraPayload.furnaceId ? { furnaceId: terraPayload.furnaceId } : {}),
               });
-            } else {
+              if (burrow?.ok === false) {
+                const err = new Error(burrow.error || 'Terra could not persist the deployed Burrow.');
+                err.code = 'TERRA_BURROW_PERSIST_FAILED';
+                throw err;
+              }
               rawTerraResult = {
                 ok: true,
-                burrowId: burrowId || burrowName,
-                operation: runtimeOp,
-                deployedFrom: furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
+                burrowId: burrow?.burrowId || burrow?.id || burrow?.burrow?.id || burrowId || burrowName || projectName,
+                burrow,
+                appUrl,
+                provider: 'cloudflare_pages',
+                deploymentId: pagesStatus?.latest_deployment?.id || pagesStatus?.latestDeployment?.id || deployResult?.deployment_id || deployResult?.id || null,
                 status: 'active',
+                providerStatus: stageStatus,
+                deployedFrom: coreRepoUrl || null,
               };
+            } else if (runtimeOp === 'health_check') {
+              const provider = String(deploymentConfig.provider || 'cloudflare_pages').toLowerCase();
+              if (provider !== 'cloudflare_pages') {
+                const err = new Error('Terra health checks are not wired for provider "' + provider + '".');
+                err.code = 'TERRA_PROVIDER_UNSUPPORTED';
+                throw err;
+              }
+              const account = String(deploymentConfig.account || 'TODADJP');
+              const projectName = String(deploymentConfig.projectName || burrowName || burrowId || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 58);
+              const pagesStatus = await invokeWorkflowNodeTool('atax_cloudflare_pages_get', { account, project_name: projectName });
+              const stageStatus = String(pagesStatus?.latest_deployment?.latest_stage?.status || pagesStatus?.latestDeployment?.latestStage?.status || '').toLowerCase();
+              const appUrl = pagesStatus?.production_url || pagesStatus?.productionUrl || terraPayload.appUrl || null;
+              if (stageStatus !== 'success' || !appUrl) {
+                const err = new Error('Terra provider health check failed; project=' + projectName + '; stage=' + (stageStatus || 'unknown') + '.');
+                err.code = 'TERRA_HEALTH_CHECK_FAILED';
+                throw err;
+              }
+              const browser = await invokeWorkflowNodeTool('atax_browser_render', {
+                account,
+                url: appUrl,
+                mode: 'scrape',
+                wait_until: 'networkidle0',
+                selectors: ['h1', '#calculator'],
+              });
+              if (browser?.ok === false || browser?.success === false) {
+                const err = new Error('Terra deployment is live at the provider but failed the browser smoke check.');
+                err.code = 'TERRA_BROWSER_HEALTH_FAILED';
+                throw err;
+              }
+              rawTerraResult = {
+                ok: true,
+                burrowId: burrowId || burrowName || projectName,
+                appUrl,
+                provider: 'cloudflare_pages',
+                deploymentId: pagesStatus?.latest_deployment?.id || pagesStatus?.latestDeployment?.id || null,
+                status: 'healthy',
+                providerStatus: stageStatus,
+                browserVerified: true,
+              };
+            } else if (runtimeOp === 'invoke') {
+              const appUrl = terraPayload.appUrl;
+              if (!appUrl) {
+                const err = new Error('Terra invoke requires the deployed Burrow appUrl.');
+                err.code = 'TERRA_APP_URL_REQUIRED';
+                throw err;
+              }
+              const targetUrl = new URL(terraPayload.endpointPath || '/', appUrl);
+              const expectedProject = String(deploymentConfig.projectName || '').toLowerCase();
+              if (targetUrl.protocol !== 'https:' || !targetUrl.hostname.endsWith('.pages.dev') || (expectedProject && targetUrl.hostname !== expectedProject + '.pages.dev')) {
+                const err = new Error('Terra invoke target must match the configured Cloudflare Pages Burrow URL.');
+                err.code = 'TERRA_INVOKE_TARGET_REJECTED';
+                throw err;
+              }
+              const method = String(terraPayload.method || 'GET').toUpperCase();
+              const requestBody = terraPayload.body;
+              const response = await (typeof fetcher === 'function' ? fetcher : fetch)(targetUrl.toString(), {
+                method,
+                headers: {
+                  accept: 'application/json, text/html',
+                  ...(requestBody !== null && requestBody !== undefined ? { 'content-type': 'application/json' } : {}),
+                },
+                ...(requestBody !== null && requestBody !== undefined ? { body: JSON.stringify(requestBody) } : {}),
+              });
+              const responseText = await response.text();
+              let responseData = responseText;
+              try { responseData = JSON.parse(responseText); } catch {}
+              if (!response.ok) {
+                const err = new Error('Terra app invocation failed with HTTP ' + response.status + '.');
+                err.code = 'TERRA_INVOKE_FAILED';
+                err.details = { status: response.status, url: targetUrl.toString(), response: responseData };
+                throw err;
+              }
+              rawTerraResult = {
+                ok: true,
+                burrowId: burrowId || burrowName || null,
+                appUrl: targetUrl.toString(),
+                status: response.status,
+                response: responseData,
+              };
+            } else {
+              const err = new Error('Terra operation "' + runtimeOp + '" is not supported by the configured provider; no success result was fabricated.');
+              err.code = 'TERRA_OPERATION_UNSUPPORTED';
+              throw err;
             }
             output = redactSecretFields({
               ...rawTerraResult,
@@ -1981,7 +2274,9 @@ export function createCapabilityWorkflowService({
                 burrowId: rawTerraResult?.burrowId || burrowId || burrowName,
                 deployedFrom: rawTerraResult?.deployedFrom || furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
                 appUrl: rawTerraResult?.appUrl || rawTerraResult?.burrow?.appUrl || null,
-                status: rawTerraResult?.status || 'active',
+                status: rawTerraResult?.status || 'unknown',
+                provider: rawTerraResult?.provider || deploymentConfig.provider || null,
+                deploymentId: rawTerraResult?.deploymentId || null,
               },
             });
           } else if (kind === BRAIN_CONTEXT_NODE_KIND) {
@@ -2019,7 +2314,7 @@ export function createCapabilityWorkflowService({
                 store_memory: 'atax_memory_store',
               };
               const targetTool = brainToolMap[runtimeOp] || 'atax_brain_context';
-              rawBrainResult = await invokeTool(targetTool, {
+              rawBrainResult = await invokeWorkflowNodeTool(targetTool, {
                 ...(brainId ? { brain_id: brainId } : {}),
                 ...(query ? { query } : {}),
                 ...(focusNodeId ? { node_id: focusNodeId } : {}),
