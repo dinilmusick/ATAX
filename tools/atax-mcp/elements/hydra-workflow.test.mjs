@@ -338,3 +338,170 @@ test('Module-driven workflow: Brain + Hydra -> Ferna Furnace -> Terra Burrow exe
   assert.equal(captured.find((c) => c.stage === 'ferna').hasBrain, true);
   assert.equal(captured.find((c) => c.stage === 'terra').artifactRef, 'furnace://furnace-node-ts/dist.tar.gz');
 });
+test('PR #2014: Existing hydra_drive workflow nodes execute end-to-end against real HydraService (search, read with mirror fallback, redistribution, delete, restore, downstream consumption)', async () => {
+  const { createHydraService, InMemoryHydraStore } = await import('../../../server/elements/hydra/service.ts');
+  const { createHydraAdapterRegistry, InMemoryHydraShardAdapter } = await import('../../../server/elements/hydra/adapters.ts');
+  const { FERNA_FURNACE_NODE_KIND } = await import('../../../shared/elements/ferna/contract.mjs');
+
+  const gitAdapter = new InMemoryHydraShardAdapter('git');
+  const service = createHydraService({
+    store: new InMemoryHydraStore(),
+    adapters: createHydraAdapterRegistry({ git: gitAdapter }),
+  });
+  const owner = 'owner-wf-e2e';
+  const GB = 1024 ** 3;
+
+  const pGit = await service.upsertShard(owner, {
+    shardId: 'p_gh_wf',
+    role: 'primary',
+    category: 'git',
+    provider: 'github',
+    accountAlias: 'GH_WF',
+    targetNamespace: 'dinilmusick/wf-repo',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+  await service.upsertShard(owner, {
+    shardId: 'm_gl_wf_1',
+    role: 'mirror',
+    category: 'git',
+    provider: 'gitlab',
+    accountAlias: 'GL_WF_1',
+    targetNamespace: 'mirror1/wf-repo',
+    quotaTotalBytes: 10 * GB,
+    quotaAvailableBytes: 10 * GB,
+    capacityStatus: 'verified',
+  });
+
+  // Wire real HydraService into hydraDriveExecutor covering all 8 canonical operations
+  const realExecutor = async (payload) => {
+    switch (payload.operation) {
+      case 'overview':
+        return { ok: true, ...(await service.getOverview(owner)) };
+      case 'write':
+        return { ok: true, ...(await service.writeAsset(owner, {
+          logicalPath: payload.logicalPath,
+          content: payload.content ?? '',
+          mimeType: payload.mimeType || undefined,
+          explicitCategory: payload.shardCategory !== 'auto' ? payload.shardCategory : null,
+          tags: payload.tags,
+        })) };
+      case 'search':
+        return { ok: true, ...(await service.searchAssets(owner, {
+          query: payload.query || '',
+          category: payload.shardCategory !== 'auto' ? payload.shardCategory : null,
+          tags: payload.tags,
+          limit: payload.limit || 25,
+        })) };
+      case 'read':
+        return { ok: true, ...(await service.readAsset(owner, {
+          assetId: payload.assetId || undefined,
+          logicalPath: payload.logicalPath || undefined,
+        })) };
+      case 'list':
+        return { ok: true, ...(await service.listAssets(owner, {
+          category: payload.shardCategory !== 'auto' ? payload.shardCategory : null,
+          pathPrefix: payload.pathPrefix || null,
+        })) };
+      case 'sync':
+        return { ok: true, run: await service.runSync(owner, { triggerType: payload.triggerType || 'manual' }) };
+      case 'delete': {
+        const targetId = payload.assetId || (await service.listAssets(owner)).assets.find((a) => a.logicalPath === payload.logicalPath)?.assetId;
+        return { ok: true, ...(await service.deleteAsset(owner, targetId, { reason: payload.reason || 'workflow' })) };
+      }
+      case 'restore': {
+        const targetId = payload.assetId || (await service.listAssets(owner, { includeDeleted: true })).assets.find((a) => a.logicalPath === payload.logicalPath)?.assetId;
+        return { ok: true, ...(await service.restoreAsset(owner, targetId)) };
+      }
+      default:
+        throw new Error(`Unexpected operation ${payload.operation}`);
+    }
+  };
+
+  let downstreamSawContent = null;
+  const svc = createCapabilityWorkflowService({
+    hydraDriveExecutor: realExecutor,
+    fernaFurnaceExecutor: async (payload) => {
+      downstreamSawContent = payload.scriptContent ?? payload.assetHandle?.contentText ?? null;
+      return { ok: true, furnaceId: payload.furnaceId, artifactRef: 'furnace://ok', sawContent: downstreamSawContent };
+    },
+  });
+  const principal = { id: owner, scopes: ['atax:read', 'atax:write', 'atax:hydra:read', 'atax:hydra:write'] };
+
+  // 1. Write -> Search -> List -> Overview workflow
+  const writeWf = await svc.executeWorkflow({
+    db: null,
+    principal,
+    confirmed: true,
+    definition: {
+      nodes: [
+        { id: 'n_write', kind: HYDRA_DRIVE_NODE_KIND, operation: 'write', shardCategory: 'git', logicalPath: 'repos/app/deploy.sh', content: '#!/bin/sh\necho ok', mimeType: 'text/x-shellscript', tags: ['script', 'deploy'] },
+        { id: 'n_search', kind: HYDRA_DRIVE_NODE_KIND, operation: 'search', query: 'deploy' },
+        { id: 'n_list', kind: HYDRA_DRIVE_NODE_KIND, operation: 'list', shardCategory: 'git' },
+        { id: 'n_overview', kind: HYDRA_DRIVE_NODE_KIND, operation: 'overview' },
+      ],
+      edges: [
+        { source: 'n_write', target: 'n_search' },
+        { source: 'n_search', target: 'n_list' },
+        { source: 'n_list', target: 'n_overview' },
+      ],
+      outputNodeId: 'n_search',
+    },
+  });
+  assert.equal(writeWf.status, 'completed');
+  const searchCheck = await service.searchAssets(owner, { query: 'deploy' });
+  assert.equal(searchCheck.hits.length, 1);
+  assert.equal(searchCheck.hits[0].logicalPath, 'repos/app/deploy.sh');
+
+  // 2. Wipe primary shard -> Read node falls back to verified mirror copy & passes usable data to downstream Furnace node!
+  const asset = (await service.listAssets(owner)).assets[0];
+  await gitAdapter.deleteObject(pGit.shard, asset.primaryObjectKey);
+
+  const readDownstreamWf = await svc.executeWorkflow({
+    db: null,
+    principal,
+    confirmed: true,
+    definition: {
+      nodes: [
+        { id: 'n_read', kind: HYDRA_DRIVE_NODE_KIND, operation: 'read', logicalPath: 'repos/app/deploy.sh' },
+        {
+          id: 'n_build',
+          kind: FERNA_FURNACE_NODE_KIND,
+          operation: 'build',
+          furnaceId: 'furnace-ci',
+          command: 'sh deploy.sh',
+          inputBindings: { assetHandle: { fromNode: 'n_read', path: 'assetHandle' } },
+        },
+      ],
+      edges: [{ source: 'n_read', target: 'n_build' }],
+      outputNodeId: 'n_build',
+    },
+  });
+  assert.equal(readDownstreamWf.status, 'completed');
+  assert.equal(downstreamSawContent, '#!/bin/sh\necho ok');
+
+  // 3. Delete -> Restore -> Sync workflow
+  const lifecycleWf = await svc.executeWorkflow({
+    db: null,
+    principal,
+    confirmed: true,
+    definition: {
+      nodes: [
+        { id: 'n_del', kind: HYDRA_DRIVE_NODE_KIND, operation: 'delete', assetId: asset.assetId, reason: 'wf-test' },
+        { id: 'n_res', kind: HYDRA_DRIVE_NODE_KIND, operation: 'restore', assetId: asset.assetId },
+        { id: 'n_sync', kind: HYDRA_DRIVE_NODE_KIND, operation: 'sync', triggerType: 'manual' },
+      ],
+      edges: [
+        { source: 'n_del', target: 'n_res' },
+        { source: 'n_res', target: 'n_sync' },
+      ],
+      outputNodeId: 'n_sync',
+    },
+  });
+  assert.equal(lifecycleWf.status, 'completed');
+  const syncRuns = await service.store.listSyncRuns((await service.ensureDrive(owner)).drive.driveId, 5);
+  assert.ok(syncRuns.length >= 1);
+  assert.equal(syncRuns[0].status, 'completed');
+  assert.equal(syncRuns[0].placementReconciled, true);
+});
