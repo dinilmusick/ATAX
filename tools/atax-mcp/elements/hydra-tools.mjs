@@ -337,8 +337,33 @@ async function ensureGitHubRepo(targetRepo, token, fetchImpl) {
   throw new Error(`GitHub repo lookup failed (HTTP ${inspectResp.status}) for "${targetRepo}".`);
 }
 
+async function findOwnedGitLabProjectByName(repoName, headers, fetchImpl) {
+  const searchResp = await fetchImpl(
+    `https://gitlab.com/api/v4/projects?owned=true&simple=true&per_page=50&search=${encodeURIComponent(repoName)}`,
+    { method: 'GET', headers }
+  );
+  if (!searchResp.ok) return null;
+  const list = await searchResp.json().catch(() => []);
+  if (!Array.isArray(list)) return null;
+  const target = repoName.toLowerCase();
+  const match = list.find(
+    (p) =>
+      String(p?.path || '').toLowerCase() === target ||
+      String(p?.name || '').toLowerCase() === target
+  );
+  if (!match) return null;
+  return {
+    projectRef: match.id ? String(match.id) : encodeURIComponent(match.path_with_namespace || repoName),
+    branch: match.default_branch || 'main',
+    pathWithNamespace: match.path_with_namespace || null,
+  };
+}
+
 async function ensureGitLabProject(targetNamespace, token, autoCreate, fetchImpl) {
   const projectRef = encodeURIComponent(targetNamespace);
+  const repoName = targetNamespace.includes('/')
+    ? targetNamespace.split('/').pop() || targetNamespace
+    : targetNamespace;
   const headers = {
     'PRIVATE-TOKEN': token,
     Accept: 'application/json',
@@ -354,12 +379,14 @@ async function ensureGitLabProject(targetNamespace, token, autoCreate, fetchImpl
     return {
       projectRef: proj?.id ? String(proj.id) : projectRef,
       branch: proj?.default_branch || 'main',
+      pathWithNamespace: proj?.path_with_namespace || targetNamespace,
     };
   }
+  if (inspectResp.status === 404) {
+    const ownedMatch = await findOwnedGitLabProjectByName(repoName, headers, fetchImpl);
+    if (ownedMatch) return ownedMatch;
+  }
   if (inspectResp.status === 404 && autoCreate) {
-    const repoName = targetNamespace.includes('/')
-      ? targetNamespace.split('/').pop() || targetNamespace
-      : targetNamespace;
     const createResp = await fetchImpl('https://gitlab.com/api/v4/projects', {
       method: 'POST',
       headers,
@@ -370,15 +397,20 @@ async function ensureGitLabProject(targetNamespace, token, autoCreate, fetchImpl
         initialize_with_readme: true,
       }),
     });
-    if (!createResp.ok) {
-      const errText = await createResp.text().catch(() => '');
-      throw new Error(`GitLab project auto-create failed (HTTP ${createResp.status}): ${errText.slice(0, 160)}`);
+    if (createResp.ok) {
+      const created = await createResp.json();
+      return {
+        projectRef: created?.id ? String(created.id) : projectRef,
+        branch: created?.default_branch || 'main',
+        pathWithNamespace: created?.path_with_namespace || targetNamespace,
+      };
     }
-    const created = await createResp.json();
-    return {
-      projectRef: created?.id ? String(created.id) : projectRef,
-      branch: created?.default_branch || 'main',
-    };
+    if (createResp.status === 400) {
+      const existingAfterConflict = await findOwnedGitLabProjectByName(repoName, headers, fetchImpl);
+      if (existingAfterConflict) return existingAfterConflict;
+    }
+    const errText = await createResp.text().catch(() => '');
+    throw new Error(`GitLab project auto-create failed (HTTP ${createResp.status}): ${errText.slice(0, 160)}`);
   }
   throw new Error(`GitLab project lookup failed (HTTP ${inspectResp.status}) for "${targetNamespace}".`);
 }
@@ -432,7 +464,8 @@ async function writeGitShardObject(shard, objectKey, rawBytes, token, commitMess
   }
 
   if (provider === 'gitlab') {
-    const { projectRef, branch } = await ensureGitLabProject(targetRepo, token, true, fetchImpl);
+    const { projectRef, branch, pathWithNamespace } = await ensureGitLabProject(targetRepo, token, true, fetchImpl);
+    const resolvedRepo = pathWithNamespace || targetRepo;
     const encodedFile = encodeURIComponent(targetFilePath);
     const fileUrl = `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}`;
     const headers = {
@@ -458,14 +491,14 @@ async function writeGitShardObject(shard, objectKey, rawBytes, token, commitMess
     });
     if (!writeResp.ok) {
       const errText = await writeResp.text().catch(() => '');
-      throw new Error(`GitLab ${method} failed (HTTP ${writeResp.status}) for "${targetRepo}/${targetFilePath}": ${errText.slice(0, 180)}`);
+      throw new Error(`GitLab ${method} failed (HTTP ${writeResp.status}) for "${resolvedRepo}/${targetFilePath}": ${errText.slice(0, 180)}`);
     }
     const payload = await writeResp.json();
     return {
       provider: 'gitlab',
-      repository: targetRepo,
+      repository: resolvedRepo,
       filePath: targetFilePath,
-      objectKey: `${targetRepo}::${targetFilePath}`,
+      objectKey: `${resolvedRepo}::${targetFilePath}`,
       sha256,
       sizeBytes: rawBytes.byteLength,
       commitSha: payload?.commit_id || payload?.file_path || null,
