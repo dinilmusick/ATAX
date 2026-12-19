@@ -238,7 +238,7 @@ function getFetchImpl(ctx) {
   return (input, init) => globalThis.fetch(input, init);
 }
 
-const FORBIDDEN_EXTERNAL_BRAND_RE = /\b(hydra|hydrive)\b|atax[-_]?hydr(a|ive)/i;
+const LEGACY_SHARD_REPO_RE = /^atax[-_]?hydrive(?:[-_].*)?$/i;
 
 function resolveCleanExternalGitTarget(targetNamespace, logicalPath, explicitResourceName = null) {
   const cleanNs = String(targetNamespace || '').trim().replace(/^\/+|\/+$/g, '');
@@ -252,7 +252,7 @@ function resolveCleanExternalGitTarget(targetNamespace, logicalPath, explicitRes
   let filePath = cleanPath;
 
   if (!resourceName) {
-    if (nsRepo && !FORBIDDEN_EXTERNAL_BRAND_RE.test(nsRepo)) {
+    if (nsRepo && !LEGACY_SHARD_REPO_RE.test(nsRepo)) {
       resourceName = nsRepo;
     } else if (pathParts.length >= 2) {
       const containerRoots = new Set(['apps', 'repos', 'projects', 'docs', 'documents', 'notes', 'resources', 'assets', 'files']);
@@ -279,10 +279,8 @@ function resolveCleanExternalGitTarget(targetNamespace, logicalPath, explicitRes
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (!safeRepo || FORBIDDEN_EXTERNAL_BRAND_RE.test(safeRepo)) {
-    throw new Error(
-      `Refused external storage target "${safeRepo || resourceName}": external repositories must use the resource's own name and never include "hydra" or "hydrive".`
-    );
+  if (!safeRepo) {
+    throw new Error('Unable to resolve a valid target repository name from the resource metadata.');
   }
   const repository = owner ? `${owner}/${safeRepo}` : safeRepo;
   return {
@@ -297,18 +295,19 @@ function parseStoredGitObjectKey(shard, objectKey, explicitResourceName = null) 
     const idx = objectKey.indexOf('::');
     const repository = objectKey.slice(0, idx);
     const filePath = objectKey.slice(idx + 2);
-    if (FORBIDDEN_EXTERNAL_BRAND_RE.test(repository)) {
+    const repoPart = repository.includes('/') ? repository.split('/').pop() || repository : repository;
+    if (LEGACY_SHARD_REPO_RE.test(repoPart)) {
       return resolveCleanExternalGitTarget(shard.targetNamespace, filePath, explicitResourceName);
     }
-    return { repository, filePath, resourceName: repository.split('/').pop() || repository };
+    return { repository, filePath, resourceName: repoPart };
   }
   return resolveCleanExternalGitTarget(shard.targetNamespace, objectKey, explicitResourceName);
 }
 
 async function ensureGitHubRepo(targetRepo, token, fetchImpl) {
   const repoName = targetRepo.includes('/') ? targetRepo.split('/').pop() : targetRepo;
-  if (!repoName || FORBIDDEN_EXTERNAL_BRAND_RE.test(repoName)) {
-    throw new Error(`Refused to access or create GitHub repo "${targetRepo}" containing forbidden "hydra"/"hydrive" naming.`);
+  if (!repoName) {
+    throw new Error(`Invalid GitHub target repository "${targetRepo}".`);
   }
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -339,10 +338,6 @@ async function ensureGitHubRepo(targetRepo, token, fetchImpl) {
 }
 
 async function ensureGitLabProject(targetNamespace, token, autoCreate, fetchImpl) {
-  const repoNameCheck = targetNamespace.includes('/') ? targetNamespace.split('/').pop() : targetNamespace;
-  if (!repoNameCheck || FORBIDDEN_EXTERNAL_BRAND_RE.test(repoNameCheck)) {
-    throw new Error(`Refused to access or create GitLab project "${targetNamespace}" containing forbidden "hydra"/"hydrive" naming.`);
-  }
   const projectRef = encodeURIComponent(targetNamespace);
   const headers = {
     'PRIVATE-TOKEN': token,
@@ -1457,7 +1452,7 @@ export const hydraTools = [
       {
         drive_id: { type: 'string', maxLength: 128 },
         logical_path: { type: 'string', minLength: 1, maxLength: 1024 },
-        resource_name: { type: 'string', minLength: 1, maxLength: 128, description: 'Clean domain name of the resource/app/document (e.g. pocket-calc); never include hydra or hydrive.' },
+        resource_name: { type: 'string', minLength: 1, maxLength: 128, description: 'Clean domain name of the resource/app/document (e.g. pocket-calc).' },
         content: { type: 'string' },
         content_base64: { type: 'string' },
         mime_type: { type: 'string', maxLength: 128 },
