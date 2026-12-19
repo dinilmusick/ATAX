@@ -1886,36 +1886,96 @@ export function createCapabilityWorkflowService({
               principal,
               context,
             };
+            const invokeElementStockTool = async (toolName, toolArgs) => {
+              const rawRes = await invokeTool(
+                toolName,
+                toolArgs,
+                principal,
+                env,
+                fetcher,
+                {
+                  skipEnvelope: true,
+                  internalWorkflowExecution: true,
+                  workflowId: workflow.id,
+                  runId: run.id,
+                  nodeId: node.id,
+                  sessionId: context.sessionId || null,
+                  clientSessionId: context.clientSessionId || null,
+                  executionCtx: context.executionCtx || null,
+                }
+              );
+              return unwrapInnerResult(rawRes);
+            };
             let rawFernaResult;
             if (typeof fernaFurnaceExecutor === 'function') {
               rawFernaResult = await fernaFurnaceExecutor(fernaPayload);
             } else if (runtimeOp === 'inspect') {
-              rawFernaResult = await invokeTool('atax_ferna_overview', {});
+              rawFernaResult = await invokeElementStockTool('atax_ferna_overview', {});
             } else if (runtimeOp === 'attach_repo' && (furnaceName || furnaceId)) {
-              rawFernaResult = await invokeTool('atax_ferna_furnace_upsert', {
+              rawFernaResult = await invokeElementStockTool('atax_ferna_furnace_upsert', {
                 ...(furnaceId ? { id: furnaceId } : {}),
                 name: furnaceName || furnaceId,
                 ...(repoUrl ? { attachedRepoUrl: repoUrl } : {}),
                 attachedRepoBranch: fernaPayload.repoBranch,
               });
+            } else if (runtimeOp === 'attach_shard' && furnaceId) {
+              rawFernaResult = await invokeElementStockTool('atax_ferna_shard_attach', {
+                furnaceId,
+                category: nodeInput?.category || node.category || 'ci',
+                provider: nodeInput?.provider || node.provider || 'github_actions',
+                ...(nodeInput?.providerAccountId || node.providerAccountId ? { providerAccountId: nodeInput?.providerAccountId || node.providerAccountId } : {}),
+                ...(nodeInput?.remoteWorkerId || node.remoteWorkerId ? { remoteWorkerId: nodeInput?.remoteWorkerId || node.remoteWorkerId } : {}),
+                ...(nodeInput?.label || node.label ? { label: nodeInput?.label || node.label } : {}),
+              });
+            } else if (nodeInput?.remoteWorkerId || node.remoteWorkerId) {
+              const remoteWorkerId = String(nodeInput?.remoteWorkerId || node.remoteWorkerId).trim();
+              const steps = Array.isArray(nodeInput?.steps || node.steps)
+                ? (nodeInput?.steps || node.steps)
+                : fernaPayload.command
+                  ? [{ name: runtimeOp, cmd: String(fernaPayload.command) }]
+                  : [{ name: runtimeOp, cmd: 'npm test' }];
+              const repoNameMatch = String(repoUrl || '').match(/\/([^/]+?)(?:\.git)?$/);
+              rawFernaResult = await invokeElementStockTool('atax_compute_remote_job_submit', {
+                workerId: remoteWorkerId,
+                repoUrl: repoUrl || '',
+                repoName: nodeInput?.repoName || node.repoName || repoNameMatch?.[1] || 'workspace',
+                branch: fernaPayload.repoBranch,
+                steps,
+                waitSeconds: 0,
+              });
+            } else if (repoUrl || nodeInput?.repo || node.repo) {
+              const ghMatch = String(repoUrl || '').match(/github\.com\/([^/]+)\/([^/.]+)(?:\.git)?/i);
+              const owner = nodeInput?.owner || node.owner || ghMatch?.[1] || null;
+              const repo = nodeInput?.repo || node.repo || ghMatch?.[2] || null;
+              if (owner && repo) {
+                rawFernaResult = await invokeElementStockTool('atax_fmrl_create_run_dispose', {
+                  owner,
+                  repo,
+                  ref: fernaPayload.repoBranch,
+                  ...(nodeInput?.account || node.account ? { account: nodeInput?.account || node.account } : {}),
+                  ...(fernaPayload.command ? { command: fernaPayload.command } : {}),
+                });
+              } else {
+                rawFernaResult = {
+                  ok: false,
+                  error: 'Ferna offloaded execution requires a valid GitHub repoUrl (or owner/repo) or a remoteWorkerId.',
+                };
+              }
             } else {
               rawFernaResult = {
-                ok: true,
-                furnaceId: furnaceId || furnaceName,
-                operation: runtimeOp,
-                attachedInput: attachedAsset || (repoUrl ? { repoUrl } : null),
-                artifactRef: `furnace://${furnaceId || furnaceName}/build/${Date.now().toString(36)}`,
-                repoRef: repoUrl,
+                ok: false,
+                error: `Ferna furnace operation "${runtimeOp}" requires a remoteWorkerId or repoUrl for offloaded compute.`,
               };
             }
             output = redactSecretFields({
               ...rawFernaResult,
               nodeKind: FERNA_FURNACE_NODE_KIND,
-              furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
+              furnaceId: rawFernaResult?.furnaceId || rawFernaResult?.furnace?.id || furnaceId || furnaceName,
               operation: runtimeOp,
+              offloaded: Boolean(rawFernaResult?.jobId || rawFernaResult?.runId || rawFernaResult?.providerRunId),
               furnaceOutput: {
-                furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
-                artifactRef: rawFernaResult?.artifactRef || null,
+                furnaceId: rawFernaResult?.furnaceId || rawFernaResult?.furnace?.id || furnaceId || furnaceName,
+                artifactRef: rawFernaResult?.artifactRef || rawFernaResult?.runId || rawFernaResult?.jobId || null,
                 repoRef: rawFernaResult?.repoRef || repoUrl || null,
                 attachedAsset,
               },
@@ -1939,6 +1999,7 @@ export function createCapabilityWorkflowService({
             const furnaceOutput = nodeInput?.furnaceOutput || null;
             const brainContext = nodeInput?.brainContext || nodeInput?.context || null;
             const coreRepoUrl = nodeInput?.coreRepoUrl || node.coreRepoUrl || furnaceOutput?.repoRef || sourceAsset?.primaryUrl || null;
+            const appUrl = nodeInput?.appUrl || node.appUrl || null;
             const terraPayload = {
               burrowId,
               burrowName,
@@ -1946,30 +2007,69 @@ export function createCapabilityWorkflowService({
               sourceAsset,
               furnaceOutput,
               coreRepoUrl,
+              appUrl,
               furnaceId: nodeInput?.furnaceId || node.furnaceId || furnaceOutput?.furnaceId || null,
               brainContext,
               principal,
               context,
             };
+            const invokeTerraStockTool = async (toolName, toolArgs) => {
+              const rawRes = await invokeTool(
+                toolName,
+                toolArgs,
+                principal,
+                env,
+                fetcher,
+                {
+                  skipEnvelope: true,
+                  internalWorkflowExecution: true,
+                  workflowId: workflow.id,
+                  runId: run.id,
+                  nodeId: node.id,
+                  sessionId: context.sessionId || null,
+                  clientSessionId: context.clientSessionId || null,
+                  executionCtx: context.executionCtx || null,
+                }
+              );
+              return unwrapInnerResult(rawRes);
+            };
             let rawTerraResult;
             if (typeof terraBurrowExecutor === 'function') {
               rawTerraResult = await terraBurrowExecutor(terraPayload);
             } else if (runtimeOp === 'inspect') {
-              rawTerraResult = await invokeTool('atax_terra_overview', {});
+              rawTerraResult = await invokeTerraStockTool('atax_terra_overview', {});
+            } else if (['health_check', 'pause', 'resume', 'restart'].includes(runtimeOp) && burrowId) {
+              rawTerraResult = await invokeTerraStockTool('atax_terra_burrow_action', {
+                burrowId,
+                action: runtimeOp,
+              });
             } else if ((runtimeOp === 'deploy' || runtimeOp === 'redeploy') && (burrowName || burrowId)) {
-              rawTerraResult = await invokeTool('atax_terra_burrow_upsert', {
+              let deployMeta = null;
+              const projectName = nodeInput?.projectName || node.projectName || null;
+              if (projectName) {
+                deployMeta = await invokeTerraStockTool('atax_cloudflare_pages_deploy', {
+                  projectName,
+                  ...(nodeInput?.account || node.account ? { account: nodeInput?.account || node.account } : {}),
+                  ...(nodeInput?.branch || node.branch ? { branch: nodeInput?.branch || node.branch } : {}),
+                });
+              }
+              const resolvedAppUrl = appUrl || deployMeta?.url || deployMeta?.deploymentUrl || null;
+              const upsertRes = await invokeTerraStockTool('atax_terra_burrow_upsert', {
                 ...(burrowId ? { id: burrowId } : {}),
                 name: burrowName || burrowId,
+                ...(resolvedAppUrl ? { appUrl: resolvedAppUrl } : {}),
                 ...(coreRepoUrl ? { coreRepoUrl } : {}),
                 ...(terraPayload.furnaceId ? { furnaceId: terraPayload.furnaceId } : {}),
               });
+              rawTerraResult = {
+                ...upsertRes,
+                ...(deployMeta ? { providerDeployment: deployMeta } : {}),
+                ...(resolvedAppUrl ? { appUrl: resolvedAppUrl } : {}),
+              };
             } else {
               rawTerraResult = {
-                ok: true,
-                burrowId: burrowId || burrowName,
-                operation: runtimeOp,
-                deployedFrom: furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
-                status: 'active',
+                ok: false,
+                error: `Unsupported Terra burrow operation "${runtimeOp}" or missing burrowId/burrowName.`,
               };
             }
             output = redactSecretFields({
