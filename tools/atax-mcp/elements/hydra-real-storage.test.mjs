@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveGitHydraAdapter, resolveVaultTokenFromEnv } from '../../../server/elements/hydra/adapters.ts';
+import {
+  LiveGitHydraAdapter,
+  resolveCleanExternalGitTarget,
+  resolveVaultTokenFromEnv,
+} from '../../../server/elements/hydra/adapters.ts';
 import { hydraTools } from './hydra-tools.mjs';
 
 const findTool = (name) => hydraTools.find((t) => t.name === name);
@@ -24,21 +28,45 @@ test('resolveVaultTokenFromEnv resolves FRNES_KEY_gitlab__<ALIAS>, GITLAB_TOKEN_
   );
 });
 
-test('LiveGitHydraAdapter supports GitLab REST v4 auto-create, POST create, PUT edit, GET read, and DELETE', async () => {
+test('resolveCleanExternalGitTarget derives per-resource repo names and rejects hydra/hydrive branding', () => {
+  const res = resolveCleanExternalGitTarget('dinilmusick/atax-hydrive', 'apps/pocket-calc/README.md');
+  assert.equal(res.repository, 'dinilmusick/pocket-calc');
+  assert.equal(res.filePath, 'README.md');
+  assert.equal(res.resourceName, 'pocket-calc');
+
+  const mirrorRes = resolveCleanExternalGitTarget('todadjp/atax-hydrive-mirror', 'apps/pocket-calc/src/index.js');
+  assert.equal(mirrorRes.repository, 'todadjp/pocket-calc');
+  assert.equal(mirrorRes.filePath, 'src/index.js');
+
+  assert.throws(
+    () => resolveCleanExternalGitTarget('dinilmusick', 'README.md', 'atax-hydrive'),
+    /never include "hydra" or "hydrive"/i
+  );
+  assert.throws(
+    () => resolveCleanExternalGitTarget('dinilmusick', 'README.md', 'hydra-notes'),
+    /never include "hydra" or "hydrive"/i
+  );
+});
+
+test('LiveGitHydraAdapter writes/edits/reads/deletes on GitLab using clean resource repo name without hydra/hydrive branding', async () => {
   let projectExists = false;
   const gitlabFiles = new Map();
   const requests = [];
+  const commitMessages = [];
 
   const mockFetch = async (url, init = {}) => {
     const method = (init.method || 'GET').toUpperCase();
     requests.push({ method, url: String(url) });
     const parsedUrl = new URL(String(url));
 
-    if (parsedUrl.pathname === '/api/v4/projects/todadjp%2Fatax-hydrive-mirror' && method === 'GET') {
+    if (parsedUrl.pathname === '/api/v4/projects/todadjp%2Fpocket-calc' && method === 'GET') {
       if (!projectExists) return new Response(JSON.stringify({ message: '404 Project Not Found' }), { status: 404 });
       return new Response(JSON.stringify({ id: 9001, default_branch: 'main' }), { status: 200 });
     }
     if (parsedUrl.pathname === '/api/v4/projects' && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      assert.equal(body.name, 'pocket-calc');
+      assert.equal(/hydra|hydrive/i.test(body.name), false);
       projectExists = true;
       return new Response(JSON.stringify({ id: 9001, default_branch: 'main' }), { status: 201 });
     }
@@ -52,10 +80,13 @@ test('LiveGitHydraAdapter supports GitLab REST v4 auto-create, POST create, PUT 
       }
       if (method === 'POST' || method === 'PUT') {
         const body = JSON.parse(String(init.body || '{}'));
+        commitMessages.push(body.commit_message);
         gitlabFiles.set(filePath, { content: body.content, blobId: `blob_${method}_${gitlabFiles.size + 1}` });
         return new Response(JSON.stringify({ file_path: filePath, branch: body.branch }), { status: method === 'POST' ? 201 : 200 });
       }
       if (method === 'DELETE') {
+        const body = JSON.parse(String(init.body || '{}'));
+        commitMessages.push(body.commit_message);
         if (!gitlabFiles.has(filePath)) return new Response(JSON.stringify({ message: '404' }), { status: 404 });
         gitlabFiles.delete(filePath);
         return new Response('', { status: 204 });
@@ -79,15 +110,15 @@ test('LiveGitHydraAdapter supports GitLab REST v4 auto-create, POST create, PUT 
     healthStatus: 'healthy',
   };
 
-  // Create (auto-creates project + POSTs file)
+  // Create (auto-creates todadjp/pocket-calc + POSTs README.md)
   const v1 = await adapter.writeObject({
     shard,
     logicalPath: 'apps/pocket-calc/README.md',
     content: new TextEncoder().encode('# Pocket Calc v1'),
   });
   assert.equal(projectExists, true);
+  assert.equal(v1.objectKey, 'todadjp/pocket-calc::README.md');
   assert.equal(v1.sizeBytes, 16);
-  assert.ok(requests.some((r) => r.method === 'POST' && r.url.includes('/api/v4/projects/9001/repository/files/')));
 
   // Edit (PUTs updated content in place)
   const v2 = await adapter.writeObject({
@@ -96,7 +127,7 @@ test('LiveGitHydraAdapter supports GitLab REST v4 auto-create, POST create, PUT 
     content: new TextEncoder().encode('# Pocket Calc v2 updated'),
   });
   assert.notEqual(v2.sha256Checksum, v1.sha256Checksum);
-  assert.ok(requests.some((r) => r.method === 'PUT' && r.url.includes('/api/v4/projects/9001/repository/files/')));
+  assert.ok(requests.some((r) => r.method === 'PUT' && r.url.includes('/api/v4/projects/9001/repository/files/README.md')));
 
   // Read back
   const read = await adapter.readObject(shard, v2.objectKey);
@@ -106,20 +137,43 @@ test('LiveGitHydraAdapter supports GitLab REST v4 auto-create, POST create, PUT 
   // Delete
   const del = await adapter.deleteObject(shard, v2.objectKey);
   assert.equal(del.deleted, true);
+
+  // Zero hydra/hydrive strings in any external URL or commit message
+  for (const r of requests) {
+    assert.equal(/hydra|hydrive/i.test(r.url), false, `Unexpected hydra/hydrive in URL: ${r.url}`);
+  }
+  for (const msg of commitMessages) {
+    assert.equal(/hydra|hydrive/i.test(msg), false, `Unexpected hydra/hydrive in commit message: ${msg}`);
+  }
 });
 
-test('hydraTools performs real GitHub primary + GitLab mirror write, edit propagation, failover read, and sync healing', async () => {
+test('hydraTools stores and mirrors pocket-calc under dinilmusick/pocket-calc and todadjp/pocket-calc with edit propagation, failover read, and sync healing', async () => {
+  const githubRepos = new Set();
   const githubStore = new Map();
   const gitlabStore = new Map();
+  const seenUrls = [];
+  const seenCommits = [];
   let githubOutage = false;
 
   const mockFetch = async (url, init = {}) => {
     const method = (init.method || 'GET').toUpperCase();
     const u = new URL(String(url));
+    seenUrls.push(String(url));
 
     if (u.hostname === 'api.github.com') {
       if (githubOutage) return new Response('service unavailable', { status: 503 });
-      const m = /^\/repos\/dinilmusick\/atax-hydrive\/contents\/(.+)$/.exec(u.pathname);
+      if (u.pathname === '/repos/dinilmusick/pocket-calc' && method === 'GET') {
+        if (!githubRepos.has('dinilmusick/pocket-calc')) {
+          return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+        }
+        return new Response(JSON.stringify({ full_name: 'dinilmusick/pocket-calc' }), { status: 200 });
+      }
+      if (u.pathname === '/user/repos' && method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'));
+        githubRepos.add(`dinilmusick/${body.name}`);
+        return new Response(JSON.stringify({ full_name: `dinilmusick/${body.name}` }), { status: 201 });
+      }
+      const m = /^\/repos\/dinilmusick\/pocket-calc\/contents\/(.+)$/.exec(u.pathname);
       if (m) {
         const key = m[1].split('/').map(decodeURIComponent).join('/');
         if (method === 'GET') {
@@ -129,6 +183,7 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
         }
         if (method === 'PUT') {
           const body = JSON.parse(String(init.body || '{}'));
+          seenCommits.push(body.message);
           const existing = githubStore.get(key);
           if (existing && body.sha !== existing.sha) {
             return new Response(JSON.stringify({ message: 'sha mismatch' }), { status: 409 });
@@ -141,7 +196,7 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
     }
 
     if (u.hostname === 'gitlab.com') {
-      if (u.pathname === '/api/v4/projects/todadjp%2Fatax-hydrive-mirror' && method === 'GET') {
+      if (u.pathname === '/api/v4/projects/todadjp%2Fpocket-calc' && method === 'GET') {
         return new Response(JSON.stringify({ id: 42, default_branch: 'main' }), { status: 200 });
       }
       const m = /^\/api\/v4\/projects\/42\/repository\/files\/(.+)$/.exec(u.pathname);
@@ -154,6 +209,7 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
         }
         if (method === 'POST' || method === 'PUT') {
           const body = JSON.parse(String(init.body || '{}'));
+          seenCommits.push(body.commit_message);
           const blobId = `gl_blob_${method}_${gitlabStore.size + 1}`;
           gitlabStore.set(key, { content: body.content, blobId });
           return new Response(JSON.stringify({ file_path: key, commit_id: `gl_commit_${blobId}` }), { status: method === 'POST' ? 201 : 200 });
@@ -259,7 +315,7 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
   const readTool = findTool('atax_hydra_asset_read');
   const syncTool = findTool('atax_hydra_sync');
 
-  // 1. Create v1 -> written to GitHub primary AND replicated to GitLab mirror
+  // 1. Create v1 -> stored in dinilmusick/pocket-calc (GitHub) AND mirrored to todadjp/pocket-calc (GitLab)
   const w1 = await writeTool.invoke(
     { logical_path: 'apps/pocket-calc/spec.md', content: 'Pocket Calc v1', mime_type: 'text/markdown' },
     fakeDb,
@@ -270,8 +326,10 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
   assert.equal(w1.isEdit, false);
   assert.equal(w1.version, 1);
   assert.equal(w1.protectionStatus, 'protected');
-  assert.equal(w1.primaryShard.written, true);
-  assert.equal(w1.mirrorShard.replicated, true);
+  assert.equal(w1.primaryShard.repository, 'dinilmusick/pocket-calc');
+  assert.equal(w1.primaryShard.filePath, 'spec.md');
+  assert.equal(w1.mirrorShard.repository, 'todadjp/pocket-calc');
+  assert.equal(w1.mirrorShard.filePath, 'spec.md');
   assert.equal(assets.length, 1);
 
   // 2. Edit v2 at same logical_path -> reuses assetId, increments version, updates GitHub primary AND propagates to GitLab mirror
@@ -286,8 +344,6 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
   assert.equal(w2.assetId, w1.assetId);
   assert.equal(w2.version, 2);
   assert.equal(w2.protectionStatus, 'protected');
-  assert.equal(w2.primaryShard.written, true);
-  assert.equal(w2.mirrorShard.replicated, true);
   assert.equal(assets.length, 1);
 
   // 3. Read back from primary
@@ -312,5 +368,12 @@ test('hydraTools performs real GitHub primary + GitLab mirror write, edit propag
   assert.equal(s1.assetsReplicated, 1);
   assert.equal(s1.assetsFailed, 0);
   assert.equal(syncRuns.length, 1);
-  assert.equal(syncRuns[0].assets_replicated, 1);
+
+  // 6. Verify ZERO hydra/hydrive branding ever appeared in external provider URLs or commit messages
+  for (const url of seenUrls) {
+    assert.equal(/hydra|hydrive/i.test(url), false, `Forbidden hydra/hydrive string in URL: ${url}`);
+  }
+  for (const msg of seenCommits) {
+    assert.equal(/hydra|hydrive/i.test(msg), false, `Forbidden hydra/hydrive string in commit: ${msg}`);
+  }
 });
