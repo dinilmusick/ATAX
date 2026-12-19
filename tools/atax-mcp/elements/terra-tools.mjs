@@ -204,4 +204,28 @@ export const terraTools = [
       });
     }
   ),
+  tool(
+    'atax_terra_burrow_exec',
+    'Execute a Burrow CLI command programmatically (status, health, lifecycle actions, or origin-pinned HTTP/curl backend requests such as "GET /health" or "POST /api/run {...}") against any Terra Burrow (frontend or backend).',
+    'atax:write',
+    schema(
+      {
+        burrowId: { type: 'string', description: 'Target Terra Burrow ID.' },
+        command: {
+          type: 'string',
+          description: 'CLI command to run (e.g. "help", "status", "health", "GET /api/status", "curl -X POST /api/run -d \'{\"ok\":true}\'").',
+        },
+      },
+      ['burrowId', 'command']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const command = String(args?.command || '').trim();
+      if (!command) return { ok: false, error: 'Command is required.' };
+      return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/exec`, {
+        method: 'POST',
+        body: { command },
+      });
+    }
+  ),
 ];

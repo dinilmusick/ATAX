@@ -300,6 +300,77 @@ export interface FernaServiceDeps {
   listConsolidatedAccounts?: () => Promise<FernaAccountCandidate[]>;
 }
 
+export interface FernaActivityEntry {
+  id: string;
+  timestamp: string;
+  source: 'furnace' | 'repo' | 'shard' | 'worker';
+  level: 'info' | 'success' | 'warn' | 'error';
+  action: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface FernaActivityPayload {
+  furnaceId: string;
+  furnaceName: string;
+  furnaceSlug: string;
+  status: FernaFurnaceStatus;
+  loadedRepo: {
+    url: string | null;
+    branch: string;
+  };
+  shardCount: number;
+  events: FernaActivityEntry[];
+  fetchedAt: string;
+}
+
+export interface FernaExecResult {
+  ok: boolean;
+  command: string;
+  exitCode: number;
+  output: string;
+  dispatched?: boolean;
+  jobId?: string | null;
+  workerId?: string | null;
+  latencyMs: number;
+  executedAt: string;
+  furnace: FernaFurnaceRecord;
+}
+
+const FERNA_ACTIVITY_LIMIT = 50;
+
+const SKIPO_ALLOWED_SUBCOMMANDS = new Set([
+  'inspect',
+  'check',
+  'diagnose',
+  'plan',
+  'verify',
+  'test',
+  'sync',
+  'update',
+  'repair',
+  'clean',
+  'auth',
+  'workspacemenu',
+  'add',
+  'adopt',
+  'create',
+]);
+
+const SHELL_UNSAFE_PATTERN = /[;&|`$<>\\\r\n]/;
+
+function appendFernaActivity(
+  metadata: Record<string, unknown> | undefined,
+  entries: FernaActivityEntry[]
+): Record<string, unknown> {
+  const base = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+  const existing = Array.isArray(base.activityLog) ? (base.activityLog as FernaActivityEntry[]) : [];
+  return {
+    ...base,
+    activityLog: [...existing, ...entries].slice(-FERNA_ACTIVITY_LIMIT),
+  };
+}
+
 export class FernaService {
   private repo: FernaRepository;
   private env: Record<string, string | undefined>;
@@ -405,6 +476,31 @@ export class FernaService {
     const id = String(input.id || makeId('furnace'));
     const slug = normalizeFernaSlug(input.slug || name, id);
 
+    const attachedRepoUrl = input.attachedRepoUrl ? String(input.attachedRepoUrl).trim() : null;
+    const attachedRepoBranch = String(input.attachedRepoBranch || 'main').trim() || 'main';
+    const now = new Date().toISOString();
+    const initialEvents: FernaActivityEntry[] = [
+      {
+        id: makeId('fact'),
+        timestamp: now,
+        source: 'furnace',
+        level: 'success',
+        action: 'furnace.created',
+        message: `Furnace "${name}" created (${profileId}).`,
+      },
+    ];
+    if (attachedRepoUrl) {
+      initialEvents.push({
+        id: makeId('fact'),
+        timestamp: now,
+        source: 'repo',
+        level: 'info',
+        action: 'repo.loaded',
+        message: `Loaded repository ${attachedRepoUrl} @ ${attachedRepoBranch}`,
+        details: { url: attachedRepoUrl, branch: attachedRepoBranch },
+      });
+    }
+
     const saved = await this.repo.upsertFurnace({
       id,
       ownerKey,
@@ -414,10 +510,13 @@ export class FernaService {
       stackProfile: profileId,
       language: String(input.language || preset?.language || '').trim(),
       framework: String(input.framework || preset?.framework || '').trim(),
-      attachedRepoUrl: input.attachedRepoUrl ? String(input.attachedRepoUrl).trim() : null,
-      attachedRepoBranch: String(input.attachedRepoBranch || 'main').trim() || 'main',
+      attachedRepoUrl,
+      attachedRepoBranch,
       status: (String(input.status || 'ready').trim().toLowerCase()) as FernaFurnaceStatus,
-      metadata: (input.metadata && typeof input.metadata === 'object' ? input.metadata : {}) as Record<string, unknown>,
+      metadata: appendFernaActivity(
+        (input.metadata && typeof input.metadata === 'object' ? input.metadata : {}) as Record<string, unknown>,
+        initialEvents
+      ),
     });
 
     return { ...saved, shards: [], usage: calculateFurnaceUsage([]) };
@@ -432,6 +531,44 @@ export class FernaService {
     const check = validateFurnaceInput({ name: nextName, status: nextStatus });
     if (!check.ok) throw new FernaServiceError(check.errors.join(' '), 400, 'INVALID_FURNACE');
 
+    const nextRepoUrl =
+      patch.attachedRepoUrl !== undefined
+        ? (patch.attachedRepoUrl ? String(patch.attachedRepoUrl).trim() : null)
+        : existing.attachedRepoUrl;
+    const nextRepoBranch =
+      patch.attachedRepoBranch !== undefined
+        ? (String(patch.attachedRepoBranch || 'main').trim() || 'main')
+        : existing.attachedRepoBranch;
+
+    const now = new Date().toISOString();
+    const newEvents: FernaActivityEntry[] = [];
+    if (nextRepoUrl !== existing.attachedRepoUrl || nextRepoBranch !== existing.attachedRepoBranch) {
+      newEvents.push({
+        id: makeId('fact'),
+        timestamp: now,
+        source: 'repo',
+        level: 'info',
+        action: nextRepoUrl ? 'repo.checkout' : 'repo.detached',
+        message: nextRepoUrl
+          ? `Checked out repository ${nextRepoUrl} @ ${nextRepoBranch}`
+          : 'Detached active repository from Furnace',
+        details: { url: nextRepoUrl, branch: nextRepoBranch },
+      });
+    }
+    if (nextStatus !== existing.status) {
+      newEvents.push({
+        id: makeId('fact'),
+        timestamp: now,
+        source: 'furnace',
+        level: nextStatus === 'error' ? 'error' : 'info',
+        action: 'furnace.status',
+        message: `Furnace status changed: ${existing.status} -> ${nextStatus}`,
+      });
+    }
+
+    const baseMeta = patch.metadata && typeof patch.metadata === 'object' ? patch.metadata : existing.metadata;
+    const nextMeta = newEvents.length > 0 ? appendFernaActivity(baseMeta, newEvents) : baseMeta;
+
     const saved = await this.repo.upsertFurnace({
       id: existing.id,
       ownerKey: existing.ownerKey,
@@ -441,16 +578,10 @@ export class FernaService {
       stackProfile: patch.stackProfile !== undefined ? String(patch.stackProfile).trim() : existing.stackProfile,
       language: patch.language !== undefined ? String(patch.language).trim() : existing.language,
       framework: patch.framework !== undefined ? String(patch.framework).trim() : existing.framework,
-      attachedRepoUrl:
-        patch.attachedRepoUrl !== undefined
-          ? (patch.attachedRepoUrl ? String(patch.attachedRepoUrl).trim() : null)
-          : existing.attachedRepoUrl,
-      attachedRepoBranch:
-        patch.attachedRepoBranch !== undefined
-          ? (String(patch.attachedRepoBranch || 'main').trim() || 'main')
-          : existing.attachedRepoBranch,
+      attachedRepoUrl: nextRepoUrl,
+      attachedRepoBranch: nextRepoBranch,
       status: nextStatus as FernaFurnaceStatus,
-      metadata: patch.metadata && typeof patch.metadata === 'object' ? patch.metadata : existing.metadata,
+      metadata: nextMeta,
       createdAt: existing.createdAt,
     });
 
@@ -490,13 +621,347 @@ export class FernaService {
       metadata: (input.metadata && typeof input.metadata === 'object' ? input.metadata : {}) as Record<string, unknown>,
     };
 
-    return this.repo.upsertShard(shard);
+    const savedShard = await this.repo.upsertShard(shard);
+    const now = new Date().toISOString();
+    await this.repo.upsertFurnace({
+      id: furnace.id,
+      ownerKey: furnace.ownerKey,
+      slug: furnace.slug,
+      name: furnace.name,
+      description: furnace.description,
+      stackProfile: furnace.stackProfile,
+      language: furnace.language,
+      framework: furnace.framework,
+      attachedRepoUrl: furnace.attachedRepoUrl,
+      attachedRepoBranch: furnace.attachedRepoBranch,
+      status: furnace.status,
+      metadata: appendFernaActivity(furnace.metadata, [
+        {
+          id: makeId('fact'),
+          timestamp: now,
+          source: 'shard',
+          level: 'success',
+          action: 'shard.attached',
+          message: `Attached ${savedShard.category} shard "${savedShard.label}" (${savedShard.provider}${savedShard.remoteWorkerId ? ` · ${savedShard.remoteWorkerId}` : ''})`,
+          details: { shardId: savedShard.id, category: savedShard.category, provider: savedShard.provider },
+        },
+      ]),
+      createdAt: furnace.createdAt,
+    });
+    return savedShard;
   }
 
   async deleteShard(shardId: string): Promise<{ deleted: boolean; id: string }> {
     const deleted = await this.repo.deleteShard(shardId);
     if (!deleted) throw new FernaServiceError(`Ferna shard "${shardId}" not found.`, 404, 'SHARD_NOT_FOUND');
     return { deleted: true, id: shardId };
+  }
+
+  async getFurnaceActivity(furnaceId: string): Promise<FernaActivityPayload> {
+    const furnace = await this.repo.getFurnace(furnaceId);
+    if (!furnace) throw new FernaServiceError(`Furnace "${furnaceId}" not found.`, 404, 'FURNACE_NOT_FOUND');
+
+    const shards = await this.repo.listShardsForFurnace(furnaceId);
+    const persisted = Array.isArray(furnace.metadata?.activityLog)
+      ? (furnace.metadata.activityLog as FernaActivityEntry[])
+      : [];
+
+    const events: FernaActivityEntry[] = [...persisted];
+
+    // If any attached shards reference ATAX Remote workers, merge recent remote worker jobs when Supabase is configured.
+    const workerIds = shards
+      .map((s) => s.remoteWorkerId)
+      .filter((id): id is string => Boolean(id && id.trim()));
+
+    const supabaseUrl = String(
+      this.env.ATAX_SUPABASE_URL || this.env.SUPABASE_URL || this.env.VITE_SUPABASE_URL || ''
+    ).trim().replace(/\/+$/, '');
+    const serviceKey = String(
+      this.env.ATAX_SUPABASE_SECRET_KEY ||
+        this.env.SUPABASE_SERVICE_ROLE_KEY ||
+        this.env.SUPABASE_SECRET_KEY ||
+        this.env.SUPABASE_KEY ||
+        ''
+    ).trim();
+
+    if (workerIds.length > 0 && supabaseUrl && serviceKey) {
+      try {
+        const filter = workerIds.map((w) => encodeURIComponent(w)).join(',');
+        const res = await fetch(
+          `${supabaseUrl}/rest/v1/atax_local_worker_jobs?worker_id=in.(${filter})&order=created_at.desc&limit=15`,
+          {
+            headers: {
+              apikey: serviceKey,
+              Authorization: `Bearer ${serviceKey}`,
+            },
+          }
+        );
+        if (res.ok) {
+          const jobs = (await res.json()) as Record<string, any>[];
+          for (const job of jobs || []) {
+            const jobStatus = String(job.status || 'unknown').toLowerCase();
+            const level: FernaActivityEntry['level'] =
+              jobStatus === 'failed' || jobStatus === 'error'
+                ? 'error'
+                : jobStatus === 'completed' || jobStatus === 'succeeded'
+                  ? 'success'
+                  : jobStatus === 'cancelled'
+                    ? 'warn'
+                    : 'info';
+            const cmd = String(job.command || job.job_type || 'remote job').slice(0, 140);
+            events.push({
+              id: `wjob:${String(job.id || makeId('wjob'))}`,
+              timestamp: String(job.completed_at || job.started_at || job.created_at || new Date().toISOString()),
+              source: 'worker',
+              level,
+              action: `worker.${jobStatus}`,
+              message: `[${String(job.worker_id || 'worker')}] ${cmd} (${jobStatus}${job.exit_code != null ? `, exit ${job.exit_code}` : ''})`,
+              details: {
+                workerId: job.worker_id,
+                jobId: job.id,
+                status: job.status,
+                exitCode: job.exit_code ?? null,
+              },
+            });
+          }
+        }
+      } catch {
+        // Remote worker job history unavailable in offline/test mode.
+      }
+    }
+
+    events.sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+
+    return {
+      furnaceId: furnace.id,
+      furnaceName: furnace.name,
+      furnaceSlug: furnace.slug,
+      status: furnace.status,
+      loadedRepo: {
+        url: furnace.attachedRepoUrl,
+        branch: furnace.attachedRepoBranch || 'main',
+      },
+      shardCount: shards.length,
+      events: events.slice(-FERNA_ACTIVITY_LIMIT),
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async execCommand(furnaceId: string, commandRaw: string): Promise<FernaExecResult> {
+    const command = String(commandRaw || '').trim();
+    if (!command) {
+      throw new FernaServiceError('Command is required.', 400, 'EMPTY_COMMAND');
+    }
+    const existing = await this.repo.getFurnace(furnaceId);
+    if (!existing) throw new FernaServiceError(`Furnace "${furnaceId}" not found.`, 404, 'FURNACE_NOT_FOUND');
+
+    const start = Date.now();
+    const executedAt = new Date().toISOString();
+    const lower = command.toLowerCase();
+
+    let ok = true;
+    let exitCode = 0;
+    let output = '';
+    let dispatched = false;
+    let jobId: string | null = null;
+    let workerId: string | null = null;
+    let latestFurnace: FernaFurnaceRecord | null = null;
+
+    if (lower === 'help' || lower === '?') {
+      output = [
+        `Furnace CLI — ${existing.name} (${existing.slug})`,
+        'Built-in Furnace commands:',
+        '  status | info                         Show Furnace stack, loaded repo & shards',
+        '  repo                                  Show currently loaded repository and branch',
+        '  repo checkout <url> [branch]          Load/swap the active repository on this Furnace',
+        '  repo detach                           Detach the currently loaded repository',
+        '  shards                                List attached CI, container, and worker shards',
+        '  activity | logs                       Print recent Furnace activity events',
+        'Skipo maintenance CLI (dispatched to attached ATAX Remote worker when available):',
+        '  skipo inspect .                       Inspect Skipo planes, capabilities & wiring',
+        '  skipo check . [--json|--human]        Read-only policy, semantic, lint & typecheck report',
+        '  skipo diagnose .                      Diagnose architectural drift',
+        '  skipo plan .                          Compute upgrade/reconciliation plan',
+        '  skipo verify .                        Verify canonical Skipo compliance',
+        '  skipo test .                          Run Skipo test suite',
+        '  skipo sync . | skipo update .         Sync dependencies or update canonical shell',
+        '  skipo repair [shell|auth|workspace|main] . [--plan]',
+        '  skipo clean . --plan                  Preview cleanup plan without editing files',
+      ].join('\n');
+    } else if (lower === 'status' || lower === 'info') {
+      const shards = await this.repo.listShardsForFurnace(furnaceId);
+      output = [
+        `Furnace:      ${existing.name} (${existing.slug})`,
+        `Status:       ${existing.status}`,
+        `Stack:        ${existing.stackProfile}${existing.language ? ` · ${existing.language}` : ''}${existing.framework ? ` · ${existing.framework}` : ''}`,
+        `Loaded Repo:  ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(none loaded)'}`,
+        `Shards:       ${shards.length} (${shards.map((s) => `${s.category}:${s.provider}${s.remoteWorkerId ? `[${s.remoteWorkerId}]` : ''}`).join(', ') || 'none'})`,
+      ].join('\n');
+    } else if (lower === 'repo') {
+      output = existing.attachedRepoUrl
+        ? `Loaded Repository: ${existing.attachedRepoUrl}\nBranch:            ${existing.attachedRepoBranch || 'main'}`
+        : 'No repository currently loaded. Use `repo checkout <url> [branch]` to load one.';
+    } else if (/^repo\s+(?:checkout|swap)\s+/i.test(command)) {
+      const parts = command.split(/\s+/);
+      const repoUrl = parts[2] || '';
+      const repoBranch = parts[3] || 'main';
+      if (!repoUrl) {
+        ok = false;
+        exitCode = 1;
+        output = 'Usage: repo checkout <url> [branch]';
+      } else {
+        latestFurnace = await this.updateFurnace(furnaceId, {
+          attachedRepoUrl: repoUrl,
+          attachedRepoBranch: repoBranch,
+        });
+        output = `Checked out ${repoUrl} @ ${repoBranch} on Furnace "${existing.name}".`;
+      }
+    } else if (lower === 'repo detach') {
+      latestFurnace = await this.updateFurnace(furnaceId, {
+        attachedRepoUrl: null,
+        attachedRepoBranch: 'main',
+      });
+      output = `Detached active repository from Furnace "${existing.name}".`;
+    } else if (lower === 'shards') {
+      const shards = await this.repo.listShardsForFurnace(furnaceId);
+      if (shards.length === 0) {
+        output = 'No shards attached to this Furnace yet.';
+      } else {
+        output = shards
+          .map(
+            (s) =>
+              `- [${s.category}] ${s.label || s.provider} (${s.provider}${s.remoteWorkerId ? ` · worker:${s.remoteWorkerId}` : ''}) · ${s.healthStatus}`
+          )
+          .join('\n');
+      }
+    } else if (lower === 'activity' || lower === 'logs') {
+      const act = await this.getFurnaceActivity(furnaceId);
+      output =
+        act.events.length === 0
+          ? 'No activity recorded yet.'
+          : act.events
+              .slice(-15)
+              .map((ev) => `${ev.timestamp} [${ev.source}] ${ev.message}`)
+              .join('\n');
+    } else if (/^skipo(\s+|$)/i.test(command)) {
+      if (SHELL_UNSAFE_PATTERN.test(command)) {
+        ok = false;
+        exitCode = 1;
+        output = 'Blocked: shell control operators (;, &&, ||, |, `, $, <, >) are not permitted in Furnace CLI.';
+      } else {
+        const tokens = command.split(/\s+/);
+        const sub = (tokens[1] || '').toLowerCase();
+        if (!sub || !SKIPO_ALLOWED_SUBCOMMANDS.has(sub)) {
+          ok = false;
+          exitCode = 1;
+          output = `Unsupported Skipo subcommand "${tokens[1] || ''}". Allowed: ${Array.from(SKIPO_ALLOWED_SUBCOMMANDS).join(', ')}.`;
+        } else {
+          const shards = await this.repo.listShardsForFurnace(furnaceId);
+          const workerShard = shards.find((s) => s.enabled && s.remoteWorkerId);
+          const supabaseUrl = String(
+            this.env.ATAX_SUPABASE_URL || this.env.SUPABASE_URL || this.env.VITE_SUPABASE_URL || ''
+          )
+            .trim()
+            .replace(/\/+$/, '');
+          const serviceKey = String(
+            this.env.ATAX_SUPABASE_SECRET_KEY ||
+              this.env.SUPABASE_SERVICE_ROLE_KEY ||
+              this.env.SUPABASE_SECRET_KEY ||
+              this.env.SUPABASE_KEY ||
+              ''
+          ).trim();
+
+          if (workerShard?.remoteWorkerId && supabaseUrl && serviceKey) {
+            workerId = workerShard.remoteWorkerId;
+            const newJobId = makeId('fjob');
+            try {
+              const res = await fetch(`${supabaseUrl}/rest/v1/atax_local_worker_jobs`, {
+                method: 'POST',
+                headers: {
+                  apikey: serviceKey,
+                  Authorization: `Bearer ${serviceKey}`,
+                  'Content-Type': 'application/json',
+                  Prefer: 'return=representation',
+                },
+                body: JSON.stringify({
+                  id: newJobId,
+                  worker_id: workerId,
+                  job_type: 'shell',
+                  command,
+                  status: 'queued',
+                  metadata: {
+                    source: 'ferna_cli',
+                    furnaceId: existing.id,
+                    furnaceSlug: existing.slug,
+                    repoUrl: existing.attachedRepoUrl,
+                    repoBranch: existing.attachedRepoBranch || 'main',
+                  },
+                }),
+              });
+              if (res.ok) {
+                dispatched = true;
+                jobId = newJobId;
+                output = [
+                  `Queued Skipo CLI command on ATAX Remote worker "${workerId}"`,
+                  `Job ID:  ${jobId}`,
+                  `Repo:    ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(worker default workspace)'}`,
+                  `Command: ${command}`,
+                  'Refresh the Activity Console to track worker execution progress.',
+                ].join('\n');
+              } else {
+                const errText = await res.text().catch(() => '');
+                ok = false;
+                exitCode = 1;
+                output = `Failed to queue Skipo command on worker "${workerId}" (HTTP ${res.status}): ${errText.slice(0, 200)}`;
+              }
+            } catch (err) {
+              ok = false;
+              exitCode = 1;
+              output = `Failed to dispatch Skipo command to worker "${workerId}": ${err instanceof Error ? err.message : String(err)}`;
+            }
+          } else {
+            output = [
+              `Validated Skipo CLI command: ${command}`,
+              `Target Repo: ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(none loaded — run `repo checkout <url> [branch]`)'}`,
+              workerShard?.remoteWorkerId
+                ? `Attached Worker: ${workerShard.remoteWorkerId} (Supabase worker queue not configured in this environment)`
+                : 'Execution Note: Attach an online ATAX Remote worker shard to execute Skipo commands live on a worker host, or dispatch via CI.',
+            ].join('\n');
+          }
+        }
+      }
+    } else {
+      ok = false;
+      exitCode = 127;
+      output = `Unknown Furnace command "${command.split(/\s+/)[0]}". Type "help" for available Furnace and Skipo CLI commands.`;
+    }
+
+    const latencyMs = Date.now() - start;
+    const baseRecord = latestFurnace || existing;
+    const updated = await this.updateFurnace(furnaceId, {
+      metadata: appendFernaActivity(baseRecord.metadata, [
+        {
+          id: makeId('fact'),
+          timestamp: executedAt,
+          source: dispatched ? 'worker' : 'furnace',
+          level: ok ? 'info' : 'error',
+          action: dispatched ? 'cli.dispatched' : 'cli.exec',
+          message: `$ ${command.slice(0, 160)}${dispatched && workerId ? ` -> queued on ${workerId}` : ok ? '' : ` (exit ${exitCode})`}`,
+          details: { exitCode, latencyMs, dispatched, jobId, workerId },
+        },
+      ]),
+    });
+
+    return {
+      ok,
+      command,
+      exitCode,
+      output,
+      ...(dispatched ? { dispatched: true, jobId, workerId } : {}),
+      latencyMs,
+      executedAt,
+      furnace: updated,
+    };
   }
 }
 

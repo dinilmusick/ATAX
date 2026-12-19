@@ -154,4 +154,43 @@ export const fernaTools = [
       });
     }
   ),
+  tool(
+    'atax_ferna_furnace_activity',
+    'Inspect a Ferna Furnace live activity log, currently loaded repository and branch, and recent remote-worker jobs.',
+    'atax:read',
+    schema(
+      {
+        furnaceId: { type: 'string', description: 'Target Furnace ID.' },
+      },
+      ['furnaceId']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      return callFernaApi(runtimeCtx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/activity`);
+    }
+  ),
+  tool(
+    'atax_ferna_furnace_exec',
+    'Execute a Furnace CLI command programmatically (built-in commands such as help, status, repo, repo checkout, shards, activity, or Skipo maintenance commands such as "skipo check .", "skipo inspect .", "skipo diagnose .", "skipo verify .", "skipo test .", "skipo clean . --plan").',
+    'atax:write',
+    schema(
+      {
+        furnaceId: { type: 'string', description: 'Target Furnace ID.' },
+        command: {
+          type: 'string',
+          description: 'Furnace or Skipo CLI command to execute (e.g. "status", "repo", "skipo check .", "skipo verify .").',
+        },
+      },
+      ['furnaceId', 'command']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const command = String(args?.command || '').trim();
+      if (!command) return { ok: false, error: 'Command is required.' };
+      return callFernaApi(runtimeCtx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/exec`, {
+        method: 'POST',
+        body: { command },
+      });
+    }
+  ),
 ];

@@ -258,6 +258,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     '',
     '## 5. Active Global Rules & Context',
     '### Global Rules',
+    '- **Repository Naming**: When creating a new application repository, ask the user for the repository name first; if they do not specify one, choose a clean, tasteful name. Never prefix repository names with ATAX module names (e.g., do not prepend `ferna-`, `terra-`, `hydra-`, `furnace-`, or `burrow-`).',
     globalRuleLines,
   ];
 

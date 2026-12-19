@@ -84,12 +84,22 @@ export async function dispatchTerraRequest(
       return { status: 200, body: result };
     }
 
-    const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/action$/);
+    const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/actions?$/);
     if (burrowActionMatch && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const result = await runtime.service.performAction(
         decodeURIComponent(burrowActionMatch[1]),
         String(body.action || '')
+      );
+      return { status: 200, body: result };
+    }
+
+    const burrowExecMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/exec$/);
+    if (burrowExecMatch && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await runtime.service.execCommand(
+        decodeURIComponent(burrowExecMatch[1]),
+        String(body.command || '')
       );
       return { status: 200, body: result };
     }

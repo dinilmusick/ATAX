@@ -81,6 +81,51 @@ test('terraTools handles 4-arg MCP invoke, in-process __dispatchTerra, shards, a
   assert.equal(res.action, 'health_check');
   assert.equal(calls[0].path, '/api/terra/burrows/burrow_1/actions');
   assert.equal(calls[0].opts.method, 'POST');
+
+  const execTool = findTool(terraTools, 'atax_terra_burrow_exec');
+  const execRes = await execTool.invoke(
+    { burrowId: 'burrow_1', command: 'GET /health' },
+    { isDb: true },
+    { id: 'op' },
+    runtimeCtx
+  );
+  assert.equal(execRes.ok, true);
+  assert.equal(calls[1].path, '/api/terra/burrows/burrow_1/exec');
+  assert.equal(calls[1].opts.method, 'POST');
+  assert.equal(calls[1].opts.body.command, 'GET /health');
+});
+
+test('fernaTools exposes atax_ferna_furnace_activity and atax_ferna_furnace_exec for MCP clients', async () => {
+  const calls = [];
+  const runtimeCtx = {
+    env: {
+      __dispatchFerna: async (path, opts) => {
+        calls.push({ path, opts });
+        return {
+          status: 200,
+          body: path.endsWith('/activity')
+            ? { furnaceId: 'f_1', events: [], loadedRepo: { url: 'https://github.com/dinilmusick/calculator', branch: 'main' } }
+            : { ok: true, command: opts?.body?.command, exitCode: 0, output: 'Validated Skipo CLI command' },
+        };
+      },
+    },
+  };
+  const actTool = findTool(fernaTools, 'atax_ferna_furnace_activity');
+  const actRes = await actTool.invoke({ furnaceId: 'f_1' }, { isDb: true }, { id: 'op' }, runtimeCtx);
+  assert.equal(actRes.ok, true);
+  assert.equal(calls[0].path, '/api/ferna/furnaces/f_1/activity');
+
+  const execTool = findTool(fernaTools, 'atax_ferna_furnace_exec');
+  const execRes = await execTool.invoke(
+    { furnaceId: 'f_1', command: 'skipo check .' },
+    { isDb: true },
+    { id: 'op' },
+    runtimeCtx
+  );
+  assert.equal(execRes.ok, true);
+  assert.equal(calls[1].path, '/api/ferna/furnaces/f_1/exec');
+  assert.equal(calls[1].opts.method, 'POST');
+  assert.equal(calls[1].opts.body.command, 'skipo check .');
 });
 
 test('localWorkerStore listWorkers defaults to 120s staleness parity and clears stale busy state', async () => {
