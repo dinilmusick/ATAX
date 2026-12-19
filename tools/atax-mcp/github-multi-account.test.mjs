@@ -352,7 +352,7 @@ test('Phase4: ensureGithubFmrlPool refuses to retire or replace pool when 404 ve
   };
   const db={rpc:async(name)=>{
     calls.push({rpc:name});
-    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1,created_at:new Date(Date.now()-8*24*60*60*1000).toISOString(),pr_run_count:2000};
     throw new Error('Must not retire or register when 404 check fails: '+name);
   }};
   await assert.rejects(
@@ -380,7 +380,7 @@ test('Phase4: ensureGithubFmrlPool rotates expired pool after 404 verification s
   };
   const db={rpc:async(name,params)=>{
     order.push('RPC '+name);
-    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1,created_at:new Date(Date.now()-8*24*60*60*1000).toISOString(),pr_run_count:2000};
     if(name==='atax_fmrl_pool_retire_v1')return {status:'retired',pool_id:params.pool_id_in};
     if(name==='atax_fmrl_pool_register_v1')return {status:'active',pool_id:'pool-new',repository_full_name:params.repository_full_name_in,generation:2};
     throw new Error('Unexpected RPC: '+name);
