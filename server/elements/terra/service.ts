@@ -406,6 +406,53 @@ export interface TerraServiceDeps {
   fetcher?: typeof fetch;
 }
 
+export interface TerraBurrowExecResult {
+  ok: boolean;
+  command: string;
+  exitCode: number;
+  output: string;
+  statusCode: number | null;
+  latencyMs: number;
+  truncated?: boolean;
+  executedAt: string;
+  burrow: TerraBurrowRecord;
+}
+
+const TERRA_EXEC_TIMEOUT_MS = 8000;
+const TERRA_EXEC_MAX_BYTES = 8192;
+const TERRA_ACTIVITY_LIMIT = 30;
+
+function parseCurlCommand(raw: string): { method: string; target: string; body: string | null } | null {
+  const rest = raw.replace(/^curl\s+/i, '').trim();
+  if (!rest) return null;
+  let method = 'GET';
+  let body: string | null = null;
+  let target = '';
+
+  const tokens: string[] = [];
+  const tokenRegex = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(rest)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if ((tok === '-X' || tok === '--request') && i + 1 < tokens.length) {
+      method = tokens[++i].toUpperCase();
+    } else if ((tok === '-d' || tok === '--data' || tok === '--data-raw') && i + 1 < tokens.length) {
+      body = tokens[++i];
+      if (method === 'GET') method = 'POST';
+    } else if (tok === '-H' || tok === '--header') {
+      i++; // Skip custom headers to prevent arbitrary header injection
+    } else if (!tok.startsWith('-') && !target) {
+      target = tok;
+    }
+  }
+  if (!target) return null;
+  return { method, target, body };
+}
+
 export class TerraService {
   private repo: TerraRepository;
   private env: Record<string, string | undefined>;
@@ -708,6 +755,213 @@ export class TerraService {
       metadata: { ...(existing.metadata || {}), lastAction: action, lastActionAt: now },
     });
     return { action, burrow: updated, checkedAt: now };
+  }
+
+  async execCommand(burrowId: string, commandRaw: string): Promise<TerraBurrowExecResult> {
+    const command = String(commandRaw || '').trim();
+    if (!command) {
+      throw new TerraServiceError('Command is required.', 400, 'EMPTY_COMMAND');
+    }
+    const existing = await this.repo.getBurrow(burrowId);
+    if (!existing) throw new TerraServiceError(`Burrow "${burrowId}" not found.`, 404, 'BURROW_NOT_FOUND');
+
+    const start = Date.now();
+    const executedAt = new Date().toISOString();
+    const lower = command.toLowerCase();
+
+    let ok = true;
+    let exitCode = 0;
+    let output = '';
+    let statusCode: number | null = null;
+    let truncated = false;
+    let latestBurrow: TerraBurrowRecord | null = null;
+
+    if (lower === 'help' || lower === '?') {
+      output = [
+        `Burrow CLI — ${existing.name} (${existing.slug})`,
+        'Available commands:',
+        '  status | info                   Show Burrow state, endpoint, shards & capabilities',
+        '  health | ping                   Run a live HTTP health check against this Burrow',
+        '  redeploy | restart              Trigger Burrow lifecycle control',
+        '  pause | resume                  Pause or resume this Burrow',
+        '  GET|POST|PUT|PATCH|DELETE <path> [json]',
+        '                                  Send an HTTP request pinned to this Burrow origin',
+        '  curl [-X METHOD] <path> [-d body]',
+        '                                  curl-style HTTP request pinned to this Burrow origin',
+        '  clear                           Clear local terminal buffer',
+      ].join('\n');
+    } else if (lower === 'status' || lower === 'info') {
+      const [shards, linkedCapabilities] = await Promise.all([
+        this.repo.listShardsForBurrow(burrowId),
+        this.repo.listCapabilitiesForBurrow(burrowId),
+      ]);
+      output = [
+        `Burrow:       ${existing.name} (${existing.slug})`,
+        `Mode:         ${existing.uiEnabled ? 'Frontend UI' : 'Backend Service / CLI'}`,
+        `Status:       ${existing.status} (health: ${existing.healthStatus})`,
+        `Endpoint:     ${existing.appUrl || '(none configured)'}`,
+        `Core Repo:    ${existing.coreRepoUrl || '(none)'}`,
+        `Last Deploy:  ${existing.lastDeployedAt || 'unknown'}`,
+        `Shards:       ${shards.length} (${shards.map((s) => `${s.category}:${s.provider}`).join(', ') || 'none'})`,
+        `Capabilities: ${linkedCapabilities.length} (${linkedCapabilities.map((c) => c.capabilitySlug || c.capabilityId).join(', ') || 'none'})`,
+      ].join('\n');
+    } else if (lower === 'health' || lower === 'ping') {
+      const res = await this.performAction(burrowId, 'health_check');
+      latestBurrow = res.burrow;
+      const probe = (res.burrow.metadata?.lastHealthCheck || {}) as Record<string, unknown>;
+      statusCode = typeof probe.status === 'number' ? probe.status : null;
+      ok = res.burrow.healthStatus === 'healthy';
+      exitCode = ok ? 0 : 1;
+      output = existing.appUrl
+        ? [
+            `Health check -> ${existing.appUrl}`,
+            `Health:  ${res.burrow.healthStatus}`,
+            `Status:  ${statusCode ?? 'unreachable'}`,
+            `Latency: ${probe.latencyMs ?? Date.now() - start}ms`,
+            ...(probe.error ? [`Error:   ${String(probe.error)}`] : []),
+          ].join('\n')
+        : 'No appUrl configured for this Burrow. Health status is unknown.';
+    } else if (lower === 'redeploy' || lower === 'restart' || lower === 'pause' || lower === 'resume') {
+      const res = await this.performAction(burrowId, lower);
+      latestBurrow = res.burrow;
+      output = `Action "${lower}" completed. Status: ${res.burrow.status} · Health: ${res.burrow.healthStatus}`;
+    } else {
+      let method: string | null = null;
+      let target = '';
+      let bodyText: string | null = null;
+
+      const httpMatch = command.match(/^(GET|POST|PUT|PATCH|DELETE|HEAD)\s+(\S+)(?:\s+([\s\S]+))?$/i);
+      if (httpMatch) {
+        method = httpMatch[1].toUpperCase();
+        target = httpMatch[2];
+        bodyText = httpMatch[3] ? httpMatch[3].trim() : null;
+      } else if (/^curl\s+/i.test(command)) {
+        const parsed = parseCurlCommand(command);
+        if (parsed) {
+          method = parsed.method;
+          target = parsed.target;
+          bodyText = parsed.body;
+        }
+      }
+
+      if (!method) {
+        ok = false;
+        exitCode = 127;
+        output = `Unknown command "${command.split(/\s+/)[0]}". Type "help" for available commands.`;
+      } else if (!existing.appUrl) {
+        ok = false;
+        exitCode = 1;
+        output = 'Cannot execute HTTP command: this Burrow has no appUrl configured.';
+      } else if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method)) {
+        ok = false;
+        exitCode = 1;
+        output = `Unsupported HTTP method "${method}". Allowed: GET, POST, PUT, PATCH, DELETE, HEAD.`;
+      } else {
+        let baseUrl: URL;
+        let resolvedUrl: URL;
+        try {
+          baseUrl = new URL(existing.appUrl);
+          resolvedUrl = new URL(target, baseUrl);
+        } catch {
+          ok = false;
+          exitCode = 1;
+          output = `Invalid target path or URL "${target}".`;
+          baseUrl = new URL('https://invalid.local');
+          resolvedUrl = new URL('https://mismatch.local');
+        }
+
+        if (exitCode === 0) {
+          if (
+            (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') ||
+            resolvedUrl.origin !== baseUrl.origin
+          ) {
+            ok = false;
+            exitCode = 1;
+            output = `Blocked: target URL must match this Burrow's origin (${baseUrl.origin}).`;
+          } else {
+            try {
+              const headers: Record<string, string> = {
+                Accept: 'application/json, text/plain, */*',
+              };
+              const init: RequestInit = {
+                method,
+                headers,
+                redirect: 'manual',
+                signal:
+                  typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                    ? AbortSignal.timeout(TERRA_EXEC_TIMEOUT_MS)
+                    : undefined,
+              };
+              if (bodyText !== null && method !== 'GET' && method !== 'HEAD') {
+                headers['Content-Type'] =
+                  bodyText.startsWith('{') || bodyText.startsWith('[') ? 'application/json' : 'text/plain; charset=utf-8';
+                init.body = bodyText;
+              }
+              const res = await this.fetcher(resolvedUrl.toString(), init);
+              statusCode = res.status;
+              ok = res.ok;
+              exitCode = res.ok ? 0 : 1;
+              let rawText = method === 'HEAD' ? '' : await res.text();
+              if (rawText.length > TERRA_EXEC_MAX_BYTES) {
+                rawText = rawText.slice(0, TERRA_EXEC_MAX_BYTES) + '\n... [output truncated at 8 KB]';
+                truncated = true;
+              } else {
+                try {
+                  const parsedJson = JSON.parse(rawText);
+                  rawText = JSON.stringify(parsedJson, null, 2);
+                } catch {
+                  // Non-JSON response body; preserve raw text.
+                }
+              }
+              output = [`HTTP ${res.status} ${res.statusText || ''}`.trim(), rawText].filter(Boolean).join('\n');
+            } catch (err) {
+              ok = false;
+              exitCode = 1;
+              output = `Request failed: ${err instanceof Error ? err.message : String(err)}`;
+            }
+          }
+        }
+      }
+    }
+
+    const latencyMs = Date.now() - start;
+    const baseRecord = latestBurrow || existing;
+    const prevLog = Array.isArray(baseRecord.metadata?.activityLog)
+      ? (baseRecord.metadata.activityLog as Record<string, unknown>[])
+      : [];
+    const nextLog = [
+      ...prevLog,
+      {
+        id: makeId('tlog'),
+        timestamp: executedAt,
+        kind: 'exec',
+        command: command.slice(0, 200),
+        ok,
+        exitCode,
+        statusCode,
+        latencyMs,
+      },
+    ].slice(-TERRA_ACTIVITY_LIMIT);
+
+    const updated = await this.updateBurrow(burrowId, {
+      metadata: {
+        ...(baseRecord.metadata || {}),
+        lastExecAt: executedAt,
+        activityLog: nextLog,
+      },
+    });
+
+    return {
+      ok,
+      command,
+      exitCode,
+      output,
+      statusCode,
+      latencyMs,
+      ...(truncated ? { truncated: true } : {}),
+      executedAt,
+      burrow: updated,
+    };
   }
 }
 
