@@ -135,3 +135,80 @@ test('dispatchTerraRequest handles Burrow CRUD, capability linking, actions, and
   assert.equal(actionRes?.status, 200);
   assert.equal((actionRes?.body as any).action, 'redeploy');
 });
+
+test('Terra Burrow CLI exec supports status, same-origin HTTP/curl commands, and blocks cross-origin SSRF', async () => {
+  const calls: { url: string; method?: string; body?: unknown }[] = [];
+  const mockFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, method: init?.method, body: init?.body });
+    return new Response(JSON.stringify({ ok: true, path: new URL(url).pathname }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const service = new TerraService({
+    repo: new InMemoryTerraRepository(),
+    listConsolidatedAccounts: async () => [],
+    fetcher: mockFetcher,
+  });
+  const runtime = { service };
+
+  const burrow = await service.createBurrow({
+    name: 'Orders API',
+    appUrl: 'https://orders-api.atax.app',
+    uiEnabled: false,
+  });
+
+  const statusRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrow.id}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'status' }),
+    }),
+    runtime
+  );
+  assert.equal(statusRes?.status, 200);
+  assert.equal((statusRes?.body as any).ok, true);
+  assert.match((statusRes?.body as any).output, /Backend Service \/ CLI/);
+
+  const getRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrow.id}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'GET /health' }),
+    }),
+    runtime
+  );
+  assert.equal(getRes?.status, 200);
+  assert.equal((getRes?.body as any).ok, true);
+  assert.equal((getRes?.body as any).statusCode, 200);
+  assert.equal(calls[0]?.url, 'https://orders-api.atax.app/health');
+
+  const curlRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrow.id}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: `curl -X POST /api/echo -d '{"ping":true}'` }),
+    }),
+    runtime
+  );
+  assert.equal(curlRes?.status, 200);
+  assert.equal((curlRes?.body as any).ok, true);
+  assert.equal(calls[1]?.method, 'POST');
+  assert.equal(calls[1]?.url, 'https://orders-api.atax.app/api/echo');
+
+  const ssrfRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${burrow.id}/exec`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'GET https://evil.example/secret' }),
+    }),
+    runtime
+  );
+  assert.equal(ssrfRes?.status, 200);
+  assert.equal((ssrfRes?.body as any).ok, false);
+  assert.equal((ssrfRes?.body as any).exitCode, 1);
+  assert.match((ssrfRes?.body as any).output, /Blocked: target URL must match/);
+  assert.equal(calls.length, 2);
+});
