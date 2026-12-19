@@ -6,17 +6,26 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-test('inspect custom capability wiring in worker.mjs', () => {
+test('inspect custom capability wiring', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'worker.mjs'), 'utf8').split('\n');
-  const out = [];
-  for (let i = 0; i < worker.length; i++) {
-    if (/createCapabilityWorkflowService|listCustomCapabilities|invokeCustomEndpoint|createWorkflowService/.test(worker[i])) {
-      out.push(`=== worker.mjs:${i + 1} ===`);
-      for (let j = Math.max(0, i - 3); j < Math.min(worker.length, i + 70); j++) {
-        out.push(`${j + 1}: ${worker[j]}`);
+  for (let i = 50; i < worker.length; i++) {
+    if (/createCapabilityWorkflowService|createWorkflowService|listCustomCapabilities|invokeCustomEndpoint/.test(worker[i])) {
+      console.log(`[DIAG] === worker.mjs:${i + 1} ===`);
+      for (let j = Math.max(0, i - 3); j < Math.min(worker.length, i + 45); j++) {
+        console.log(`[DIAG] W${j + 1}: ${worker[j]}`);
       }
-      i += 65;
+      i += 45;
     }
   }
-  assert.fail('DIAG_WORKER:\n' + out.join('\n').slice(0, 6000));
+  const svc = fs.readFileSync(path.join(__dirname, 'capability-workflow-service.mjs'), 'utf8').split('\n');
+  for (let i = 0; i < svc.length; i++) {
+    if (/listCustomCapabilities|invokeCustomEndpoint|loadCustom/.test(svc[i])) {
+      console.log(`[DIAG] === svc.mjs:${i + 1} ===`);
+      for (let j = Math.max(0, i - 2); j < Math.min(svc.length, i + 25); j++) {
+        console.log(`[DIAG] S${j + 1}: ${svc[j]}`);
+      }
+      i += 25;
+    }
+  }
+  assert.fail('diag_done');
 });
