@@ -1,4 +1,5 @@
 import { createSettingsControlPlane, dispatchSettingsRequest, jsonHeaders } from './server/settingsControlPlane.ts';
+import { dispatchAgoraApprovalRequest } from './server/elements/agora/destructiveApprovals.ts';
 import { downloadThemeAsset } from './server/themeAssets.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
@@ -454,6 +455,22 @@ export function createDashboardWorker(
         });
         if (!result) return json({ error: 'Not found' }, 404);
         return json(result.body, result.status, result.headers || {});
+      }
+
+      if (url.pathname.startsWith('/api/agora/approvals')) {
+        const res = await dispatchAgoraApprovalRequest(request, {
+          env,
+          authenticate: async (req) => ({
+            authenticated: await getSettings(env).authenticated(req),
+            ownerSubject: 'atax-operator',
+          }),
+        });
+        if (res) {
+          return new Response(JSON.stringify(res.body), {
+            status: res.status,
+            headers: jsonHeaders(),
+          });
+        }
       }
 
       if (url.pathname.startsWith('/api/terra')) {
