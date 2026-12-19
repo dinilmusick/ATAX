@@ -188,7 +188,13 @@ test('hydraTools stores and mirrors pocket-calc under dinilmusick/pocket-calc an
 
     if (u.hostname === 'gitlab.com') {
       if (u.pathname === '/api/v4/projects/todadjp%2Fpocket-calc' && method === 'GET') {
-        return new Response(JSON.stringify({ id: 42, default_branch: 'main' }), { status: 200 });
+        return new Response(JSON.stringify({ message: '404 Project Not Found' }), { status: 404 });
+      }
+      if (u.pathname === '/api/v4/projects' && method === 'GET' && u.searchParams.get('owned') === 'true') {
+        return new Response(
+          JSON.stringify([{ id: 42, path: 'pocket-calc', name: 'pocket-calc', path_with_namespace: 'actual-user/pocket-calc', default_branch: 'main' }]),
+          { status: 200 }
+        );
       }
       const m = /^\/api\/v4\/projects\/42\/repository\/files\/(.+)$/.exec(u.pathname);
       if (m) {
@@ -319,7 +325,7 @@ test('hydraTools stores and mirrors pocket-calc under dinilmusick/pocket-calc an
   assert.equal(w1.protectionStatus, 'protected');
   assert.equal(w1.primaryShard.repository, 'dinilmusick/pocket-calc');
   assert.equal(w1.primaryShard.filePath, 'spec.md');
-  assert.equal(w1.mirrorShard.repository, 'todadjp/pocket-calc');
+  assert.equal(w1.mirrorShard.repository, 'actual-user/pocket-calc');
   assert.equal(w1.mirrorShard.filePath, 'spec.md');
   assert.equal(assets.length, 1);
 
