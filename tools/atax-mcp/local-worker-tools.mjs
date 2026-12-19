@@ -4,7 +4,7 @@
  * Prefixed with `atax_compute_` so they automatically register inside `atax_module_workers`
  * alongside cloud compute providers without adding a new top-level module.
  */
-import { createLocalWorkerStore } from './local-worker-store.mjs';
+import { createLocalWorkerStore, DEFAULT_STALE_HEARTBEAT_SECONDS } from './local-worker-store.mjs';
 import {
   createRemoteControlStore,
   isGroupChannelId,
@@ -87,7 +87,7 @@ export const localWorkerTools = [
     async (args, _db, _principal, ctx) => {
       const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
       const workers = await store.listWorkers({
-        staleAfterSeconds: args?.staleAfterSeconds ?? null,
+        staleAfterSeconds: args?.staleAfterSeconds ?? DEFAULT_STALE_HEARTBEAT_SECONDS,
       });
       return {
         providerId: 'local_daemon',
