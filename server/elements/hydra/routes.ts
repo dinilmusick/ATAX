@@ -65,8 +65,10 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 async function fetchVaultStorageAccounts(
   env: Record<string, string | undefined>
 ): Promise<HydraConnectedStorageAccount[]> {
-  const supabaseUrl = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const supabaseKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  const supabaseUrl = String(env.SUPABASE_URL || env.ATAX_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseKey = String(
+    env.SUPABASE_SERVICE_ROLE_KEY || env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_ANON_KEY || ''
+  ).trim();
   if (!supabaseUrl || !supabaseKey) return [];
   try {
     const resp = await fetch(

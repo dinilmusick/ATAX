@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ShieldAlert, Trash2, XCircle } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, Trash2, XCircle } from 'lucide-react';
 
 interface AgoraApprovalRecord {
   id: string;
@@ -24,7 +24,7 @@ export function AgoraApprovalsBanner({ refreshTick }: { refreshTick: number }) {
 
   const loadApprovals = useCallback(async () => {
     try {
-      const res = await fetch('/api/agora/approvals?limit=15', { credentials: 'include' });
+      const res = await fetch('/api/agora/approvals?status=pending&limit=15', { credentials: 'include' });
       if (!res.ok) return;
       const data = (await res.json()) as { ok?: boolean; approvals?: AgoraApprovalRecord[] };
       if (data.ok && Array.isArray(data.approvals)) {
@@ -66,11 +66,8 @@ export function AgoraApprovalsBanner({ refreshTick }: { refreshTick: number }) {
   };
 
   const pending = approvals.filter((a) => a.status === 'pending');
-  const recentCompleted = approvals
-    .filter((a) => a.status !== 'pending')
-    .slice(0, 3);
 
-  if (pending.length === 0 && recentCompleted.length === 0) {
+  if (pending.length === 0 && !error) {
     return null;
   }
 
@@ -146,24 +143,6 @@ export function AgoraApprovalsBanner({ refreshTick }: { refreshTick: number }) {
         );
       })}
 
-      {recentCompleted.length > 0 && (
-        <div className="flex flex-wrap gap-2 pt-1 border-t border-[var(--atax-theme-grid)]">
-          {recentCompleted.map((item) => (
-            <div
-              key={item.id}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[11px] font-mono text-[var(--atax-theme-text-muted)]"
-            >
-              {item.status === 'executed' ? (
-                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <XCircle className="w-3 h-3 text-amber-400" />
-              )}
-              <span>{item.target_resource}</span>
-              <span className="uppercase text-[10px] opacity-80">· {item.status}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </section>
   );
 }

@@ -149,6 +149,390 @@ async function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function encodeBytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToBytes(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(clean, 'base64'));
+  }
+  const binary = atob(clean);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function normalizeTokenAlias(alias) {
+  return String(alias || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+}
+
+function sanitizeTransportError(err) {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown transport error');
+  return raw.replace(/(gh[pousr]_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|Bearer\s+[A-Za-z0-9._-]+)/gi, '[REDACTED]').slice(0, 280);
+}
+
+async function resolveHydraTokenMap(ctx) {
+  const env = ctx?.env || {};
+  const map = new Map();
+  const put = (provider, alias, token) => {
+    const p = String(provider || '').trim().toLowerCase();
+    const a = normalizeTokenAlias(alias);
+    const t = typeof token === 'string' ? token.trim() : '';
+    if (p && a && t) map.set(`${p}:${a}`, t);
+  };
+
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    if (k.startsWith('GH_KEY_')) put('github', k.slice(7), v);
+    else if (k.startsWith('GITHUB_TOKEN_')) put('github', k.slice(13), v);
+    else if (k.startsWith('GITLAB_TOKEN_')) put('gitlab', k.slice(13), v);
+    else if (k.startsWith('FRNES_KEY_gitlab__')) put('gitlab', k.slice(18), v);
+    else if (k.startsWith('GITLAB_KEY_')) put('gitlab', k.slice(11), v);
+    else if (k.startsWith('BACKBLAZE_B2_TOKEN_')) put('backblaze_b2', k.slice(19), v);
+    else if (k.startsWith('BACKBLAZE_B2_KEY_')) put('backblaze_b2', k.slice(17), v);
+  }
+
+  if (ctx?.db && typeof ctx.db.rpc === 'function') {
+    try {
+      const cfg = await ctx.db.rpc('atax_mcp_runtime_config_v1', {});
+      if (cfg && Array.isArray(cfg.accounts)) {
+        for (const acct of cfg.accounts) {
+          if (acct && typeof acct.provider === 'string' && typeof acct.alias === 'string' && typeof acct.token === 'string') {
+            put(acct.provider, acct.alias, acct.token);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to env tokens already collected.
+    }
+  }
+  return map;
+}
+
+function getTokenForShard(tokenMap, shard, env = {}) {
+  if (!shard) return null;
+  const provider = String(shard.provider || '').trim().toLowerCase();
+  const alias = normalizeTokenAlias(shard.accountAlias);
+  if (alias && tokenMap.has(`${provider}:${alias}`)) {
+    return tokenMap.get(`${provider}:${alias}`);
+  }
+  if (provider === 'github' && env.GITHUB_TOKEN) return env.GITHUB_TOKEN;
+  if (provider === 'gitlab' && env.GITLAB_TOKEN) return env.GITLAB_TOKEN;
+  return null;
+}
+
+function getFetchImpl(ctx) {
+  if (typeof ctx?.fetcher === 'function') return ctx.fetcher;
+  if (typeof ctx?.fetchImpl === 'function') return ctx.fetchImpl;
+  return (input, init) => globalThis.fetch(input, init);
+}
+
+const LEGACY_SHARD_REPO_RE = /^atax[-_]?hydrive(?:[-_].*)?$/i;
+
+function resolveCleanExternalGitTarget(targetNamespace, logicalPath, explicitResourceName = null) {
+  const cleanNs = String(targetNamespace || '').trim().replace(/^\/+|\/+$/g, '');
+  const nsParts = cleanNs.split('/').filter(Boolean);
+  const owner = nsParts[0] || '';
+  const nsRepo = nsParts.length > 1 ? nsParts.slice(1).join('/') : '';
+  const cleanPath = String(logicalPath || '').trim().replace(/^\/+|\/+$/g, '');
+  const pathParts = cleanPath.split('/').filter(Boolean);
+
+  let resourceName = String(explicitResourceName || '').trim();
+  let filePath = cleanPath;
+
+  if (!resourceName) {
+    if (nsRepo && !LEGACY_SHARD_REPO_RE.test(nsRepo)) {
+      resourceName = nsRepo;
+    } else if (pathParts.length >= 2) {
+      const containerRoots = new Set(['apps', 'repos', 'projects', 'docs', 'documents', 'notes', 'resources', 'assets', 'files']);
+      if (containerRoots.has(pathParts[0].toLowerCase()) && pathParts.length >= 3) {
+        resourceName = pathParts[1];
+        filePath = pathParts.slice(2).join('/');
+      } else {
+        resourceName = pathParts[0];
+        filePath = pathParts.slice(1).join('/');
+      }
+    } else if (pathParts.length === 1) {
+      const base = pathParts[0].replace(/\.[^.]+$/, '');
+      resourceName = base || 'workspace-files';
+      filePath = pathParts[0];
+    }
+  } else if (pathParts.length >= 2) {
+    const idx = pathParts.findIndex((p) => p.toLowerCase() === resourceName.toLowerCase());
+    if (idx >= 0 && idx < pathParts.length - 1) {
+      filePath = pathParts.slice(idx + 1).join('/');
+    }
+  }
+
+  const safeRepo = resourceName
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!safeRepo) {
+    throw new Error('Unable to resolve a valid target repository name from the resource metadata.');
+  }
+  const repository = owner ? `${owner}/${safeRepo}` : safeRepo;
+  return {
+    repository,
+    filePath: filePath || 'README.md',
+    resourceName: safeRepo,
+  };
+}
+
+function parseStoredGitObjectKey(shard, objectKey, explicitResourceName = null) {
+  if (typeof objectKey === 'string' && objectKey.includes('::')) {
+    const idx = objectKey.indexOf('::');
+    const repository = objectKey.slice(0, idx);
+    const filePath = objectKey.slice(idx + 2);
+    const repoPart = repository.includes('/') ? repository.split('/').pop() || repository : repository;
+    if (LEGACY_SHARD_REPO_RE.test(repoPart)) {
+      return resolveCleanExternalGitTarget(shard.targetNamespace, filePath, explicitResourceName);
+    }
+    return { repository, filePath, resourceName: repoPart };
+  }
+  return resolveCleanExternalGitTarget(shard.targetNamespace, objectKey, explicitResourceName);
+}
+
+async function ensureGitHubRepo(targetRepo, token, fetchImpl) {
+  const repoName = targetRepo.includes('/') ? targetRepo.split('/').pop() : targetRepo;
+  if (!repoName) {
+    throw new Error(`Invalid GitHub target repository "${targetRepo}".`);
+  }
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'ATAX/1.0',
+    'Content-Type': 'application/json',
+  };
+  const inspectResp = await fetchImpl(`https://api.github.com/repos/${targetRepo}`, { method: 'GET', headers });
+  if (inspectResp.ok) return targetRepo;
+  if (inspectResp.status === 404) {
+    const createResp = await fetchImpl('https://api.github.com/user/repos', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: repoName,
+        private: true,
+        auto_init: true,
+      }),
+    });
+    if (!createResp.ok) {
+      const errText = await createResp.text().catch(() => '');
+      throw new Error(`GitHub repo create failed (HTTP ${createResp.status}) for "${targetRepo}": ${errText.slice(0, 160)}`);
+    }
+    const created = await createResp.json().catch(() => null);
+    return created?.full_name || targetRepo;
+  }
+  throw new Error(`GitHub repo lookup failed (HTTP ${inspectResp.status}) for "${targetRepo}".`);
+}
+
+async function ensureGitLabProject(targetNamespace, token, autoCreate, fetchImpl) {
+  const projectRef = encodeURIComponent(targetNamespace);
+  const headers = {
+    'PRIVATE-TOKEN': token,
+    Accept: 'application/json',
+    'User-Agent': 'ATAX/1.0',
+    'Content-Type': 'application/json',
+  };
+  const inspectResp = await fetchImpl(`https://gitlab.com/api/v4/projects/${projectRef}`, {
+    method: 'GET',
+    headers,
+  });
+  if (inspectResp.ok) {
+    const proj = await inspectResp.json();
+    return {
+      projectRef: proj?.id ? String(proj.id) : projectRef,
+      branch: proj?.default_branch || 'main',
+    };
+  }
+  if (inspectResp.status === 404 && autoCreate) {
+    const repoName = targetNamespace.includes('/')
+      ? targetNamespace.split('/').pop() || targetNamespace
+      : targetNamespace;
+    const createResp = await fetchImpl('https://gitlab.com/api/v4/projects', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: repoName,
+        path: repoName,
+        visibility: 'private',
+        initialize_with_readme: true,
+      }),
+    });
+    if (!createResp.ok) {
+      const errText = await createResp.text().catch(() => '');
+      throw new Error(`GitLab project auto-create failed (HTTP ${createResp.status}): ${errText.slice(0, 160)}`);
+    }
+    const created = await createResp.json();
+    return {
+      projectRef: created?.id ? String(created.id) : projectRef,
+      branch: created?.default_branch || 'main',
+    };
+  }
+  throw new Error(`GitLab project lookup failed (HTTP ${inspectResp.status}) for "${targetNamespace}".`);
+}
+
+async function writeGitShardObject(shard, objectKey, rawBytes, token, commitMessage, fetchImpl, explicitResourceName = null) {
+  const provider = String(shard.provider || '').trim().toLowerCase();
+  const sha256 = await sha256Hex(rawBytes);
+  const b64 = encodeBytesToBase64(rawBytes);
+  const { repository: targetRepo, filePath: targetFilePath } = parseStoredGitObjectKey(shard, objectKey, explicitResourceName);
+
+  if (provider === 'github') {
+    const resolvedRepo = await ensureGitHubRepo(targetRepo, token, fetchImpl);
+    const encodedPath = targetFilePath.split('/').map((s) => encodeURIComponent(s)).join('/');
+    const apiUrl = `https://api.github.com/repos/${resolvedRepo}/contents/${encodedPath}`;
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ATAX/1.0',
+      'Content-Type': 'application/json',
+    };
+    let existingSha;
+    const headResp = await fetchImpl(apiUrl, { method: 'GET', headers });
+    if (headResp.ok) {
+      const existing = await headResp.json();
+      existingSha = existing?.sha;
+    }
+    const putResp = await fetchImpl(apiUrl, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: commitMessage,
+        content: b64,
+        ...(existingSha ? { sha: existingSha } : {}),
+      }),
+    });
+    if (!putResp.ok) {
+      const errText = await putResp.text().catch(() => '');
+      throw new Error(`GitHub write failed (HTTP ${putResp.status}) for "${resolvedRepo}/${targetFilePath}": ${errText.slice(0, 180)}`);
+    }
+    const payload = await putResp.json();
+    return {
+      provider: 'github',
+      repository: resolvedRepo,
+      filePath: targetFilePath,
+      objectKey: `${resolvedRepo}::${targetFilePath}`,
+      sha256,
+      sizeBytes: rawBytes.byteLength,
+      commitSha: payload?.commit?.sha || payload?.content?.sha || null,
+      existed: Boolean(existingSha),
+    };
+  }
+
+  if (provider === 'gitlab') {
+    const { projectRef, branch } = await ensureGitLabProject(targetRepo, token, true, fetchImpl);
+    const encodedFile = encodeURIComponent(targetFilePath);
+    const fileUrl = `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}`;
+    const headers = {
+      'PRIVATE-TOKEN': token,
+      Accept: 'application/json',
+      'User-Agent': 'ATAX/1.0',
+      'Content-Type': 'application/json',
+    };
+    const headResp = await fetchImpl(`${fileUrl}?ref=${encodeURIComponent(branch)}`, {
+      method: 'GET',
+      headers,
+    });
+    const method = headResp.ok ? 'PUT' : 'POST';
+    const writeResp = await fetchImpl(fileUrl, {
+      method,
+      headers,
+      body: JSON.stringify({
+        branch,
+        content: b64,
+        encoding: 'base64',
+        commit_message: commitMessage,
+      }),
+    });
+    if (!writeResp.ok) {
+      const errText = await writeResp.text().catch(() => '');
+      throw new Error(`GitLab ${method} failed (HTTP ${writeResp.status}) for "${targetRepo}/${targetFilePath}": ${errText.slice(0, 180)}`);
+    }
+    const payload = await writeResp.json();
+    return {
+      provider: 'gitlab',
+      repository: targetRepo,
+      filePath: targetFilePath,
+      objectKey: `${targetRepo}::${targetFilePath}`,
+      sha256,
+      sizeBytes: rawBytes.byteLength,
+      commitSha: payload?.commit_id || payload?.file_path || null,
+      existed: method === 'PUT',
+    };
+  }
+
+  throw new Error(`Live Git transport is not implemented for provider "${provider}".`);
+}
+
+async function readGitShardObject(shard, objectKey, token, fetchImpl, explicitResourceName = null) {
+  const provider = String(shard.provider || '').trim().toLowerCase();
+  const { repository: targetRepo, filePath: targetFilePath } = parseStoredGitObjectKey(shard, objectKey, explicitResourceName);
+  if (provider === 'github') {
+    const encodedPath = targetFilePath.split('/').map((s) => encodeURIComponent(s)).join('/');
+    const apiUrl = `https://api.github.com/repos/${targetRepo}/contents/${encodedPath}`;
+    const resp = await fetchImpl(apiUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ATAX/1.0',
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`GitHub read failed (HTTP ${resp.status}) for "${targetRepo}/${targetFilePath}".`);
+    }
+    const payload = await resp.json();
+    const bytes = decodeBase64ToBytes(payload?.content || '');
+    const sha256 = await sha256Hex(bytes);
+    return { bytes, sha256, sizeBytes: bytes.byteLength, etag: payload?.sha || null };
+  }
+
+  if (provider === 'gitlab') {
+    const { projectRef, branch } = await ensureGitLabProject(targetRepo, token, false, fetchImpl);
+    const encodedFile = encodeURIComponent(targetFilePath);
+    const resp = await fetchImpl(
+      `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}?ref=${encodeURIComponent(branch)}`,
+      {
+        method: 'GET',
+        headers: {
+          'PRIVATE-TOKEN': token,
+          Accept: 'application/json',
+          'User-Agent': 'ATAX/1.0',
+        },
+      }
+    );
+    if (!resp.ok) {
+      throw new Error(`GitLab read failed (HTTP ${resp.status}) for "${targetRepo}/${targetFilePath}".`);
+    }
+    const payload = await resp.json();
+    const bytes = decodeBase64ToBytes(payload?.content || '');
+    const sha256 = await sha256Hex(bytes);
+    return { bytes, sha256, sizeBytes: bytes.byteLength, etag: payload?.blob_id || null };
+  }
+
+  throw new Error(`Live Git read is not implemented for provider "${provider}".`);
+}
+
+function isLikelyTextMime(mimeType, logicalPath) {
+  const m = String(mimeType || '').toLowerCase();
+  if (m.startsWith('text/') || m.includes('json') || m.includes('javascript') || m.includes('typescript') || m.includes('xml') || m.includes('yaml') || m.includes('svg')) {
+    return true;
+  }
+  return /\.(md|txt|json|js|mjs|cjs|ts|tsx|jsx|html|css|yml|yaml|toml|sh|py|sql|csv|xml|svg)$/i.test(String(logicalPath || ''));
+}
+
 async function loadDriveAndShards(ctx, ownerSubject) {
   let drives = await supabaseRest(
     ctx,
@@ -327,7 +711,7 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
     typeof args.content === 'string'
       ? new TextEncoder().encode(args.content)
       : typeof args.content_base64 === 'string'
-        ? new Uint8Array(Buffer.from(args.content_base64, 'base64'))
+        ? decodeBase64ToBytes(args.content_base64)
         : new Uint8Array();
   const sha256 = await sha256Hex(rawBytes);
 
@@ -382,48 +766,154 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
     ? mapLogicalPathToBackendKey({ logicalPath: args.logical_path, shard: mirrorShard })
     : null;
 
-  const now = new Date().toISOString();
-  const assetId = `hast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const protectionStatus = mirrorShard ? 'protected' : 'degraded_mirror_pending';
+  // Check if an existing non-tombstoned asset already exists at (drive_id, logical_path) so edits
+  // update in place, increment version, and propagate cleanly to mirrors instead of duplicating rows.
+  let existingAsset = null;
+  try {
+    const existingRows = await supabaseRest(
+      ctx,
+      `hydra_assets?drive_id=eq.${encodeURIComponent(drive.drive_id)}&logical_path=eq.${encodeURIComponent(args.logical_path)}&protection_status=neq.tombstoned&limit=1`
+    );
+    if (Array.isArray(existingRows) && existingRows.length > 0) {
+      existingAsset = existingRows[0];
+    }
+  } catch {
+    existingAsset = null;
+  }
 
-  await supabaseRest(ctx, 'hydra_assets', {
-    method: 'POST',
-    prefer: 'resolution=merge-duplicates,return=representation',
-    body: {
-      asset_id: assetId,
-      drive_id: drive.drive_id,
-      owner_subject: owner,
-      logical_path: args.logical_path,
-      folder_path: args.logical_path.includes('/') ? args.logical_path.slice(0, args.logical_path.lastIndexOf('/')) : '',
-      filename: args.logical_path.split('/').pop() || 'unnamed',
-      mime_type: args.mime_type || 'application/octet-stream',
-      size_bytes: rawBytes.byteLength,
-      sha256_checksum: sha256,
-      classification_category: classification.category,
-      classification_reason: classification.reason,
-      sensitivity: classification.sensitivity,
-      protection_status: protectionStatus,
-      primary_shard_id: primaryShard.shardId,
-      primary_object_key: primaryMapping.objectKey,
-      primary_verified_at: now,
-      mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
-      mirror_object_key: mirrorMapping ? mirrorMapping.objectKey : null,
-      mirror_verified_at: mirrorShard ? now : null,
-      desired_mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
-      placement_state: mirrorShard ? 'aligned' : 'unprotected',
-      placement_version: 1,
-      placement_updated_at: now,
-      version: 1,
-      metadata: {
-        via: 'capability_workflow',
-        tableName: args.table_name || null,
-        primaryDisplayUri: primaryMapping.displayUri,
-        mirrorDisplayUri: mirrorMapping ? mirrorMapping.displayUri : null,
+  const isEdit = Boolean(existingAsset);
+  const nextVersion = isEdit ? Number(existingAsset.version || 1) + 1 : 1;
+  const assetId = isEdit
+    ? existingAsset.asset_id
+    : `hast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const now = new Date().toISOString();
+  const fetchImpl = getFetchImpl(ctx);
+  const tokenMap = await resolveHydraTokenMap(ctx);
+  const primaryToken = getTokenForShard(tokenMap, primaryShard, ctx?.env);
+  const mirrorToken = getTokenForShard(tokenMap, mirrorShard, ctx?.env);
+
+  let primaryWrite = null;
+  let mirrorWrite = null;
+  let mirrorError = null;
+  const resourceName = typeof args.resource_name === 'string' && args.resource_name.trim() ? args.resource_name.trim() : null;
+
+  if (primaryShard.category === 'git' && primaryToken) {
+    const primaryTarget = resolveCleanExternalGitTarget(primaryShard.targetNamespace, primaryMapping.objectKey, resourceName);
+    primaryWrite = await writeGitShardObject(
+      primaryShard,
+      `${primaryTarget.repository}::${primaryTarget.filePath}`,
+      rawBytes,
+      primaryToken,
+      `${isEdit ? 'update' : 'save'} ${primaryTarget.filePath} (v${nextVersion})`,
+      fetchImpl,
+      resourceName
+    );
+  }
+
+  if (mirrorShard && mirrorMapping && mirrorShard.category === 'git' && mirrorToken) {
+    try {
+      const mirrorTarget = resolveCleanExternalGitTarget(mirrorShard.targetNamespace, mirrorMapping.objectKey, resourceName);
+      mirrorWrite = await writeGitShardObject(
+        mirrorShard,
+        `${mirrorTarget.repository}::${mirrorTarget.filePath}`,
+        rawBytes,
+        mirrorToken,
+        `${isEdit ? 'update' : 'save'} ${mirrorTarget.filePath} (v${nextVersion})`,
+        fetchImpl,
+        resourceName
+      );
+      if (mirrorWrite.sha256 !== sha256) {
+        throw new Error('Mirror checksum verification mismatch after replication.');
+      }
+    } catch (err) {
+      mirrorError = sanitizeTransportError(err);
+    }
+  }
+
+  const storedPrimaryObjectKey = primaryWrite?.objectKey || primaryMapping.objectKey;
+  const storedMirrorObjectKey = mirrorWrite?.objectKey || (mirrorMapping ? mirrorMapping.objectKey : null);
+  const primaryDisplayUri = primaryWrite ? `${primaryShard.provider}://${primaryWrite.repository}/${primaryWrite.filePath}` : primaryMapping.displayUri;
+  const mirrorDisplayUri = mirrorWrite
+    ? `${mirrorShard.provider}://${mirrorWrite.repository}/${mirrorWrite.filePath}`
+    : (mirrorMapping ? mirrorMapping.displayUri : null);
+
+  const mirrorReplicated = Boolean(mirrorShard && (!mirrorToken ? true : Boolean(mirrorWrite && !mirrorError)));
+  const protectionStatus = mirrorReplicated ? 'protected' : 'degraded_mirror_pending';
+  const existingMeta = existingAsset && typeof existingAsset.metadata === 'object' && existingAsset.metadata ? existingAsset.metadata : {};
+  const nextMetadata = {
+    ...existingMeta,
+    via: 'capability_workflow',
+    resourceName: resourceName || existingMeta.resourceName || null,
+    tableName: args.table_name || existingMeta.tableName || null,
+    primaryDisplayUri,
+    mirrorDisplayUri,
+    lastOperation: isEdit ? 'edit' : 'create',
+    primaryCommitSha: primaryWrite?.commitSha || existingMeta.primaryCommitSha || null,
+    mirrorCommitSha: mirrorWrite?.commitSha || (mirrorError ? existingMeta.mirrorCommitSha || null : null),
+    mirrorError: mirrorError || null,
+  };
+
+  if (isEdit) {
+    await supabaseRest(ctx, `hydra_assets?asset_id=eq.${encodeURIComponent(assetId)}`, {
+      method: 'PATCH',
+      body: {
+        mime_type: args.mime_type || existingAsset.mime_type || 'application/octet-stream',
+        size_bytes: rawBytes.byteLength,
+        sha256_checksum: sha256,
+        classification_category: classification.category,
+        classification_reason: classification.reason,
+        sensitivity: classification.sensitivity,
+        protection_status: protectionStatus,
+        primary_shard_id: primaryShard.shardId,
+        primary_object_key: storedPrimaryObjectKey,
+        primary_verified_at: now,
+        mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
+        mirror_object_key: storedMirrorObjectKey,
+        mirror_verified_at: mirrorReplicated ? now : null,
+        desired_mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
+        placement_state: mirrorReplicated ? 'aligned' : 'pending_mirror',
+        placement_updated_at: now,
+        version: nextVersion,
+        metadata: nextMetadata,
+        updated_at: now,
       },
-      created_at: now,
-      updated_at: now,
-    },
-  });
+    });
+  } else {
+    await supabaseRest(ctx, 'hydra_assets', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        asset_id: assetId,
+        drive_id: drive.drive_id,
+        owner_subject: owner,
+        logical_path: args.logical_path,
+        folder_path: args.logical_path.includes('/') ? args.logical_path.slice(0, args.logical_path.lastIndexOf('/')) : '',
+        filename: args.logical_path.split('/').pop() || 'unnamed',
+        mime_type: args.mime_type || 'application/octet-stream',
+        size_bytes: rawBytes.byteLength,
+        sha256_checksum: sha256,
+        classification_category: classification.category,
+        classification_reason: classification.reason,
+        sensitivity: classification.sensitivity,
+        protection_status: protectionStatus,
+        primary_shard_id: primaryShard.shardId,
+        primary_object_key: storedPrimaryObjectKey,
+        primary_verified_at: now,
+        mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
+        mirror_object_key: storedMirrorObjectKey,
+        mirror_verified_at: mirrorReplicated ? now : null,
+        desired_mirror_shard_id: mirrorShard ? mirrorShard.shardId : null,
+        placement_state: mirrorReplicated ? 'aligned' : 'pending_mirror',
+        placement_version: 1,
+        placement_updated_at: now,
+        version: nextVersion,
+        metadata: nextMetadata,
+        created_at: now,
+        updated_at: now,
+      },
+    });
+  }
 
   return {
     ok: true,
@@ -431,6 +921,8 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
     assetId,
     driveId: drive.drive_id,
     logicalPath: args.logical_path,
+    isEdit,
+    version: nextVersion,
     category: classification.category,
     classificationReason: classification.reason,
     sensitivity: classification.sensitivity,
@@ -440,13 +932,24 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
     primaryShard: {
       shardId: primaryShard.shardId,
       provider: primaryShard.provider,
-      displayUri: primaryMapping.displayUri,
+      repository: primaryWrite?.repository || null,
+      filePath: primaryWrite?.filePath || null,
+      objectKey: storedPrimaryObjectKey,
+      displayUri: primaryDisplayUri,
+      written: Boolean(primaryWrite),
+      commitSha: primaryWrite?.commitSha || null,
     },
     mirrorShard: mirrorShard
       ? {
           shardId: mirrorShard.shardId,
           provider: mirrorShard.provider,
-          displayUri: mirrorMapping.displayUri,
+          repository: mirrorWrite?.repository || null,
+          filePath: mirrorWrite?.filePath || null,
+          objectKey: storedMirrorObjectKey,
+          displayUri: mirrorDisplayUri,
+          replicated: Boolean(mirrorWrite && !mirrorError),
+          commitSha: mirrorWrite?.commitSha || null,
+          ...(mirrorError ? { error: mirrorError } : {}),
         }
       : null,
   };
@@ -458,7 +961,7 @@ async function hydraAssetRead(args, db, principal, rawCtx) {
     return ctx.hydraExecutor({ operation: 'read', ...args });
   }
   const owner = resolveOwnerSubject(ctx, args);
-  const { drive } = await loadDriveAndShards(ctx, owner);
+  const { drive, shards } = await loadDriveAndShards(ctx, owner);
   if (!drive) {
     throw new Error('No Hydrive is configured for this owner.');
   }
@@ -473,10 +976,64 @@ async function hydraAssetRead(args, db, principal, rawCtx) {
   if (!asset || asset.protection_status === 'tombstoned') {
     throw new Error('Hydrive asset not found.');
   }
+
+  let content = null;
+  let contentBase64 = null;
+  let readSource = 'metadata_only';
+  let checksumVerified = false;
+  let primaryReadError = null;
+
+  const primaryShard = shards.find((s) => s.shardId === asset.primary_shard_id) || null;
+  const mirrorShard = shards.find((s) => s.shardId === asset.mirror_shard_id) || null;
+  const tokenMap = await resolveHydraTokenMap(ctx);
+  const fetchImpl = getFetchImpl(ctx);
+
+  const primaryToken = getTokenForShard(tokenMap, primaryShard, ctx?.env);
+  const mirrorToken = getTokenForShard(tokenMap, mirrorShard, ctx?.env);
+
+  let loaded = null;
+  if (primaryShard?.category === 'git' && primaryToken && asset.primary_object_key) {
+    try {
+      const res = await readGitShardObject(primaryShard, asset.primary_object_key, primaryToken, fetchImpl);
+      if (!asset.sha256_checksum || res.sha256 === asset.sha256_checksum) {
+        loaded = res;
+        readSource = 'primary';
+        checksumVerified = !asset.sha256_checksum || res.sha256 === asset.sha256_checksum;
+      } else {
+        primaryReadError = 'Primary checksum mismatch; failing over to mirror.';
+      }
+    } catch (err) {
+      primaryReadError = sanitizeTransportError(err);
+    }
+  }
+
+  if (!loaded && mirrorShard?.category === 'git' && mirrorToken && asset.mirror_object_key) {
+    try {
+      const res = await readGitShardObject(mirrorShard, asset.mirror_object_key, mirrorToken, fetchImpl);
+      loaded = res;
+      readSource = 'mirror_failover';
+      checksumVerified = !asset.sha256_checksum || res.sha256 === asset.sha256_checksum;
+    } catch {
+      // Fall back to metadata-only if both shards fail to serve live bytes.
+    }
+  }
+
+  if (loaded) {
+    contentBase64 = encodeBytesToBase64(loaded.bytes);
+    if (isLikelyTextMime(asset.mime_type, asset.logical_path)) {
+      content = new TextDecoder().decode(loaded.bytes);
+    }
+  }
+
   return {
     ok: true,
     operation: 'hydra_asset_read',
     driveId: drive.drive_id,
+    readSource,
+    checksumVerified,
+    ...(primaryReadError ? { primaryReadError } : {}),
+    ...(content !== null ? { content } : {}),
+    ...(contentBase64 !== null ? { contentBase64 } : {}),
     asset: {
       assetId: asset.asset_id,
       logicalPath: asset.logical_path,
@@ -484,6 +1041,7 @@ async function hydraAssetRead(args, db, principal, rawCtx) {
       mimeType: asset.mime_type,
       sizeBytes: asset.size_bytes,
       sha256Checksum: asset.sha256_checksum,
+      version: Number(asset.version || 1),
       category: asset.classification_category,
       sensitivity: asset.sensitivity,
       protectionStatus: asset.protection_status,
@@ -638,15 +1196,142 @@ async function hydraSync(args, db, principal, rawCtx) {
   const owner = resolveOwnerSubject(ctx, args);
   const { drive, shards } = await loadDriveAndShards(ctx, owner);
   if (!drive) throw new Error('No Hydrive is configured for this owner.');
-  const independence = validateProviderIndependence(
-    shards.filter((s) => s.role === 'primary'),
-    shards.filter((s) => s.role === 'mirror')
-  );
+  const primaryShards = shards.filter((s) => s.role === 'primary');
+  const mirrorShards = shards.filter((s) => s.role === 'mirror');
+  const independence = validateProviderIndependence(primaryShards, mirrorShards);
   if (!independence.independent) {
     throw new Error(`Sync blocked by H1 Provider Independence: ${independence.violations.map((v) => v.message).join(' ')}`);
   }
-  const now = new Date().toISOString();
+
+  const startedAt = new Date().toISOString();
   const runId = `hsync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const tokenMap = await resolveHydraTokenMap(ctx);
+  const fetchImpl = getFetchImpl(ctx);
+  const shardById = new Map(shards.map((s) => [s.shardId, s]));
+
+  const assetRows = await supabaseRest(
+    ctx,
+    `hydra_assets?drive_id=eq.${encodeURIComponent(drive.drive_id)}&protection_status=neq.tombstoned&order=updated_at.desc&limit=500`
+  );
+  const assets = Array.isArray(assetRows) ? assetRows : [];
+
+  let assetsScanned = 0;
+  let assetsReplicated = 0;
+  let assetsVerified = 0;
+  let assetsFailed = 0;
+  let bytesTransferred = 0;
+  const failures = [];
+
+  for (const asset of assets) {
+    assetsScanned += 1;
+    const primaryShard = shardById.get(asset.primary_shard_id) || null;
+    if (!primaryShard || primaryShard.category !== 'git') {
+      continue;
+    }
+    const primaryToken = getTokenForShard(tokenMap, primaryShard, ctx?.env);
+    if (!primaryToken || !asset.primary_object_key) {
+      continue;
+    }
+
+    let mirrorShard = asset.mirror_shard_id ? shardById.get(asset.mirror_shard_id) || null : null;
+    if (!mirrorShard) {
+      const placement = selectDeterministicMirrorPlacement({
+        asset: {
+          logicalPath: asset.logical_path,
+          sizeBytes: Number(asset.size_bytes || 0),
+          classificationCategory: asset.classification_category || 'git',
+        },
+        category: asset.classification_category || 'git',
+        primaryShard,
+        primaryShards,
+        mirrorShards,
+      });
+      mirrorShard = placement.selectedShard;
+    }
+    const mirrorToken = getTokenForShard(tokenMap, mirrorShard, ctx?.env);
+    if (!mirrorShard || mirrorShard.category !== 'git' || !mirrorToken) {
+      continue;
+    }
+
+    const mirrorObjectKey =
+      asset.mirror_object_key ||
+      mapLogicalPathToBackendKey({ logicalPath: asset.logical_path, shard: mirrorShard }).objectKey;
+
+    try {
+      const primaryData = await readGitShardObject(primaryShard, asset.primary_object_key, primaryToken, fetchImpl);
+      let mirrorMatches = false;
+      try {
+        const mirrorData = await readGitShardObject(mirrorShard, mirrorObjectKey, mirrorToken, fetchImpl);
+        mirrorMatches = mirrorData.sha256 === primaryData.sha256;
+      } catch {
+        mirrorMatches = false;
+      }
+
+      const verifiedAt = new Date().toISOString();
+      if (!mirrorMatches) {
+        const assetResourceName = asset?.metadata?.resourceName || null;
+        const mirrorTarget = parseStoredGitObjectKey(mirrorShard, mirrorObjectKey, assetResourceName);
+        const rep = await writeGitShardObject(
+          mirrorShard,
+          `${mirrorTarget.repository}::${mirrorTarget.filePath}`,
+          primaryData.bytes,
+          mirrorToken,
+          `sync ${mirrorTarget.filePath}`,
+          fetchImpl,
+          assetResourceName
+        );
+        if (rep.sha256 !== primaryData.sha256) {
+          throw new Error('Mirror checksum mismatch after sync replication.');
+        }
+        assetsReplicated += 1;
+        bytesTransferred += primaryData.sizeBytes;
+        await supabaseRest(ctx, `hydra_assets?asset_id=eq.${encodeURIComponent(asset.asset_id)}`, {
+          method: 'PATCH',
+          body: {
+            sha256_checksum: primaryData.sha256,
+            size_bytes: primaryData.sizeBytes,
+            protection_status: 'protected',
+            primary_verified_at: verifiedAt,
+            mirror_shard_id: mirrorShard.shardId,
+            mirror_object_key: rep.objectKey,
+            mirror_verified_at: verifiedAt,
+            placement_state: 'aligned',
+            metadata: {
+              ...(asset.metadata && typeof asset.metadata === 'object' ? asset.metadata : {}),
+              mirrorDisplayUri: `${mirrorShard.provider}://${rep.repository}/${rep.filePath}`,
+              mirrorCommitSha: rep.commitSha || null,
+              mirrorError: null,
+            },
+            updated_at: verifiedAt,
+          },
+        });
+      } else {
+        assetsVerified += 1;
+        if (asset.protection_status !== 'protected' || !asset.mirror_verified_at) {
+          await supabaseRest(ctx, `hydra_assets?asset_id=eq.${encodeURIComponent(asset.asset_id)}`, {
+            method: 'PATCH',
+            body: {
+              protection_status: 'protected',
+              primary_verified_at: verifiedAt,
+              mirror_verified_at: verifiedAt,
+              placement_state: 'aligned',
+              updated_at: verifiedAt,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      assetsFailed += 1;
+      failures.push({
+        assetId: asset.asset_id,
+        logicalPath: asset.logical_path,
+        error: sanitizeTransportError(err),
+      });
+    }
+  }
+
+  const completedAt = new Date().toISOString();
+  const status = assetsFailed === 0 ? 'completed' : 'degraded';
   await supabaseRest(ctx, 'hydra_sync_runs', {
     method: 'POST',
     body: {
@@ -654,26 +1339,41 @@ async function hydraSync(args, db, principal, rawCtx) {
       drive_id: drive.drive_id,
       owner_subject: owner,
       trigger_type: args.trigger_type || 'manual',
-      status: 'completed',
+      status,
       lease_id: `lease_${runId}`,
-      assets_scanned: 0,
-      assets_replicated: 0,
-      assets_verified: 0,
-      assets_failed: 0,
-      bytes_transferred: 0,
-      started_at: now,
-      completed_at: now,
-      updated_at: now,
+      assets_scanned: assetsScanned,
+      assets_replicated: assetsReplicated,
+      assets_verified: assetsVerified,
+      assets_failed: assetsFailed,
+      bytes_transferred: bytesTransferred,
+      started_at: startedAt,
+      completed_at: completedAt,
+      updated_at: completedAt,
     },
   });
+  await supabaseRest(ctx, `hydra_drives?drive_id=eq.${encodeURIComponent(drive.drive_id)}`, {
+    method: 'PATCH',
+    body: {
+      last_sync_at: completedAt,
+      status: assetsFailed === 0 ? 'healthy' : 'degraded',
+      updated_at: completedAt,
+    },
+  }).catch(() => {});
+
   return {
     ok: true,
     operation: 'hydra_sync',
     runId,
     driveId: drive.drive_id,
     triggerType: args.trigger_type || 'manual',
-    status: 'completed',
-    completedAt: now,
+    status,
+    assetsScanned,
+    assetsReplicated,
+    assetsVerified,
+    assetsFailed,
+    bytesTransferred,
+    ...(failures.length > 0 ? { failures } : {}),
+    completedAt,
   };
 }
 
@@ -752,6 +1452,7 @@ export const hydraTools = [
       {
         drive_id: { type: 'string', maxLength: 128 },
         logical_path: { type: 'string', minLength: 1, maxLength: 1024 },
+        resource_name: { type: 'string', minLength: 1, maxLength: 128, description: 'Clean domain name of the resource/app/document (e.g. pocket-calc).' },
         content: { type: 'string' },
         content_base64: { type: 'string' },
         mime_type: { type: 'string', maxLength: 128 },

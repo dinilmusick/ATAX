@@ -23,6 +23,7 @@ export interface HydraObjectWriteInput {
   mimeType?: string;
   expectedSha256?: string;
   idempotencyKey?: string;
+  resourceName?: string;
 }
 
 export interface HydraObjectWriteResult {
@@ -405,10 +406,13 @@ export function resolveVaultTokenFromEnv(
   }
   if (norm === 'gitlab') {
     if (alias && env[`GITLAB_TOKEN_${alias}`]) return env[`GITLAB_TOKEN_${alias}`] || null;
+    if (alias && env[`FRNES_KEY_gitlab__${alias}`]) return env[`FRNES_KEY_gitlab__${alias}`] || null;
+    if (alias && env[`GITLAB_KEY_${alias}`]) return env[`GITLAB_KEY_${alias}`] || null;
     return env.GITLAB_TOKEN || null;
   }
   if (norm === 'bitbucket') {
     if (alias && env[`BITBUCKET_TOKEN_${alias}`]) return env[`BITBUCKET_TOKEN_${alias}`] || null;
+    if (alias && env[`FRNES_KEY_bitbucket__${alias}`]) return env[`FRNES_KEY_bitbucket__${alias}`] || null;
     return env.BITBUCKET_TOKEN || null;
   }
   if (norm === 'cloudflare_r2') {
@@ -417,8 +421,10 @@ export function resolveVaultTokenFromEnv(
     return env.CF_R2_SECRET_ACCESS_KEY || env.CLOUDFLARE_API_TOKEN || null;
   }
   if (norm === 'backblaze_b2') {
+    if (alias && env[`BACKBLAZE_B2_TOKEN_${alias}`]) return env[`BACKBLAZE_B2_TOKEN_${alias}`] || null;
     if (alias && env[`BACKBLAZE_B2_KEY_${alias}`]) return env[`BACKBLAZE_B2_KEY_${alias}`] || null;
-    return env.BACKBLAZE_B2_KEY || null;
+    if (alias && env[`FRNES_KEY_backblaze_b2__${alias}`]) return env[`FRNES_KEY_backblaze_b2__${alias}`] || null;
+    return env.BACKBLAZE_B2_TOKEN || env.BACKBLAZE_B2_KEY || null;
   }
   return null;
 }
@@ -460,6 +466,68 @@ export function resolveCloudflareR2CredentialsFromEnv(
   };
 }
 
+const LEGACY_SHARD_REPO_RE = /^atax[-_]?hydrive(?:[-_].*)?$/i;
+
+export function resolveCleanExternalGitTarget(
+  targetNamespace: string,
+  logicalPath: string,
+  explicitResourceName?: string | null
+): { repository: string; filePath: string; resourceName: string } {
+  const cleanNs = String(targetNamespace || '').trim().replace(/^\/+|\/+$/g, '');
+  const nsParts = cleanNs.split('/').filter(Boolean);
+  const owner = nsParts[0] || '';
+  const nsRepo = nsParts.length > 1 ? nsParts.slice(1).join('/') : '';
+  const cleanPath = String(logicalPath || '').trim().replace(/^\/+|\/+$/g, '');
+  const pathParts = cleanPath.split('/').filter(Boolean);
+
+  let resourceName = String(explicitResourceName || '').trim();
+  let filePath = cleanPath;
+
+  if (!resourceName) {
+    if (nsRepo && !LEGACY_SHARD_REPO_RE.test(nsRepo)) {
+      resourceName = nsRepo;
+    } else if (pathParts.length >= 2) {
+      // e.g. "apps/pocket-calc/README.md" -> resource "pocket-calc", file "README.md"
+      // or "pocket-calc/README.md" -> resource "pocket-calc", file "README.md"
+      const containerRoots = new Set(['apps', 'repos', 'projects', 'docs', 'documents', 'notes', 'resources', 'assets', 'files']);
+      if (containerRoots.has(pathParts[0].toLowerCase()) && pathParts.length >= 3) {
+        resourceName = pathParts[1];
+        filePath = pathParts.slice(2).join('/');
+      } else {
+        resourceName = pathParts[0];
+        filePath = pathParts.slice(1).join('/');
+      }
+    } else if (pathParts.length === 1) {
+      const base = pathParts[0].replace(/\.[^.]+$/, '');
+      resourceName = base || 'workspace-files';
+      filePath = pathParts[0];
+    }
+  } else if (pathParts.length >= 2) {
+    const idx = pathParts.findIndex((p) => p.toLowerCase() === resourceName.toLowerCase());
+    if (idx >= 0 && idx < pathParts.length - 1) {
+      filePath = pathParts.slice(idx + 1).join('/');
+    }
+  }
+
+  const safeRepo = resourceName
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!safeRepo) {
+    throw new HydraAdapterError(
+      'Unable to resolve a valid target repository name from the resource metadata.',
+      'INVALID_TARGET_NAME',
+      { retryable: false, statusCode: 400 }
+    );
+  }
+  const repository = owner ? `${owner}/${safeRepo}` : safeRepo;
+  return {
+    repository,
+    filePath: filePath || 'README.md',
+    resourceName: safeRepo,
+  };
+}
+
 export class LiveGitHydraAdapter implements HydraShardAdapter {
   readonly category = 'git' as const;
   private readonly env: Record<string, string | undefined>;
@@ -491,6 +559,63 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
     return token;
   }
 
+  private async ensureGitLabProject(
+    targetNamespace: string,
+    token: string,
+    autoCreate: boolean
+  ): Promise<{ projectRef: string; branch: string }> {
+    const projectRef = encodeURIComponent(targetNamespace);
+    const headers = {
+      'PRIVATE-TOKEN': token,
+      Accept: 'application/json',
+      'User-Agent': 'ATAX-Hydra/1.0',
+      'Content-Type': 'application/json',
+    };
+    const inspectResp = await this.fetchImpl(`https://gitlab.com/api/v4/projects/${projectRef}`, {
+      method: 'GET',
+      headers,
+    });
+    if (inspectResp.ok) {
+      const proj = (await inspectResp.json()) as { id?: number; default_branch?: string };
+      return {
+        projectRef: proj.id ? String(proj.id) : projectRef,
+        branch: proj.default_branch || 'main',
+      };
+    }
+    if (inspectResp.status === 404 && autoCreate) {
+      const repoName = targetNamespace.includes('/')
+        ? targetNamespace.split('/').pop() || targetNamespace
+        : targetNamespace;
+      const createResp = await this.fetchImpl('https://gitlab.com/api/v4/projects', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: repoName,
+          path: repoName,
+          visibility: 'private',
+          initialize_with_readme: true,
+        }),
+      });
+      if (!createResp.ok) {
+        throw new HydraAdapterError(
+          `GitLab project auto-create failed with HTTP ${createResp.status} for "${targetNamespace}".`,
+          'WRITE_FAILED',
+          { retryable: createResp.status >= 500, statusCode: createResp.status }
+        );
+      }
+      const created = (await createResp.json()) as { id?: number; default_branch?: string };
+      return {
+        projectRef: created.id ? String(created.id) : projectRef,
+        branch: created.default_branch || 'main',
+      };
+    }
+    throw new HydraAdapterError(
+      `GitLab project lookup failed with HTTP ${inspectResp.status} for "${targetNamespace}".`,
+      inspectResp.status === 404 ? 'NOT_FOUND' : 'READ_FAILED',
+      { retryable: inspectResp.status >= 500, statusCode: inspectResp.status }
+    );
+  }
+
   async writeObject(input: HydraObjectWriteInput): Promise<HydraObjectWriteResult> {
     const token = this.requireToken(input.shard);
     const mapping = mapLogicalPathToBackendKey({
@@ -499,6 +624,56 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
     });
     const sha256 = await sha256Hex(input.content);
     const provider = normalizeHydraProvider(input.shard.provider);
+    const resolvedTarget = resolveCleanExternalGitTarget(
+      input.shard.targetNamespace,
+      mapping.objectKey,
+      input.resourceName
+    );
+    const targetRepo = resolvedTarget.repository;
+    const targetFilePath = resolvedTarget.filePath;
+
+    if (provider === 'gitlab') {
+      const { projectRef, branch } = await this.ensureGitLabProject(targetRepo, token, true);
+      const encodedFile = encodeURIComponent(targetFilePath);
+      const fileUrl = `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}`;
+      const headers = {
+        'PRIVATE-TOKEN': token,
+        Accept: 'application/json',
+        'User-Agent': 'ATAX/1.0',
+        'Content-Type': 'application/json',
+      };
+      const headResp = await this.fetchImpl(`${fileUrl}?ref=${encodeURIComponent(branch)}`, {
+        method: 'GET',
+        headers,
+      });
+      const method = headResp.ok ? 'PUT' : 'POST';
+      const writeResp = await this.fetchImpl(fileUrl, {
+        method,
+        headers,
+        body: JSON.stringify({
+          branch,
+          content: encodeBytesToBase64(input.content),
+          encoding: 'base64',
+          commit_message: `${method === 'PUT' ? 'update' : 'save'} ${targetFilePath}`,
+        }),
+      });
+      if (!writeResp.ok) {
+        throw new HydraAdapterError(
+          `GitLab ${method} failed with HTTP ${writeResp.status} for "${targetRepo}/${targetFilePath}".`,
+          writeResp.status === 429 ? 'RATE_LIMITED' : 'WRITE_FAILED',
+          { retryable: writeResp.status >= 500 || writeResp.status === 429, statusCode: writeResp.status }
+        );
+      }
+      const payload = (await writeResp.json()) as { file_path?: string; branch?: string };
+      return {
+        objectKey: `${targetRepo}::${targetFilePath}`,
+        sizeBytes: input.content.byteLength,
+        sha256Checksum: sha256,
+        etag: payload.file_path || null,
+        verifiedAt: new Date().toISOString(),
+      };
+    }
+
     if (provider !== 'github') {
       throw new HydraAdapterError(
         `Live HTTP write for git provider "${provider}" requires provider transport adapter.`,
@@ -507,15 +682,15 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
       );
     }
 
-    const encodedPath = mapping.objectKey
+    const encodedPath = targetFilePath
       .split('/')
       .map((segment) => encodeURIComponent(segment))
       .join('/');
-    const apiUrl = `https://api.github.com/repos/${input.shard.targetNamespace}/contents/${encodedPath}`;
+    const apiUrl = `https://api.github.com/repos/${targetRepo}/contents/${encodedPath}`;
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'ATAX-Hydra/1.0',
+      'User-Agent': 'ATAX/1.0',
       'Content-Type': 'application/json',
     };
 
@@ -530,7 +705,7 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
       method: 'PUT',
       headers,
       body: JSON.stringify({
-        message: `hydra: sync ${mapping.objectKey}`,
+        message: `${existingSha ? 'update' : 'save'} ${targetFilePath}`,
         content: encodeBytesToBase64(input.content),
         ...(existingSha ? { sha: existingSha } : {}),
       }),
@@ -538,7 +713,7 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
 
     if (!putResp.ok) {
       throw new HydraAdapterError(
-        `GitHub write failed with HTTP ${putResp.status} for "${mapping.objectKey}".`,
+        `GitHub write failed with HTTP ${putResp.status} for "${targetRepo}/${targetFilePath}".`,
         putResp.status === 403 || putResp.status === 429 ? 'RATE_LIMITED' : 'WRITE_FAILED',
         { retryable: putResp.status >= 500 || putResp.status === 429, statusCode: putResp.status }
       );
@@ -546,7 +721,7 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
 
     const payload = (await putResp.json()) as { content?: { sha?: string } };
     return {
-      objectKey: mapping.objectKey,
+      objectKey: `${targetRepo}::${targetFilePath}`,
       sizeBytes: input.content.byteLength,
       sha256Checksum: sha256,
       etag: payload.content?.sha || null,
@@ -554,24 +729,68 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
     };
   }
 
+  private parseStoredKey(shard: HydraShardRecord, objectKey: string): { repository: string; filePath: string } {
+    if (objectKey.includes('::')) {
+      const idx = objectKey.indexOf('::');
+      return { repository: objectKey.slice(0, idx), filePath: objectKey.slice(idx + 2) };
+    }
+    const resolved = resolveCleanExternalGitTarget(shard.targetNamespace, objectKey);
+    return { repository: resolved.repository, filePath: resolved.filePath };
+  }
+
   async readObject(shard: HydraShardRecord, objectKey: string): Promise<HydraObjectReadResult> {
     const token = this.requireToken(shard);
-    const encodedPath = objectKey
+    const provider = normalizeHydraProvider(shard.provider);
+    const { repository: targetRepo, filePath: targetFilePath } = this.parseStoredKey(shard, objectKey);
+    if (provider === 'gitlab') {
+      const { projectRef, branch } = await this.ensureGitLabProject(targetRepo, token, false);
+      const encodedFile = encodeURIComponent(targetFilePath);
+      const resp = await this.fetchImpl(
+        `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}?ref=${encodeURIComponent(branch)}`,
+        {
+          method: 'GET',
+          headers: {
+            'PRIVATE-TOKEN': token,
+            Accept: 'application/json',
+            'User-Agent': 'ATAX/1.0',
+          },
+        }
+      );
+      if (!resp.ok) {
+        throw new HydraAdapterError(
+          `GitLab read failed with HTTP ${resp.status} for "${targetRepo}/${targetFilePath}".`,
+          resp.status === 404 ? 'NOT_FOUND' : 'READ_FAILED',
+          { retryable: resp.status >= 500, statusCode: resp.status }
+        );
+      }
+      const payload = (await resp.json()) as { content?: string; blob_id?: string; content_sha256?: string };
+      const content = decodeBase64ToBytes(payload.content || '');
+      const sha256 = await sha256Hex(content);
+      return {
+        objectKey,
+        content,
+        sizeBytes: content.byteLength,
+        sha256Checksum: sha256,
+        etag: payload.blob_id || payload.content_sha256 || null,
+      };
+    }
+
+    const encodedPath = targetFilePath
       .split('/')
       .map((segment) => encodeURIComponent(segment))
       .join('/');
-    const apiUrl = `https://api.github.com/repos/${shard.targetNamespace}/contents/${encodedPath}`;
+    const apiUrl = `https://api.github.com/repos/${targetRepo}/contents/${encodedPath}`;
     const resp = await this.fetchImpl(apiUrl, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'ATAX-Hydra/1.0',
+        'User-Agent': 'ATAX/1.0',
       },
     });
     if (!resp.ok) {
       throw new HydraAdapterError(
-        `GitHub read failed with HTTP ${resp.status} for "${objectKey}".`,
+        `GitHub read failed with HTTP ${resp.status} for "${targetRepo}/${targetFilePath}".`,
         resp.status === 404 ? 'NOT_FOUND' : 'READ_FAILED',
         { retryable: resp.status >= 500, statusCode: resp.status }
       );
@@ -623,15 +842,57 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
 
   async deleteObject(shard: HydraShardRecord, objectKey: string): Promise<{ deleted: boolean }> {
     const token = this.requireToken(shard);
-    const encodedPath = objectKey
+    const provider = normalizeHydraProvider(shard.provider);
+    const { repository: targetRepo, filePath: targetFilePath } = this.parseStoredKey(shard, objectKey);
+    if (provider === 'gitlab') {
+      let projectRef: string;
+      let branch: string;
+      try {
+        const proj = await this.ensureGitLabProject(targetRepo, token, false);
+        projectRef = proj.projectRef;
+        branch = proj.branch;
+      } catch (err) {
+        if (err instanceof HydraAdapterError && err.code === 'NOT_FOUND') {
+          return { deleted: false };
+        }
+        throw err;
+      }
+      const encodedFile = encodeURIComponent(targetFilePath);
+      const delResp = await this.fetchImpl(
+        `https://gitlab.com/api/v4/projects/${projectRef}/repository/files/${encodedFile}`,
+        {
+          method: 'DELETE',
+          headers: {
+            'PRIVATE-TOKEN': token,
+            Accept: 'application/json',
+            'User-Agent': 'ATAX/1.0',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            branch,
+            commit_message: `remove ${targetFilePath}`,
+          }),
+        }
+      );
+      if (delResp.status === 404) return { deleted: false };
+      if (!delResp.ok) {
+        throw new HydraAdapterError(`GitLab delete failed with HTTP ${delResp.status}.`, 'DELETE_FAILED', {
+          retryable: delResp.status >= 500,
+          statusCode: delResp.status,
+        });
+      }
+      return { deleted: true };
+    }
+
+    const encodedPath = targetFilePath
       .split('/')
       .map((segment) => encodeURIComponent(segment))
       .join('/');
-    const apiUrl = `https://api.github.com/repos/${shard.targetNamespace}/contents/${encodedPath}`;
+    const apiUrl = `https://api.github.com/repos/${targetRepo}/contents/${encodedPath}`;
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'ATAX-Hydra/1.0',
+      'User-Agent': 'ATAX/1.0',
       'Content-Type': 'application/json',
     };
     const headResp = await this.fetchImpl(apiUrl, { method: 'GET', headers });
@@ -647,7 +908,7 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
       method: 'DELETE',
       headers,
       body: JSON.stringify({
-        message: `hydra: purge ${objectKey}`,
+        message: `remove ${targetFilePath}`,
         sha: existing.sha,
       }),
     });
