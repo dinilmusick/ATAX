@@ -1588,7 +1588,7 @@ export function createCapabilityWorkflowService({
                   {
                     capability: node.capabilityId,
                     endpoint: node.endpointId,
-                    args: nodeInput,
+                    arguments: nodeInput,
                     confirmed: Boolean(confirmed || node.confirmed),
                   },
                   principal,
