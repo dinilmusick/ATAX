@@ -83,6 +83,11 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
       INFERENCE_PROVIDERS.has(account.provider)?'AI_KEY_'+account.provider.replace(/-/g,'_')+'__':
       'FRNES_KEY_'+account.provider.replace(/-/g,'_')+'__';
     resolved[prefix+account.alias]=account.token;
+    if(account.provider==='gitlab'){
+      resolved['GITLAB_TOKEN_'+account.alias]=account.token;
+    }else if(account.provider==='backblaze_b2'){
+      resolved['BACKBLAZE_B2_KEY_'+account.alias]=account.token;
+    }
     if(account.provider==='cloudflare'&&obj(account.metadata)){
       if(typeof account.metadata.user_token==='string'){
         const cfUserToken=account.metadata.user_token.trim();
