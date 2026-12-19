@@ -84,6 +84,16 @@ interface FernaActivityPayload {
   fetchedAt: string;
 }
 
+interface FernaCliEntry {
+  id: string;
+  command: string;
+  output: string;
+  ok: boolean;
+  exitCode: number;
+  dispatched?: boolean;
+  latencyMs: number;
+}
+
 interface FernaViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
@@ -118,11 +128,16 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
   const [shardLabel, setShardLabel] = useState('');
   const [shardWorkerId, setShardWorkerId] = useState('');
 
-  // Furnace Live Activity Terminal state
+  // Furnace Live Activity & CLI Terminal state
   const [activity, setActivity] = useState<FernaActivityPayload | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
   const [livePolling, setLivePolling] = useState(false);
+  const [cliLogsByFurnace, setCliLogsByFurnace] = useState<Record<string, FernaCliEntry[]>>({});
+  const [cliInput, setCliInput] = useState('');
+  const [cliRunning, setCliRunning] = useState(false);
+  const [cliHistory, setCliHistory] = useState<string[]>([]);
+  const [cliHistoryIndex, setCliHistoryIndex] = useState(-1);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -303,6 +318,84 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove Ferna Shard');
+    }
+  };
+
+  const handleRunFurnaceCli = async (rawCmd?: string) => {
+    if (!selectedFurnace || cliRunning) return;
+    const cmd = String(rawCmd ?? cliInput).trim();
+    if (!cmd) return;
+
+    if (cmd.toLowerCase() === 'clear') {
+      setCliLogsByFurnace((prev) => ({ ...prev, [selectedFurnace.id]: [] }));
+      setCliInput('');
+      return;
+    }
+
+    setCliRunning(true);
+    setCliInput('');
+    setCliHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 40));
+    setCliHistoryIndex(-1);
+
+    try {
+      const res = await fetch(`/api/ferna/furnaces/${encodeURIComponent(selectedFurnace.id)}/exec`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: cmd }),
+      });
+      const data = await res.json();
+      const entry: FernaCliEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        command: cmd,
+        output: res.ok
+          ? String(data.output || '(no output)')
+          : String(data.error || `Command failed (HTTP ${res.status})`),
+        ok: Boolean(res.ok && data.ok),
+        exitCode: typeof data.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1,
+        dispatched: Boolean(data.dispatched),
+        latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : 0,
+      };
+      setCliLogsByFurnace((prev) => ({
+        ...prev,
+        [selectedFurnace.id]: [...(prev[selectedFurnace.id] || []), entry].slice(-30),
+      }));
+      await Promise.all([loadOverview(), loadActivity(selectedFurnace.id)]);
+    } catch (err) {
+      const entry: FernaCliEntry = {
+        id: `${Date.now()}-err`,
+        command: cmd,
+        output: err instanceof Error ? err.message : 'Unable to execute Furnace command.',
+        ok: false,
+        exitCode: 1,
+        latencyMs: 0,
+      };
+      setCliLogsByFurnace((prev) => ({
+        ...prev,
+        [selectedFurnace.id]: [...(prev[selectedFurnace.id] || []), entry].slice(-30),
+      }));
+    } finally {
+      setCliRunning(false);
+    }
+  };
+
+  const handleCliKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp') {
+      if (cliHistory.length === 0) return;
+      e.preventDefault();
+      const next = Math.min(cliHistoryIndex + 1, cliHistory.length - 1);
+      setCliHistoryIndex(next);
+      setCliInput(cliHistory[next] || '');
+    } else if (e.key === 'ArrowDown') {
+      if (cliHistoryIndex <= 0) {
+        setCliHistoryIndex(-1);
+        setCliInput('');
+        return;
+      }
+      e.preventDefault();
+      const next = cliHistoryIndex - 1;
+      setCliHistoryIndex(next);
+      setCliInput(cliHistory[next] || '');
     }
   };
 
@@ -563,12 +656,12 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
                 </div>
               </div>
 
-              {/* Furnace Live Activity Terminal */}
+              {/* Furnace Live Activity & CLI Terminal */}
               <div className="flex flex-col gap-2" data-testid="ferna-activity-terminal">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-amber-300">
                     <Terminal className="w-3.5 h-3.5" />
-                    <span>Furnace Activity Console</span>
+                    <span>Furnace Activity &amp; CLI Console</span>
                     <span className="text-[var(--atax-theme-text-muted)]">
                       ({activity?.events.length ?? 0} events)
                     </span>
@@ -597,12 +690,36 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
                     </button>
                   </div>
                 </div>
-                <div className="bg-[#0B0F14] border border-slate-800 rounded-xs p-3 font-mono text-[11px] text-slate-200 min-h-[160px] max-h-[260px] overflow-y-auto flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    'help',
+                    'status',
+                    'repo',
+                    'shards',
+                    'skipo check .',
+                    'skipo inspect .',
+                    'skipo diagnose .',
+                    'skipo verify .',
+                    'skipo test .',
+                    'skipo clean . --plan',
+                  ].map((quickCmd) => (
+                    <button
+                      key={quickCmd}
+                      type="button"
+                      disabled={cliRunning}
+                      onClick={() => void handleRunFurnaceCli(quickCmd)}
+                      className="px-2 py-0.5 text-[10px] font-mono border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)] hover:border-amber-400 hover:text-amber-200 rounded-xs cursor-pointer"
+                    >
+                      {quickCmd}
+                    </button>
+                  ))}
+                </div>
+                <div className="bg-[#0B0F14] border border-slate-800 rounded-xs p-3 font-mono text-[11px] text-slate-200 min-h-[170px] max-h-[280px] overflow-y-auto flex flex-col gap-1.5">
                   {activityError ? (
                     <div className="text-rose-400">{activityError}</div>
                   ) : !activity || activity.events.length === 0 ? (
                     <div className="text-slate-400">
-                      [furnace@{selectedFurnace.slug}] Ready — waiting for repo checkouts, shard updates, or remote worker activity.
+                      [furnace@{selectedFurnace.slug}] Ready — waiting for repo checkouts, shard updates, Skipo CLI runs, or remote worker activity.
                     </div>
                   ) : (
                     activity.events.map((ev) => {
@@ -624,7 +741,55 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
                       );
                     })
                   )}
+                  {(cliLogsByFurnace[selectedFurnace.id] || []).length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-slate-800 flex flex-col gap-2">
+                      {(cliLogsByFurnace[selectedFurnace.id] || []).map((entry) => (
+                        <div key={entry.id} className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-amber-300 break-all">
+                              <span className="text-emerald-400">furnace@{selectedFurnace.slug}:~$</span> {entry.command}
+                            </span>
+                            <span className={`text-[10px] shrink-0 ${entry.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {entry.dispatched ? 'queued' : `exit ${entry.exitCode}`} · {entry.latencyMs}ms
+                            </span>
+                          </div>
+                          <pre className={`whitespace-pre-wrap break-words text-[11px] leading-relaxed ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>
+                            {entry.output}
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRunFurnaceCli();
+                  }}
+                  className="flex items-center gap-2 bg-[#0B0F14] border border-slate-800 focus-within:border-amber-400 rounded-xs px-3 py-2"
+                >
+                  <span className="font-mono text-xs text-amber-400 shrink-0">
+                    furnace@{selectedFurnace.slug}:~$
+                  </span>
+                  <input
+                    type="text"
+                    value={cliInput}
+                    onChange={(e) => setCliInput(e.target.value)}
+                    onKeyDown={handleCliKeyDown}
+                    disabled={cliRunning}
+                    placeholder="help | status | repo | skipo check . | skipo verify ."
+                    data-testid="ferna-cli-input"
+                    className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={cliRunning || !cliInput.trim()}
+                    data-testid="ferna-cli-run-btn"
+                    className="px-2.5 py-1 text-[11px] font-mono uppercase bg-amber-400 text-[#140D0B] font-semibold rounded-xs disabled:opacity-40 cursor-pointer"
+                  >
+                    {cliRunning ? 'Running...' : 'Run'}
+                  </button>
+                </form>
               </div>
 
               {/* Attached Ferna Shards */}
