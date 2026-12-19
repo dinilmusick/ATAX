@@ -803,13 +803,25 @@ test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-
   const nowMs = Date.parse('2026-12-10T10:34:24.000Z');
   const macMiniHeartbeat = '2026-12-10T08:56:01.511+00:00'; // ~5903s ago
 
-  const eventDrivenCheck = isLocalComputeWorkerOnline(
+  const defaultStaleCheck = isLocalComputeWorkerOnline(
     {
       status: 'idle',
       last_heartbeat_at: macMiniHeartbeat,
       metadata: { eventDriven: true },
     },
     nowMs
+  );
+  assert.equal(defaultStaleCheck.online, false);
+  assert.ok((defaultStaleCheck.heartbeatAgeSeconds ?? 0) > 5000);
+
+  const eventDrivenCheck = isLocalComputeWorkerOnline(
+    {
+      status: 'idle',
+      last_heartbeat_at: macMiniHeartbeat,
+      metadata: { eventDriven: true },
+    },
+    nowMs,
+    null
   );
   assert.equal(eventDrivenCheck.online, true);
   assert.ok((eventDrivenCheck.heartbeatAgeSeconds ?? 0) > 5000);
