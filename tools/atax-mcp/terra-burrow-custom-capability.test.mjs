@@ -6,26 +6,19 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-test('inspect custom capability wiring', () => {
-  const worker = fs.readFileSync(path.join(__dirname, 'worker.mjs'), 'utf8').split('\n');
-  for (let i = 50; i < worker.length; i++) {
-    if (/createCapabilityWorkflowService|createWorkflowService|listCustomCapabilities|invokeCustomEndpoint/.test(worker[i])) {
-      console.log(`[DIAG] === worker.mjs:${i + 1} ===`);
-      for (let j = Math.max(0, i - 3); j < Math.min(worker.length, i + 45); j++) {
-        console.log(`[DIAG] W${j + 1}: ${worker[j]}`);
-      }
-      i += 45;
-    }
-  }
+test('inspect loadCustomCapabilities and invoke endpoint', () => {
   const svc = fs.readFileSync(path.join(__dirname, 'capability-workflow-service.mjs'), 'utf8').split('\n');
-  for (let i = 0; i < svc.length; i++) {
-    if (/listCustomCapabilities|invokeCustomEndpoint|loadCustom/.test(svc[i])) {
-      console.log(`[DIAG] === svc.mjs:${i + 1} ===`);
-      for (let j = Math.max(0, i - 2); j < Math.min(svc.length, i + 25); j++) {
-        console.log(`[DIAG] S${j + 1}: ${svc[j]}`);
+  for (let j = 530; j < 580; j++) {
+    console.log(`[DIAG2] S${j + 1}: ${svc[j]}`);
+  }
+  const ct = fs.readFileSync(path.join(__dirname, 'capability-tools.mjs'), 'utf8').split('\n');
+  for (let i = 0; i < ct.length; i++) {
+    if (/atax_capability_endpoint_invoke/.test(ct[i])) {
+      for (let j = Math.max(0, i - 2); j < Math.min(ct.length, i + 55); j++) {
+        console.log(`[DIAG2] C${j + 1}: ${ct[j]}`);
       }
-      i += 25;
+      break;
     }
   }
-  assert.fail('diag_done');
+  assert.fail('diag2_done');
 });
