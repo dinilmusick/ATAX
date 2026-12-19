@@ -2,8 +2,10 @@ import nacl from './vendor/sealed-box.mjs';
 
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
+const MIN_POOL_RETENTION_HOURS = 168;
 const DEFAULT_POOL_TTL_HOURS = 168;
 const MAX_POOL_TTL_HOURS = 720;
+const MIN_POOL_PR_RUNS_BEFORE_DELETE = 2000;
 const NAME_SAFE = /^[A-Za-z0-9_.-]{1,100}$/;
 
 const POOL_WORKFLOW = [
@@ -211,7 +213,36 @@ export function resolvePoolTtlHours(env = {}, requestedHours = undefined) {
   if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_POOL_TTL_HOURS) {
     throw new Error(`FMRL pool TTL hours must be > 0 and <= ${MAX_POOL_TTL_HOURS}`);
   }
-  return parsed;
+  return Math.max(MIN_POOL_RETENTION_HOURS, parsed);
+}
+
+export function isFmrlPoolEligibleForDeletion(pool = {}, nowMs = Date.now()) {
+  const createdAtRaw = pool?.created_at ?? pool?.createdAt ?? null;
+  const createdAtMs = typeof createdAtRaw === 'number' ? createdAtRaw : Date.parse(String(createdAtRaw || ''));
+  const ageHours = Number.isFinite(createdAtMs) ? Math.max(0, (nowMs - createdAtMs) / (60 * 60 * 1000)) : 0;
+  const prRunCountRaw =
+    pool?.pr_run_count ??
+    pool?.run_count ??
+    pool?.total_runs ??
+    pool?.dispatch_count ??
+    0;
+  const prRunCount = Number.isFinite(Number(prRunCountRaw)) ? Math.max(0, Number(prRunCountRaw)) : 0;
+  const ageSatisfied = ageHours >= MIN_POOL_RETENTION_HOURS;
+  const runsSatisfied = prRunCount >= MIN_POOL_PR_RUNS_BEFORE_DELETE;
+  const eligible = ageSatisfied && runsSatisfied;
+  const reason = eligible
+    ? 'eligible_for_deletion'
+    : !ageSatisfied
+      ? `retained_under_min_age (${ageHours.toFixed(1)}h < ${MIN_POOL_RETENTION_HOURS}h)`
+      : `retained_under_min_pr_runs (${prRunCount} < ${MIN_POOL_PR_RUNS_BEFORE_DELETE})`;
+  return {
+    eligible,
+    ageHours,
+    minRetentionHours: MIN_POOL_RETENTION_HOURS,
+    prRunCount,
+    minPrRuns: MIN_POOL_PR_RUNS_BEFORE_DELETE,
+    reason,
+  };
 }
 
 export async function workflowDigestHex(content = POOL_WORKFLOW) {
@@ -392,13 +423,27 @@ export async function ensureGithubFmrlPool({
     (leased?.status === 'expired' || leased?.status === 'abandoned' || leased?.status === 'failed' || leased?.status === 'incompatible') &&
     leased.repository_full_name
   ) {
-    await retirePoolWith404({
-      db,
-      fetcher,
-      repositoryFullName: leased.repository_full_name,
-      poolId: leased.pool_id,
-      token: selected.token,
-    });
+    const deletionGate = isFmrlPoolEligibleForDeletion(leased);
+    if (deletionGate.eligible) {
+      await retirePoolWith404({
+        db,
+        fetcher,
+        repositoryFullName: leased.repository_full_name,
+        poolId: leased.pool_id,
+        token: selected.token,
+      });
+    } else if (leased.status === 'expired') {
+      // Keep reusing the existing FMRL public repo until BOTH >= 7 days old AND >= 2000 PR runs.
+      if (cloneToken) {
+        await secretWriter(fetcher, leased.repository_full_name, selected.token, 'FMRL_PRIVATE_REPO_TOKEN', cloneToken);
+      }
+      return {
+        ...leased,
+        status: 'active',
+        retention_extended: true,
+        retention_gate: deletionGate,
+      };
+    }
   }
 
   const identity = await gh(fetcher, API + '/user', selected.token);
@@ -436,7 +481,7 @@ export async function ensureGithubFmrlPool({
   }
 }
 
-export async function releaseGithubFmrlPool({ db, fetcher, selected, poolId, requestId, repositoryFullName, outcome, checkoutCleaned }) {
+export async function releaseGithubFmrlPool({ db, fetcher, selected, poolId, requestId, repositoryFullName, outcome, checkoutCleaned, nowMs = Date.now() }) {
   const released = await db.rpc('atax_fmrl_pool_release_v1', {
     pool_id_in: poolId,
     request_id_in: requestId,
@@ -444,6 +489,15 @@ export async function releaseGithubFmrlPool({ db, fetcher, selected, poolId, req
     checkout_cleaned_in: checkoutCleaned,
   });
   if (released?.status === 'retiring' && repositoryFullName) {
+    const deletionGate = isFmrlPoolEligibleForDeletion(released, nowMs);
+    if (!deletionGate.eligible) {
+      return {
+        ...released,
+        status: 'retained',
+        deletion_deferred: true,
+        retention_gate: deletionGate,
+      };
+    }
     await retirePoolWith404({
       db,
       fetcher,
@@ -451,19 +505,29 @@ export async function releaseGithubFmrlPool({ db, fetcher, selected, poolId, req
       poolId,
       token: selected.token,
     });
-    return { ...released, status: 'retired', cleanup_verified: true };
+    return { ...released, status: 'retired', cleanup_verified: true, retention_gate: deletionGate };
   }
   return released;
 }
 
-export async function cleanupExpiredGithubFmrlPools({ db, fetcher, selected }) {
+export async function cleanupExpiredGithubFmrlPools({ db, fetcher, selected, nowMs = Date.now() }) {
   const candidates = await db.rpc('atax_fmrl_pool_cleanup_candidates_v1', {
     provider_in: 'github',
     account_alias_in: selected.alias,
   });
   const deleted = [];
+  const retained = [];
   const failed = [];
   for (const item of Array.isArray(candidates) ? candidates : []) {
+    const deletionGate = isFmrlPoolEligibleForDeletion(item, nowMs);
+    if (!deletionGate.eligible) {
+      retained.push({
+        pool_id: item.pool_id,
+        repository: item.repository_full_name,
+        ...deletionGate,
+      });
+      continue;
+    }
     try {
       await retirePoolWith404({
         db,
@@ -480,7 +544,7 @@ export async function cleanupExpiredGithubFmrlPools({ db, fetcher, selected }) {
   if (failed.length > 0) {
     throw new Error('FMRL pool cleanup verification failed: ' + failed.map((f) => `${f.repository} (${f.error})`).join(', '));
   }
-  return { deleted, failed };
+  return { deleted, retained, failed };
 }
 
 export async function configureGithubFmrlRun({
@@ -532,8 +596,10 @@ export async function configureGithubFmrlRun({
 
 export const fmrlPoolConstants = {
   POOL_TTL_HOURS: DEFAULT_POOL_TTL_HOURS,
+  MIN_POOL_RETENTION_HOURS,
   DEFAULT_POOL_TTL_HOURS,
   MAX_POOL_TTL_HOURS,
+  MIN_POOL_PR_RUNS_BEFORE_DELETE,
   WORKFLOW_PATH,
   POOL_WORKFLOW,
 };
