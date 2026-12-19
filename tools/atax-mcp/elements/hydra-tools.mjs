@@ -67,10 +67,13 @@ function getSupabaseConfig(ctx) {
 
 async function supabaseRest(ctx, path, { method = 'GET', body = undefined, prefer = null } = {}) {
   if (ctx?.db && typeof ctx.db.request === 'function') {
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (prefer) headers.Prefer = prefer;
     return ctx.db.request(path, {
       method,
-      body,
-      headers: prefer ? { Prefer: prefer } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
   }
   const { url, key } = getSupabaseConfig(ctx);
