@@ -3436,7 +3436,7 @@ export function createSubstrateService(
       const { online, heartbeatAgeSeconds } = isLocalComputeWorkerOnline(
         row,
         now,
-        options.staleAfterSeconds ?? 120
+        options.staleAfterSeconds === undefined ? 120 : options.staleAfterSeconds
       );
       return {
         worker_id: String(row.worker_id || ''),
