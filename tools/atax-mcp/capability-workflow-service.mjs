@@ -1478,6 +1478,7 @@ export function createCapabilityWorkflowService({
         }
 
         if (!handledRemotely) {
+          const nodeExecutionBudgetMs = Number.isFinite(nodeTimeout) ? nodeTimeout : 60000;
           const invokeWorkflowNodeTool = async (toolName, toolArgs = {}) => {
             const raw = await invokeTool(
               toolName,
@@ -1996,7 +1997,7 @@ export function createCapabilityWorkflowService({
                 dispatched_account: dispatch?.dispatched_account || dispatch?.dispatchedAccount || accountAlias,
               };
               let status = null;
-              const maxPolls = Math.max(1, Math.min(30, Math.floor((nodeTimeout - 4000) / 2000)));
+              const maxPolls = Math.max(1, Math.min(30, Math.floor((nodeExecutionBudgetMs - 4000) / 2000)));
               for (let poll = 0; poll < maxPolls; poll += 1) {
                 status = await invokeWorkflowNodeTool('atax_fmrl_get_status', statusInput);
                 const state = String(status?.state || status?.status || '').toLowerCase();
@@ -2040,10 +2041,10 @@ export function createCapabilityWorkflowService({
             output = redactSecretFields({
               ...rawFernaResult,
               nodeKind: FERNA_FURNACE_NODE_KIND,
-              furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
+              furnaceId: rawFernaResult?.furnaceId || rawFernaResult?.furnace?.id || rawFernaResult?.id || furnaceId || furnaceName,
               operation: runtimeOp,
               furnaceOutput: {
-                furnaceId: rawFernaResult?.furnaceId || furnaceId || furnaceName,
+                furnaceId: rawFernaResult?.furnaceId || rawFernaResult?.furnace?.id || rawFernaResult?.id || furnaceId || furnaceName,
                 artifactRef: rawFernaResult?.artifactRef || null,
                 repoRef: rawFernaResult?.repoRef || repoUrl || null,
                 attachedAsset,
@@ -2133,7 +2134,7 @@ export function createCapabilityWorkflowService({
                 account,
                 project_name: projectName,
               });
-              const maxPolls = Math.max(1, Math.min(20, Math.floor((nodeTimeout - 4000) / 3000)));
+              const maxPolls = Math.max(1, Math.min(20, Math.floor((nodeExecutionBudgetMs - 4000) / 3000)));
               let stageStatus = String(pagesStatus?.latest_deployment?.latest_stage?.status || pagesStatus?.latestDeployment?.latestStage?.status || '').toLowerCase();
               for (let poll = 0; poll < maxPolls && stageStatus !== 'success'; poll += 1) {
                 if (stageStatus === 'failed' || stageStatus === 'failure' || stageStatus === 'canceled' || stageStatus === 'cancelled') break;
