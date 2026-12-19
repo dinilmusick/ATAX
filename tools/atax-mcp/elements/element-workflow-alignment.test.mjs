@@ -215,6 +215,54 @@ test('Terra adapter validates schemas, linkMode, endpointPath, appUrl, and rejec
   assert.match(leakedSecret.errors.join(' '), /credential|secret/i);
 });
 
+test('Ferna and Terra adapters fail closed instead of fabricating successful execution', async () => {
+  await assert.rejects(
+    () => executeFernaWorkflowNode({
+      node: {
+        id: 'ferna_missing_executor',
+        kind: FERNA_FURNACE_NODE_KIND,
+        operation: 'build',
+        furnaceId: 'furnace-1',
+        stackProfile: 'node_ts',
+        repoUrl: 'https://github.com/dinilmusick/ATAX',
+      },
+      nodeInput: {
+        repoUrl: 'https://github.com/dinilmusick/ATAX',
+        repoBranch: 'main',
+        command: 'npm run build',
+      },
+      redactSecrets: redactSecretFields,
+    }),
+    (error) => error?.code === 'FERNA_EXECUTOR_UNAVAILABLE',
+  );
+
+  await assert.rejects(
+    () => executeTerraWorkflowNode({
+      node: {
+        id: 'terra_missing_executor',
+        kind: TERRA_BURROW_NODE_KIND,
+        operation: 'deploy',
+        burrowId: 'burrow-1',
+      },
+      nodeInput: { coreRepoUrl: 'https://github.com/dinilmusick/ATAX' },
+      redactSecrets: redactSecretFields,
+    }),
+    (error) => error?.code === 'TERRA_DEPLOY_EXECUTOR_UNAVAILABLE',
+  );
+
+  const inspected = await executeTerraWorkflowNode({
+    node: {
+      id: 'terra_inspect_without_status',
+      kind: TERRA_BURROW_NODE_KIND,
+      operation: 'inspect',
+      burrowId: 'burrow-1',
+    },
+    invokeTool: async () => ({ ok: true, burrowId: 'burrow-1' }),
+    redactSecrets: redactSecretFields,
+  });
+  assert.equal(inspected.terraDeployment.status, 'unknown');
+});
+
 test('Typed port compatibility validates cross-module edges across Hydra, Ferna, and Terra', () => {
   const hydraRepo = {
     id: 'h_repo',
