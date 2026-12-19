@@ -68,6 +68,12 @@ export async function dispatchFernaRequest(
       return { status: 201, body: { shard } };
     }
 
+    const furnaceActivityMatch = path.match(/^\/api\/ferna\/furnaces\/([^/]+)\/activity$/);
+    if (furnaceActivityMatch && method === 'GET') {
+      const activity = await runtime.service.getFurnaceActivity(decodeURIComponent(furnaceActivityMatch[1]));
+      return { status: 200, body: activity };
+    }
+
     const furnaceMatch = path.match(/^\/api\/ferna\/furnaces\/([^/]+)$/);
     if (furnaceMatch) {
       const furnaceId = decodeURIComponent(furnaceMatch[1]);
