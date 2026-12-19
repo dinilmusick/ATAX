@@ -537,35 +537,81 @@ export function createCapabilityWorkflowService({
     try {
       const rows = await db.rpc('atax_mcp_capabilities_search_v1', {
         query_in: query || null,
-        limit_in: 100,
       });
       if (!Array.isArray(rows)) return [];
-      return rows.map((row) => ({
-        id: row.id || row.slug,
-        slug: row.slug || row.id,
-        category: 'custom',
-        name: row.name || row.slug,
-        description: String(row.description || '').slice(0, 280),
-        status: row.status || 'active',
-        endpoints: Array.isArray(row.endpoints)
-          ? row.endpoints.map((ep) => ({
-              id: ep.id || ep.slug,
-              slug: ep.slug || ep.id,
-              capabilityId: row.id || row.slug,
-              capabilitySlug: row.slug || row.id,
-              category: 'custom',
-              name: ep.name || ep.slug,
-              description: String(ep.description || '').slice(0, 280),
-              scope: ep.scope || 'atax:write',
-              sideEffect: ep.side_effect || ep.sideEffect || 'write',
-              confirmationRequired: Boolean(ep.confirmation_required ?? ep.confirmationRequired),
-              status: ep.status || row.status || 'active',
-              executionKind: ep.execution_kind || ep.executionKind || 'api',
-              inputSchema: ep.input_schema || ep.inputSchema || { type: 'object', properties: {} },
-              outputSchema: ep.output_schema || ep.outputSchema || { type: 'object' },
-            }))
-          : [],
-      }));
+      const endpointsByCapId = new Map();
+      const missingEndpointCaps = rows.filter(
+        (row) => !Array.isArray(row?.endpoints) && Number(row?.endpoint_count ?? 0) > 0
+      );
+      if (missingEndpointCaps.length > 0 && typeof db.request === 'function') {
+        try {
+          const epRows = await db.request('capability_endpoints?select=*&order=slug.asc');
+          if (Array.isArray(epRows)) {
+            for (const ep of epRows) {
+              if (!ep || !ep.capability_id) continue;
+              if (ep.endpoint_role === 'definition' && (!ep.execution_kind || ep.execution_kind === 'none')) continue;
+              const list = endpointsByCapId.get(ep.capability_id) || [];
+              list.push(ep);
+              endpointsByCapId.set(ep.capability_id, list);
+            }
+          }
+        } catch {
+          // Fall back to per-capability resolve below if direct table query is unavailable.
+        }
+      }
+      if (missingEndpointCaps.length > 0 && endpointsByCapId.size === 0) {
+        const resolvedList = await Promise.all(
+          missingEndpointCaps.slice(0, 25).map(async (row) => {
+            try {
+              const res = await db.rpc('atax_mcp_capability_resolve_v1', {
+                slug_or_id_in: row.slug || row.id,
+              });
+              const eps = Array.isArray(res?.endpoints)
+                ? res.endpoints.filter(
+                    (ep) => !(ep?.endpoint_role === 'definition' && (!ep?.execution_kind || ep.execution_kind === 'none'))
+                  )
+                : [];
+              return { capId: row.id || row.slug, eps };
+            } catch {
+              return { capId: row.id || row.slug, eps: [] };
+            }
+          })
+        );
+        for (const item of resolvedList) {
+          if (item.eps.length > 0) endpointsByCapId.set(item.capId, item.eps);
+        }
+      }
+      return rows.map((row) => {
+        const rawEndpoints = Array.isArray(row.endpoints)
+          ? row.endpoints
+          : (endpointsByCapId.get(row.id) || endpointsByCapId.get(row.slug) || []);
+        return {
+          id: row.id || row.slug,
+          slug: row.slug || row.id,
+          category: 'custom',
+          name: row.name || row.slug,
+          description: String(row.description || '').slice(0, 280),
+          status: row.status || 'active',
+          endpoints: rawEndpoints.map((ep) => ({
+            id: ep.id || ep.slug,
+            slug: ep.slug || ep.id,
+            capabilityId: row.id || row.slug,
+            capabilitySlug: row.slug || row.id,
+            category: 'custom',
+            name: ep.name || ep.slug,
+            description: String(ep.description || '').slice(0, 280),
+            scope: ep.scope || 'atax:write',
+            sideEffect: ep.side_effect || ep.sideEffect || 'write',
+            confirmationRequired: Boolean(ep.confirmation_required ?? ep.confirmationRequired),
+            status: ep.status || row.status || 'active',
+            executionKind: ep.execution_kind || ep.executionKind || 'api',
+            method: ep.method || null,
+            urlTemplate: ep.url_template || ep.urlTemplate || null,
+            inputSchema: ep.input_schema || ep.inputSchema || { type: 'object', properties: {} },
+            outputSchema: ep.output_schema || ep.outputSchema || { type: 'object' },
+          })),
+        };
+      });
     } catch {
       return [];
     }
