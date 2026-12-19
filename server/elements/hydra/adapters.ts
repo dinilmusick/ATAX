@@ -466,7 +466,7 @@ export function resolveCloudflareR2CredentialsFromEnv(
   };
 }
 
-const FORBIDDEN_EXTERNAL_BRAND_RE = /\b(hydra|hydrive)\b|atax[-_]?hydr(a|ive)/i;
+const LEGACY_SHARD_REPO_RE = /^atax[-_]?hydrive(?:[-_].*)?$/i;
 
 export function resolveCleanExternalGitTarget(
   targetNamespace: string,
@@ -484,7 +484,7 @@ export function resolveCleanExternalGitTarget(
   let filePath = cleanPath;
 
   if (!resourceName) {
-    if (nsRepo && !FORBIDDEN_EXTERNAL_BRAND_RE.test(nsRepo)) {
+    if (nsRepo && !LEGACY_SHARD_REPO_RE.test(nsRepo)) {
       resourceName = nsRepo;
     } else if (pathParts.length >= 2) {
       // e.g. "apps/pocket-calc/README.md" -> resource "pocket-calc", file "README.md"
@@ -513,10 +513,10 @@ export function resolveCleanExternalGitTarget(
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (!safeRepo || FORBIDDEN_EXTERNAL_BRAND_RE.test(safeRepo)) {
+  if (!safeRepo) {
     throw new HydraAdapterError(
-      `Refused external storage target "${safeRepo || resourceName}": external resource repositories must use the resource's own name and never include "hydra" or "hydrive".`,
-      'FORBIDDEN_EXTERNAL_NAME',
+      'Unable to resolve a valid target repository name from the resource metadata.',
+      'INVALID_TARGET_NAME',
       { retryable: false, statusCode: 400 }
     );
   }
