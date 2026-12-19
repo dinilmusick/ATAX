@@ -324,7 +324,40 @@ export interface FernaActivityPayload {
   fetchedAt: string;
 }
 
+export interface FernaExecResult {
+  ok: boolean;
+  command: string;
+  exitCode: number;
+  output: string;
+  dispatched?: boolean;
+  jobId?: string | null;
+  workerId?: string | null;
+  latencyMs: number;
+  executedAt: string;
+  furnace: FernaFurnaceRecord;
+}
+
 const FERNA_ACTIVITY_LIMIT = 50;
+
+const SKIPO_ALLOWED_SUBCOMMANDS = new Set([
+  'inspect',
+  'check',
+  'diagnose',
+  'plan',
+  'verify',
+  'test',
+  'sync',
+  'update',
+  'repair',
+  'clean',
+  'auth',
+  'workspacemenu',
+  'add',
+  'adopt',
+  'create',
+]);
+
+const SHELL_UNSAFE_PATTERN = /[;&|`$<>\\\r\n]/;
 
 function appendFernaActivity(
   metadata: Record<string, unknown> | undefined,
@@ -711,6 +744,223 @@ export class FernaService {
       shardCount: shards.length,
       events: events.slice(-FERNA_ACTIVITY_LIMIT),
       fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  async execCommand(furnaceId: string, commandRaw: string): Promise<FernaExecResult> {
+    const command = String(commandRaw || '').trim();
+    if (!command) {
+      throw new FernaServiceError('Command is required.', 400, 'EMPTY_COMMAND');
+    }
+    const existing = await this.repo.getFurnace(furnaceId);
+    if (!existing) throw new FernaServiceError(`Furnace "${furnaceId}" not found.`, 404, 'FURNACE_NOT_FOUND');
+
+    const start = Date.now();
+    const executedAt = new Date().toISOString();
+    const lower = command.toLowerCase();
+
+    let ok = true;
+    let exitCode = 0;
+    let output = '';
+    let dispatched = false;
+    let jobId: string | null = null;
+    let workerId: string | null = null;
+    let latestFurnace: FernaFurnaceRecord | null = null;
+
+    if (lower === 'help' || lower === '?') {
+      output = [
+        `Furnace CLI — ${existing.name} (${existing.slug})`,
+        'Built-in Furnace commands:',
+        '  status | info                         Show Furnace stack, loaded repo & shards',
+        '  repo                                  Show currently loaded repository and branch',
+        '  repo checkout <url> [branch]          Load/swap the active repository on this Furnace',
+        '  repo detach                           Detach the currently loaded repository',
+        '  shards                                List attached CI, container, and worker shards',
+        '  activity | logs                       Print recent Furnace activity events',
+        'Skipo maintenance CLI (dispatched to attached ATAX Remote worker when available):',
+        '  skipo inspect .                       Inspect Skipo planes, capabilities & wiring',
+        '  skipo check . [--json|--human]        Read-only policy, semantic, lint & typecheck report',
+        '  skipo diagnose .                      Diagnose architectural drift',
+        '  skipo plan .                          Compute upgrade/reconciliation plan',
+        '  skipo verify .                        Verify canonical Skipo compliance',
+        '  skipo test .                          Run Skipo test suite',
+        '  skipo sync . | skipo update .         Sync dependencies or update canonical shell',
+        '  skipo repair [shell|auth|workspace|main] . [--plan]',
+        '  skipo clean . --plan                  Preview cleanup plan without editing files',
+      ].join('\n');
+    } else if (lower === 'status' || lower === 'info') {
+      const shards = await this.repo.listShardsForFurnace(furnaceId);
+      output = [
+        `Furnace:      ${existing.name} (${existing.slug})`,
+        `Status:       ${existing.status}`,
+        `Stack:        ${existing.stackProfile}${existing.language ? ` · ${existing.language}` : ''}${existing.framework ? ` · ${existing.framework}` : ''}`,
+        `Loaded Repo:  ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(none loaded)'}`,
+        `Shards:       ${shards.length} (${shards.map((s) => `${s.category}:${s.provider}${s.remoteWorkerId ? `[${s.remoteWorkerId}]` : ''}`).join(', ') || 'none'})`,
+      ].join('\n');
+    } else if (lower === 'repo') {
+      output = existing.attachedRepoUrl
+        ? `Loaded Repository: ${existing.attachedRepoUrl}\nBranch:            ${existing.attachedRepoBranch || 'main'}`
+        : 'No repository currently loaded. Use `repo checkout <url> [branch]` to load one.';
+    } else if (/^repo\s+(?:checkout|swap)\s+/i.test(command)) {
+      const parts = command.split(/\s+/);
+      const repoUrl = parts[2] || '';
+      const repoBranch = parts[3] || 'main';
+      if (!repoUrl) {
+        ok = false;
+        exitCode = 1;
+        output = 'Usage: repo checkout <url> [branch]';
+      } else {
+        latestFurnace = await this.updateFurnace(furnaceId, {
+          attachedRepoUrl: repoUrl,
+          attachedRepoBranch: repoBranch,
+        });
+        output = `Checked out ${repoUrl} @ ${repoBranch} on Furnace "${existing.name}".`;
+      }
+    } else if (lower === 'repo detach') {
+      latestFurnace = await this.updateFurnace(furnaceId, {
+        attachedRepoUrl: null,
+        attachedRepoBranch: 'main',
+      });
+      output = `Detached active repository from Furnace "${existing.name}".`;
+    } else if (lower === 'shards') {
+      const shards = await this.repo.listShardsForFurnace(furnaceId);
+      if (shards.length === 0) {
+        output = 'No shards attached to this Furnace yet.';
+      } else {
+        output = shards
+          .map(
+            (s) =>
+              `- [${s.category}] ${s.label || s.provider} (${s.provider}${s.remoteWorkerId ? ` · worker:${s.remoteWorkerId}` : ''}) · ${s.healthStatus}`
+          )
+          .join('\n');
+      }
+    } else if (lower === 'activity' || lower === 'logs') {
+      const act = await this.getFurnaceActivity(furnaceId);
+      output =
+        act.events.length === 0
+          ? 'No activity recorded yet.'
+          : act.events
+              .slice(-15)
+              .map((ev) => `${ev.timestamp} [${ev.source}] ${ev.message}`)
+              .join('\n');
+    } else if (/^skipo(\s+|$)/i.test(command)) {
+      if (SHELL_UNSAFE_PATTERN.test(command)) {
+        ok = false;
+        exitCode = 1;
+        output = 'Blocked: shell control operators (;, &&, ||, |, `, $, <, >) are not permitted in Furnace CLI.';
+      } else {
+        const tokens = command.split(/\s+/);
+        const sub = (tokens[1] || '').toLowerCase();
+        if (!sub || !SKIPO_ALLOWED_SUBCOMMANDS.has(sub)) {
+          ok = false;
+          exitCode = 1;
+          output = `Unsupported Skipo subcommand "${tokens[1] || ''}". Allowed: ${Array.from(SKIPO_ALLOWED_SUBCOMMANDS).join(', ')}.`;
+        } else {
+          const shards = await this.repo.listShardsForFurnace(furnaceId);
+          const workerShard = shards.find((s) => s.enabled && s.remoteWorkerId);
+          const supabaseUrl = String(
+            this.env.ATAX_SUPABASE_URL || this.env.SUPABASE_URL || this.env.VITE_SUPABASE_URL || ''
+          )
+            .trim()
+            .replace(/\/+$/, '');
+          const serviceKey = String(
+            this.env.ATAX_SUPABASE_SECRET_KEY ||
+              this.env.SUPABASE_SERVICE_ROLE_KEY ||
+              this.env.SUPABASE_SECRET_KEY ||
+              this.env.SUPABASE_KEY ||
+              ''
+          ).trim();
+
+          if (workerShard?.remoteWorkerId && supabaseUrl && serviceKey) {
+            workerId = workerShard.remoteWorkerId;
+            const newJobId = makeId('fjob');
+            try {
+              const res = await fetch(`${supabaseUrl}/rest/v1/atax_local_worker_jobs`, {
+                method: 'POST',
+                headers: {
+                  apikey: serviceKey,
+                  Authorization: `Bearer ${serviceKey}`,
+                  'Content-Type': 'application/json',
+                  Prefer: 'return=representation',
+                },
+                body: JSON.stringify({
+                  id: newJobId,
+                  worker_id: workerId,
+                  job_type: 'shell',
+                  command,
+                  status: 'queued',
+                  metadata: {
+                    source: 'ferna_cli',
+                    furnaceId: existing.id,
+                    furnaceSlug: existing.slug,
+                    repoUrl: existing.attachedRepoUrl,
+                    repoBranch: existing.attachedRepoBranch || 'main',
+                  },
+                }),
+              });
+              if (res.ok) {
+                dispatched = true;
+                jobId = newJobId;
+                output = [
+                  `Queued Skipo CLI command on ATAX Remote worker "${workerId}"`,
+                  `Job ID:  ${jobId}`,
+                  `Repo:    ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(worker default workspace)'}`,
+                  `Command: ${command}`,
+                  'Refresh the Activity Console to track worker execution progress.',
+                ].join('\n');
+              } else {
+                const errText = await res.text().catch(() => '');
+                ok = false;
+                exitCode = 1;
+                output = `Failed to queue Skipo command on worker "${workerId}" (HTTP ${res.status}): ${errText.slice(0, 200)}`;
+              }
+            } catch (err) {
+              ok = false;
+              exitCode = 1;
+              output = `Failed to dispatch Skipo command to worker "${workerId}": ${err instanceof Error ? err.message : String(err)}`;
+            }
+          } else {
+            output = [
+              `Validated Skipo CLI command: ${command}`,
+              `Target Repo: ${existing.attachedRepoUrl ? `${existing.attachedRepoUrl} @ ${existing.attachedRepoBranch || 'main'}` : '(none loaded — run `repo checkout <url> [branch]`)'}`,
+              workerShard?.remoteWorkerId
+                ? `Attached Worker: ${workerShard.remoteWorkerId} (Supabase worker queue not configured in this environment)`
+                : 'Execution Note: Attach an online ATAX Remote worker shard to execute Skipo commands live on a worker host, or dispatch via CI.',
+            ].join('\n');
+          }
+        }
+      }
+    } else {
+      ok = false;
+      exitCode = 127;
+      output = `Unknown Furnace command "${command.split(/\s+/)[0]}". Type "help" for available Furnace and Skipo CLI commands.`;
+    }
+
+    const latencyMs = Date.now() - start;
+    const baseRecord = latestFurnace || existing;
+    const updated = await this.updateFurnace(furnaceId, {
+      metadata: appendFernaActivity(baseRecord.metadata, [
+        {
+          id: makeId('fact'),
+          timestamp: executedAt,
+          source: dispatched ? 'worker' : 'furnace',
+          level: ok ? 'info' : 'error',
+          action: dispatched ? 'cli.dispatched' : 'cli.exec',
+          message: `$ ${command.slice(0, 160)}${dispatched && workerId ? ` -> queued on ${workerId}` : ok ? '' : ` (exit ${exitCode})`}`,
+          details: { exitCode, latencyMs, dispatched, jobId, workerId },
+        },
+      ]),
+    });
+
+    return {
+      ok,
+      command,
+      exitCode,
+      output,
+      ...(dispatched ? { dispatched: true, jobId, workerId } : {}),
+      latencyMs,
+      executedAt,
+      furnace: updated,
     };
   }
 }
