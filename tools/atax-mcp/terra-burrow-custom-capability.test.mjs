@@ -190,7 +190,7 @@ test('Custom Terra Burrow capability is discovered and executable via Techne Wor
     },
   });
 
-  assert.equal(execRes.status, 'completed');
+  assert.equal(execRes.status, 'completed', 'FAIL_DETAIL=' + JSON.stringify(execRes.failure));
   assert.equal(outboundRequests.length, 1);
   assert.equal(outboundRequests[0].url, 'https://pocket-calc-7ct.pages.dev/api/calculate');
   assert.equal(outboundRequests[0].method, 'POST');
