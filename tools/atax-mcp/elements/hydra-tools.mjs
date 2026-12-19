@@ -43,10 +43,20 @@ const schema = (properties = {}, required = []) => ({
   additionalProperties: false,
 });
 
+function resolveRuntimeCtx(db, principal, ctx) {
+  if (ctx && typeof ctx === 'object') {
+    return principal && !ctx.principal ? { ...ctx, principal } : ctx;
+  }
+  if (db && typeof db === 'object' && ('env' in db || 'fetcher' in db || 'hydraExecutor' in db || 'principal' in db)) {
+    return principal && !db.principal ? { ...db, principal } : db;
+  }
+  return principal ? { principal } : {};
+}
+
 function getSupabaseConfig(ctx) {
   const env = ctx?.env || {};
-  const url = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const key = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  const url = String(env.SUPABASE_URL || env.ATAX_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const key = String(env.SUPABASE_SERVICE_ROLE_KEY || env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_ANON_KEY || '').trim();
   return { url, key };
 }
 
@@ -125,11 +135,20 @@ async function sha256Hex(bytes) {
 }
 
 async function loadDriveAndShards(ctx, ownerSubject) {
-  const drives = await supabaseRest(
+  let drives = await supabaseRest(
     ctx,
     `hydra_drives?owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=is_primary.desc,updated_at.desc&limit=1`
   );
   let drive = Array.isArray(drives) && drives.length > 0 ? drives[0] : null;
+  if (!drive && ownerSubject !== 'atax-operator') {
+    const fallbackDrives = await supabaseRest(
+      ctx,
+      'hydra_drives?owner_subject=eq.atax-operator&order=is_primary.desc,updated_at.desc&limit=1'
+    );
+    if (Array.isArray(fallbackDrives) && fallbackDrives.length > 0) {
+      drive = fallbackDrives[0];
+    }
+  }
   if (!drive) {
     // Auto-bootstrap mandatory Primary Hydrive + Primary/Mirror layouts so all workflow operations
     // always have a maintained canonical main drive.
@@ -203,7 +222,8 @@ async function loadDriveAndShards(ctx, ownerSubject) {
   };
 }
 
-async function hydraOverview(args, ctx) {
+async function hydraOverview(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'overview', ...args });
   }
@@ -270,7 +290,8 @@ async function hydraOverview(args, ctx) {
   };
 }
 
-async function hydraAssetWrite(args, ctx) {
+async function hydraAssetWrite(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   assertNoHydraCredentials(args, 'atax_hydra_asset_write');
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'write', ...args });
@@ -416,7 +437,8 @@ async function hydraAssetWrite(args, ctx) {
   };
 }
 
-async function hydraAssetRead(args, ctx) {
+async function hydraAssetRead(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'read', ...args });
   }
@@ -460,7 +482,8 @@ async function hydraAssetRead(args, ctx) {
   };
 }
 
-async function hydraAssetList(args, ctx) {
+async function hydraAssetList(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'list', ...args });
   }
@@ -501,7 +524,8 @@ async function hydraAssetList(args, ctx) {
   };
 }
 
-async function hydraAssetDelete(args, ctx) {
+async function hydraAssetDelete(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'delete', ...args });
   }
@@ -558,7 +582,8 @@ async function hydraAssetDelete(args, ctx) {
   };
 }
 
-async function hydraAssetRestore(args, ctx) {
+async function hydraAssetRestore(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'restore', ...args });
   }
@@ -590,7 +615,8 @@ async function hydraAssetRestore(args, ctx) {
   };
 }
 
-async function hydraSync(args, ctx) {
+async function hydraSync(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'sync', ...args });
   }
@@ -644,7 +670,8 @@ const shardCategoryProp = {
 };
 
 
-async function hydraAssetSearch(args, ctx) {
+async function hydraAssetSearch(args, db, principal, rawCtx) {
+  const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
     return ctx.hydraExecutor({ operation: 'search', ...args });
   }
@@ -695,7 +722,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_overview',
     'Inspect the user Hydrive topology, configured Primary and Mirror shards across all 4 categories (git, bucket, database, physical), dynamic capacity parity, provider independence status, and consolidated storage accounts.',
-    'atax:hydra:read',
+    'atax:read',
     schema({
       drive_id: { type: 'string', maxLength: 128 },
       owner_subject: { type: 'string', maxLength: 128 },
@@ -705,7 +732,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_write',
     'Push/store an asset into Hydrive inside a capability workflow. Supports automatic classification or explicit shard_category (git, bucket, database, physical) or shard_id selection while enforcing H1 provider independence and private-local-only isolation.',
-    'atax:hydra:write',
+    'atax:write',
     schema(
       {
         drive_id: { type: 'string', maxLength: 128 },
@@ -727,7 +754,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_read',
     'Access/read an asset from Hydrive by logical_path or asset_id inside a capability workflow.',
-    'atax:hydra:read',
+    'atax:read',
     schema({
       drive_id: { type: 'string', maxLength: 128 },
       logical_path: { type: 'string', maxLength: 1024 },
@@ -739,7 +766,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_list',
     'List assets stored in Hydrive, optionally filtered by shard_category (git, bucket, database, physical) or path_prefix.',
-    'atax:hydra:read',
+    'atax:read',
     schema({
       drive_id: { type: 'string', maxLength: 128 },
       shard_category: shardCategoryProp,
@@ -752,7 +779,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_search',
     'Fuzzy and similarity search across Hydrive assets (documents, folders/repos, scripts, media) returning ranked hits with Primary and Mirror storage links and tags.',
-    'atax:hydra:read',
+    'atax:read',
     schema({
       drive_id: { type: 'string', maxLength: 128 },
       query: { type: 'string', maxLength: 256, description: 'Fuzzy or semantic search query (e.g. "resume", "my-app repo", "deploy script").' },
@@ -767,7 +794,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_delete',
     'Safely soft-delete an asset in Hydrive by creating a recoverable tombstone with retention window.',
-    'atax:hydra:write',
+    'atax:write',
     schema(
       {
         drive_id: { type: 'string', maxLength: 128 },
@@ -782,7 +809,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_asset_restore',
     'Restore a tombstoned Hydrive asset back to protected status.',
-    'atax:hydra:write',
+    'atax:write',
     schema(
       {
         drive_id: { type: 'string', maxLength: 128 },
@@ -796,7 +823,7 @@ export const hydraTools = [
   tool(
     'atax_hydra_sync',
     'Trigger a Hydrive synchronization run (manual, scheduled, or recovery) with H1 provider-independence verification.',
-    'atax:hydra:write',
+    'atax:write',
     schema({
       drive_id: { type: 'string', maxLength: 128 },
       trigger_type: { type: 'string', enum: ['manual', 'scheduled', 'recovery'] },

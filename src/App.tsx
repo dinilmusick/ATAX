@@ -25,6 +25,7 @@ import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsVie
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
+import { AgoraApprovalsBanner } from './components/elements/agora/AgoraApprovalsBanner';
 import { AppAuthGate } from './components/AppAuthGate';
 import { HydraView } from './components/elements/hydra/HydraView';
 import { FernaView } from './components/elements/ferna/FernaView';
@@ -287,14 +288,19 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
           <WorkflowsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'messages' && (
-          <RemoteMessagingView
-            refreshTick={refreshTick}
-            onLoadingChange={handleLoadingChange}
-            initialBrowserSessionId={deepLink.session}
-            initialBrowserAutoLive={deepLink.autolive}
-            initialBrowserProviderSessionId={deepLink.providerSessionId}
-            initialBrowserStartUrl={deepLink.startUrl}
-          />
+          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+            <AgoraApprovalsBanner refreshTick={refreshTick} />
+            <div className="flex-1 min-h-0 overflow-hidden">
+              <RemoteMessagingView
+                refreshTick={refreshTick}
+                onLoadingChange={handleLoadingChange}
+                initialBrowserSessionId={deepLink.session}
+                initialBrowserAutoLive={deepLink.autolive}
+                initialBrowserProviderSessionId={deepLink.providerSessionId}
+                initialBrowserStartUrl={deepLink.startUrl}
+              />
+            </div>
+          </div>
         )}
         {activeTab === 'settings' && (
           <SettingsView

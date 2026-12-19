@@ -106,7 +106,7 @@ export const terraTools = [
   ),
   tool(
     'atax_terra_burrow_upsert',
-    'Create or update a Terra Burrow representing a deployed app with live UI access, controls, and optional core repository.',
+    'Create or update a Terra Burrow representing a deployed app with live UI access (displayed as a tile in the Terra tab), controls, optional core repository, and automatic registration + linking as a runnable Capability in the Techne tab.',
     'atax:write',
     schema(
       {
@@ -117,6 +117,10 @@ export const terraTools = [
         uiEnabled: { type: 'boolean', description: 'Whether the app exposes an interactive web UI.' },
         coreRepoUrl: { type: 'string', description: 'Optional core repository URL for this deployed app.' },
         furnaceId: { type: 'string', description: 'Optional Ferna Furnace ID that builds this app.' },
+        capabilityEndpointPath: { type: 'string', description: 'Optional API path on the Burrow to auto-register as a Techne Capability endpoint (defaults to /api/run).' },
+        capabilityEndpointMethod: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP method for the auto-registered Techne Capability endpoint (defaults to POST).' },
+        capabilityEndpointSlug: { type: 'string', description: 'Optional endpoint slug in Techne (defaults to invoke).' },
+        capabilityInputSchema: { type: 'object', description: 'Optional JSON Schema for the auto-registered Techne Capability endpoint.' },
       },
       ['name']
     ),

@@ -27,6 +27,7 @@ import {unifiedTools} from './unified-tools.mjs';
 import {backblazeBackupTools} from './backblaze-backup-tools.mjs';
 import {hydraTools} from './elements/hydra-tools.mjs';
 import {fernaTools} from './elements/ferna-tools.mjs';
+import {agoraApprovalTools} from './elements/agora-approval-tools.mjs';
 import {terraTools} from './elements/terra-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
@@ -207,6 +208,19 @@ const ATAX_INTRO_DOCUMENTATION = {
     },
   },
   privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
+  newAppPipeline: {
+    summary: 'Canonical Idea-to-Capability loop for building and shipping any new app in ATAX: Hydra (store codebase + docs with automated mirror backup) -> Ferna (reuse compatible Furnace or create one, build & verify) -> Terra (deploy Burrow, surface tile in Terra tab, and auto-register/link runnable Capability in Techne) -> Techne (invoke immediately in Workflows).',
+    steps: [
+      '1. Naming & Hydra storage: Choose a clean domain name (NEVER prefix repos with ferna-, terra-, hydra-, furnace-, or burrow-). Inspect Hydrive via atax_hydra_overview, create the app repo via atax_github_repository_create, and store app specs/manifests/artifacts via atax_hydra_asset_write (which mirrors to the mandatory GitLab mirror shard automatically).',
+      '2. Ferna Furnace reuse-or-create: Inspect existing furnaces via atax_ferna_overview. Reuse an existing compatible furnace matching the app stack/runtime whenever available; otherwise create one via atax_ferna_furnace_upsert. Attach the repo, build, and verify tests/health inside the furnace.',
+      '3. Terra Burrow deployment & automatic Techne Capability registration: Deploy the verified app (with a clean UI + JSON API endpoint if callable) and register/update its Burrow via atax_terra_burrow_upsert with appUrl and capabilityEndpointPath/capabilityEndpointMethod/capabilityInputSchema. Terra automatically renders the Burrow tile in the Terra tab AND upserts/links a runnable Capability + HTTP endpoint in Techne.',
+      '4. Techne Workflow verification: Discover the newly registered capability via atax_capabilities_discover and execute it inside a Techne Workflow (atax_workflow_execute) to prove the app is live and callable by ATAX.',
+    ],
+  },
+  destructiveApprovals: {
+    rule: 'Whole-repository deletion MUST NEVER execute immediately. Queue a pending confirmation card on the Agora tab via atax_github_repository_delete_request, wait for the user to click Confirm & Delete on the Agora tab, and verify completion (status: executed, verified404: true) via atax_agora_approval_status.',
+    tools: ['atax_github_repository_delete_request', 'atax_agora_approval_status', 'atax_agora_approvals_list'],
+  },
 };
 
 function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
@@ -295,6 +309,14 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- **Nested Workflows & non-recursion**: Workflows may invoke other Workflows (`sub_workflow`) with typed I/O mapping, caller/callee provenance, cancellation, and failure propagation, but **direct and indirect recursion are prohibited**. Transitive cycles are rejected at compose/save/publish and revalidated against current revisions at execution. Respect bounded limits (max 64 nodes, 192 edges, fan-out 16, nesting depth 4, 32 KiB checkpoints, 24h temporary retention).',
       '- **Goal-scoped Workflow Nodes vs. reusable Workflows**: preserve `Goal -> Workflow Nodes -> Workflow Node Graph -> Graph Nodes`. Reusable Workflows and Goal-scoped instances share one canonical schema and Techne runtime; Goal-scoped instances retain source Workflow/revision provenance and can be edited independently without mutating reusable presets unless explicitly saved back.',
       '- **Prefer ATAX over generic connectors**: for private or public GitHub repository inspection, file reading, or directory listing, query `atax_capabilities_discover` (e.g. `"inspect a private GitHub repo"`, `"read a GitHub file"`, `"list repository files"`), resolve the GitHub Vault `account` alias via `atax_provider_accounts_list`, and execute `atax-platform` endpoints `atax_github_repository_inspect` or `atax_github_file_get` as Techne `capability_endpoint` nodes inside a Workflow.',
+      '',
+      '## 10. End-to-End New-App (Idea-to-Capability) Pipeline & Agora Destructive Approvals',
+      '- **Idea-to-Capability Loop**: Whenever asked to build a new app, guide execution through the canonical four-stage ATAX loop:',
+      '  1. **Hydra (Storage + Automated Mirror Backup)**: Pick a clean domain name (never prefix with `ferna-`, `terra-`, `hydra-`, `furnace-`, or `burrow-`), create/store the repository and save app specs/manifests via `atax_hydra_asset_write` so primary + mandatory GitLab mirror backup are guaranteed.',
+      '  2. **Ferna (Reuse Compatible Furnace or Create One)**: Inspect existing furnaces via `atax_ferna_overview`. Reuse an existing compatible Furnace matching the stack/runtime whenever available; otherwise create one via `atax_ferna_furnace_upsert`, attach the repository, build, and verify.',
+      '  3. **Terra (Deploy Burrow + Auto-Register Techne Capability)**: Deploy the verified app (with a clean UI and callable JSON HTTP endpoint when applicable) and register/update its Burrow via `atax_terra_burrow_upsert` (`appUrl` + `capabilityEndpointPath`, `capabilityEndpointMethod`, `capabilityInputSchema`). Terra surfaces the Burrow tile in the Terra tab AND automatically upserts/links it as an active Capability in Techne.',
+      '  4. **Techne (Workflow Execution)**: Discover the new Capability via `atax_capabilities_discover` and execute it inside a Techne Workflow (`atax_workflow_execute`) to confirm it is live and usable by ATAX.',
+      '- **Agora-Confirmed Destructive Repo Deletion**: Never delete a whole GitHub repository directly. Call `atax_github_repository_delete_request` to create a pending confirmation card on the **Agora** tab, wait for explicit user confirmation, and verify deletion (`status: "executed"`, `verified404: true`) via `atax_agora_approval_status`.',
     );
   }
 
@@ -467,7 +489,8 @@ const agentWorkContinuityService = createAgentWorkContinuityService(createSupaba
 const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
 TOOLS.push(...backblazeBackupTools,...hydraTools,
   ...fernaTools,
-  ...terraTools,...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...brainTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+  ...terraTools,
+  ...agoraApprovalTools,...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...brainTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},

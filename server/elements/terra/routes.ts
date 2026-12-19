@@ -4,6 +4,7 @@ import {
   TerraServiceError,
   createTerraServiceFromEnv,
 } from './service.ts';
+import { syncBurrowToTechneCapability } from './burrowCapabilitySync.ts';
 
 export interface TerraRouteResult {
   status: number;
@@ -13,12 +14,14 @@ export interface TerraRouteResult {
 
 export interface TerraRouteRuntime {
   service: TerraService;
+  env?: Record<string, string | undefined>;
   authenticate?: (req: Request) => Promise<{ authenticated: boolean; ownerSubject?: string }>;
 }
 
 export function createTerraRouteRuntime(env: Record<string, string | undefined>): TerraRouteRuntime {
   return {
     service: createTerraServiceFromEnv(env),
+    env,
   };
 }
 
@@ -58,7 +61,8 @@ export async function dispatchTerraRequest(
     if (path === '/api/terra/burrows' && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const burrow = await runtime.service.createBurrow(body, ownerKey);
-      return { status: 201, body: { burrow } };
+      const autoCapability = await syncBurrowToTechneCapability(runtime.env, runtime.service, burrow, body);
+      return { status: 201, body: { burrow, autoCapability } };
     }
 
     const burrowShardMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/shards$/);
@@ -110,7 +114,8 @@ export async function dispatchTerraRequest(
       if (method === 'PATCH' || method === 'PUT') {
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         const burrow = await runtime.service.updateBurrow(burrowId, body);
-        return { status: 200, body: { burrow } };
+        const autoCapability = await syncBurrowToTechneCapability(runtime.env, runtime.service, burrow, body);
+        return { status: 200, body: { burrow, autoCapability } };
       }
       if (method === 'DELETE') {
         const result = await runtime.service.deleteBurrow(burrowId);
