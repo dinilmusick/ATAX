@@ -377,3 +377,103 @@ export declare function searchHydraAssets(
   shards?: Record<string, unknown>[],
   options?: { query?: string; category?: string | null; shardId?: string | null; tags?: string[]; includeDeleted?: boolean; minScore?: number; limit?: number }
 ): HydraAssetSearchHit[];
+export type HydraPlacementState =
+  | 'aligned'
+  | 'pending_migration'
+  | 'migrating'
+  | 'verifying'
+  | 'retiring_old'
+  | 'degraded'
+  | 'unprotected';
+
+export declare const HYDRA_PLACEMENT_ALGORITHM: 'weighted_rendezvous_v1';
+export declare const HYDRA_PLACEMENT_STATES: readonly HydraPlacementState[];
+
+export interface HydraFailureDomainDiversity {
+  eligibleMirrorShardCount: number;
+  mirrorAccountCount: number;
+  mirrorProviderFamilyCount: number;
+  sameProviderMultiAccount: boolean;
+  level: 'cross_provider' | 'multi_account_same_provider' | 'single_account' | 'none';
+  providerFamilies: string[];
+  accounts: string[];
+}
+
+export interface HydraIneligibleMirrorShard {
+  shardId: string;
+  provider: string;
+  providerFamily: string;
+  accountAlias: string | null;
+  reason: string;
+}
+
+export interface HydraMirrorPlacementDecision {
+  algorithm: 'weighted_rendezvous_v1';
+  assetIdentity: string;
+  category: string;
+  selectedShard: HydraShardRecord | null;
+  selectedCapacityVerified: boolean;
+  selectedScore: number | null;
+  rankedCandidates: HydraShardRecord[];
+  ineligibleShards: HydraIneligibleMirrorShard[];
+  failureDomainDiversity: HydraFailureDomainDiversity;
+}
+
+export interface HydraAssetPlacementPlanEntry {
+  assetId: string;
+  logicalPath: string;
+  category: HydraCategory;
+  sizeBytes: number;
+  observedMirrorShardId: string | null;
+  desiredMirrorShardId: string | null;
+  needsMigration: boolean;
+  isUnprotected: boolean;
+  rankedCandidateShardIds: string[];
+  ineligibleShards: HydraIneligibleMirrorShard[];
+  capacityVerified: boolean;
+  score: number | null;
+}
+
+export interface HydraAutonomousDistributionPlan {
+  algorithm: 'weighted_rendezvous_v1';
+  totalActiveAssets: number;
+  alignedCount: number;
+  migrationsNeeded: number;
+  unprotectedCount: number;
+  distributionByShard: Record<string, number>;
+  failureDomainByCategory: Record<HydraCategory, HydraFailureDomainDiversity>;
+  placements: HydraAssetPlacementPlanEntry[];
+}
+
+export declare function evaluateMirrorFailureDomainDiversity(
+  mirrorShards?: Partial<HydraShardRecord>[]
+): HydraFailureDomainDiversity;
+
+export declare function selectDeterministicMirrorPlacement(input?: {
+  asset?: { assetId?: string; logicalPath?: string; sizeBytes?: number; classificationCategory?: HydraCategory };
+  category?: HydraCategory | null;
+  primaryShard?: Partial<HydraShardRecord> | null;
+  primaryShards?: Partial<HydraShardRecord>[];
+  mirrorShards?: Partial<HydraShardRecord>[];
+  currentMirrorShardId?: string | null;
+  projectedUsageByShard?: Record<string, number>;
+  requireVerifiedCapacity?: boolean;
+  gitSizeLimitBytes?: number;
+  excludeShardIds?: string[];
+}): HydraMirrorPlacementDecision;
+
+export declare function planAutonomousMirrorDistribution(input?: {
+  assets?: Array<{
+    assetId: string;
+    logicalPath: string;
+    classificationCategory: HydraCategory;
+    sizeBytes?: number;
+    protectionStatus?: string;
+    primaryShardId?: string | null;
+    mirrorShardId?: string | null;
+  }>;
+  primaryShards?: Partial<HydraShardRecord>[];
+  mirrorShards?: Partial<HydraShardRecord>[];
+  requireVerifiedCapacity?: boolean;
+  gitSizeLimitBytes?: number;
+}): HydraAutonomousDistributionPlan;
