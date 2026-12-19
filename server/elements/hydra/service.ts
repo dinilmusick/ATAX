@@ -27,8 +27,14 @@ import {
   classifyHydraAssetKind,
   deriveHydraAssetTags,
   evaluateHydraMirrorCapacityParity,
+  evaluateMirrorFailureDomainDiversity,
+  planAutonomousMirrorDistribution,
+  selectDeterministicMirrorPlacement,
   searchHydraAssets,
+  type HydraAutonomousDistributionPlan,
+  type HydraFailureDomainDiversity,
   type HydraMirrorCapacityParityReport,
+  type HydraPlacementState,
   resolveProviderFamily,
   resolveScheduleIntervalMinutes,
   validateHydraShardInput,
@@ -125,6 +131,16 @@ export interface HydraAssetRecord {
   mirrorShardId: string | null;
   mirrorObjectKey: string | null;
   mirrorVerifiedAt: string | null;
+  desiredMirrorShardId?: string | null;
+  placementState?: HydraPlacementState;
+  placementVersion?: number;
+  placementUpdatedAt?: string | null;
+  migrationTargetShardId?: string | null;
+  migrationTargetObjectKey?: string | null;
+  retryCount?: number;
+  lastErrorCode?: string | null;
+  lastErrorMessage?: string | null;
+  nextRetryAt?: string | null;
   version: number;
   idempotencyKey: string | null;
   metadata: Record<string, unknown>;
@@ -139,7 +155,9 @@ export interface HydraReplicationRecord {
   ownerSubject: string;
   sourceShardId: string | null;
   targetShardId: string | null;
-  operation: 'write' | 'sync' | 'verify' | 'restore' | 'tombstone_purge';
+  previousMirrorShardId?: string | null;
+  previousMirrorObjectKey?: string | null;
+  operation: 'write' | 'sync' | 'verify' | 'restore' | 'tombstone_purge' | 'rebalance' | 'retire';
   status: 'pending' | 'in_progress' | 'verified' | 'failed' | 'retrying' | 'aborted';
   expectedChecksum: string | null;
   verifiedChecksum: string | null;
@@ -195,6 +213,9 @@ export interface HydraSyncRunRecord {
   assetsVerified: number;
   assetsFailed: number;
   assetsSkipped: number;
+  assetsMigrated?: number;
+  assetsRetired?: number;
+  placementReconciled?: boolean;
   tombstonesProcessed: number;
   providerIndependenceVerified: boolean;
   capacityParityVerified: boolean;
@@ -260,6 +281,15 @@ export interface HydraOverview {
   shardLinks: HydraShardLinkRecord[];
   capacity: HydraCapacitySummary;
   capacityParity?: HydraMirrorCapacityParityReport;
+  placementSummary?: {
+    algorithm: string;
+    totalActiveAssets: number;
+    alignedCount: number;
+    migrationsNeeded: number;
+    unprotectedCount: number;
+    distributionByShard: Record<string, number>;
+    failureDomainByCategory: Record<HydraCategory, HydraFailureDomainDiversity>;
+  };
   folders: HydraFolderRecord[];
   assets: HydraAssetRecord[];
   tombstones: HydraTombstoneRecord[];
@@ -702,6 +732,16 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         mirror_shard_id: asset.mirrorShardId,
         mirror_object_key: asset.mirrorObjectKey,
         mirror_verified_at: asset.mirrorVerifiedAt,
+        desired_mirror_shard_id: asset.desiredMirrorShardId ?? asset.mirrorShardId ?? null,
+        placement_state: asset.placementState ?? (asset.protectionStatus === 'protected' ? 'aligned' : 'degraded'),
+        placement_version: asset.placementVersion ?? 1,
+        placement_updated_at: asset.placementUpdatedAt ?? asset.updatedAt,
+        migration_target_shard_id: asset.migrationTargetShardId ?? null,
+        migration_target_object_key: asset.migrationTargetObjectKey ?? null,
+        retry_count: asset.retryCount ?? 0,
+        last_error_code: asset.lastErrorCode ?? null,
+        last_error_message: asset.lastErrorMessage ?? null,
+        next_retry_at: asset.nextRetryAt ?? null,
         version: asset.version,
         idempotency_key: asset.idempotencyKey,
         metadata: asset.metadata,
@@ -730,6 +770,8 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         owner_subject: rep.ownerSubject,
         source_shard_id: rep.sourceShardId,
         target_shard_id: rep.targetShardId,
+        previous_mirror_shard_id: rep.previousMirrorShardId ?? null,
+        previous_mirror_object_key: rep.previousMirrorObjectKey ?? null,
         operation: rep.operation,
         status: rep.status,
         expected_checksum: rep.expectedChecksum,
@@ -814,6 +856,9 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         assets_verified: run.assetsVerified,
         assets_failed: run.assetsFailed,
         assets_skipped: run.assetsSkipped,
+        assets_migrated: run.assetsMigrated ?? 0,
+        assets_retired: run.assetsRetired ?? 0,
+        placement_reconciled: Boolean(run.placementReconciled),
         tombstones_processed: run.tombstonesProcessed,
         provider_independence_verified: run.providerIndependenceVerified,
         capacity_parity_verified: run.capacityParityVerified,
@@ -994,6 +1039,16 @@ function mapAssetRow(r: Record<string, any>): HydraAssetRecord {
     mirrorShardId: r.mirror_shard_id ?? null,
     mirrorObjectKey: r.mirror_object_key ?? null,
     mirrorVerifiedAt: r.mirror_verified_at ?? null,
+    desiredMirrorShardId: r.desired_mirror_shard_id ?? r.mirror_shard_id ?? null,
+    placementState: r.placement_state ?? (r.protection_status === 'protected' ? 'aligned' : 'degraded'),
+    placementVersion: Number(r.placement_version ?? 1),
+    placementUpdatedAt: r.placement_updated_at ?? r.updated_at ?? null,
+    migrationTargetShardId: r.migration_target_shard_id ?? null,
+    migrationTargetObjectKey: r.migration_target_object_key ?? null,
+    retryCount: Number(r.retry_count ?? 0),
+    lastErrorCode: r.last_error_code ?? null,
+    lastErrorMessage: r.last_error_message ?? null,
+    nextRetryAt: r.next_retry_at ?? null,
     version: Number(r.version ?? 1),
     idempotencyKey: r.idempotency_key ?? null,
     metadata: r.metadata || {},
@@ -1010,6 +1065,8 @@ function mapReplicationRow(r: Record<string, any>): HydraReplicationRecord {
     ownerSubject: r.owner_subject,
     sourceShardId: r.source_shard_id ?? null,
     targetShardId: r.target_shard_id ?? null,
+    previousMirrorShardId: r.previous_mirror_shard_id ?? null,
+    previousMirrorObjectKey: r.previous_mirror_object_key ?? null,
     operation: r.operation,
     status: r.status,
     expectedChecksum: r.expected_checksum ?? null,
@@ -1070,6 +1127,9 @@ function mapSyncRunRow(r: Record<string, any>): HydraSyncRunRecord {
     assetsVerified: Number(r.assets_verified ?? 0),
     assetsFailed: Number(r.assets_failed ?? 0),
     assetsSkipped: Number(r.assets_skipped ?? 0),
+    assetsMigrated: Number(r.assets_migrated ?? 0),
+    assetsRetired: Number(r.assets_retired ?? 0),
+    placementReconciled: Boolean(r.placement_reconciled),
     tombstonesProcessed: Number(r.tombstones_processed ?? 0),
     providerIndependenceVerified: Boolean(r.provider_independence_verified),
     capacityParityVerified: Boolean(r.capacity_parity_verified),
@@ -1497,6 +1557,11 @@ export class HydraService {
     const linkState = await this.syncAnalogousShardLinks(ownerSubject, { drive, shards: allShards });
     const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
     const capacityParity = evaluateHydraMirrorCapacityParity(primaryShards, mirrorShards, physicalMirrorShards);
+    const distributionPlan = planAutonomousMirrorDistribution({
+      assets,
+      primaryShards,
+      mirrorShards,
+    });
 
     const warnings: HydraOverview['warnings'] = [];
     for (const v of independence.violations) {
@@ -1559,6 +1624,15 @@ export class HydraService {
       shardLinks: linkState.links,
       capacity,
       capacityParity,
+      placementSummary: {
+        algorithm: distributionPlan.algorithm,
+        totalActiveAssets: distributionPlan.totalActiveAssets,
+        alignedCount: distributionPlan.alignedCount,
+        migrationsNeeded: distributionPlan.migrationsNeeded,
+        unprotectedCount: distributionPlan.unprotectedCount,
+        distributionByShard: distributionPlan.distributionByShard,
+        failureDomainByCategory: distributionPlan.failureDomainByCategory,
+      },
       folders,
       assets,
       tombstones,
@@ -1633,7 +1707,7 @@ export class HydraService {
       priority?: number;
       metadata?: Record<string, unknown>;
     }
-  ): Promise<{ shard: HydraShardRecord; independence: HydraIndependenceReport; capacity: HydraCapacitySummary; capacityParity: HydraMirrorCapacityParityReport }> {
+  ): Promise<{ shard: HydraShardRecord; independence: HydraIndependenceReport; capacity: HydraCapacitySummary; capacityParity: HydraMirrorCapacityParityReport; placementPlan: HydraAutonomousDistributionPlan }> {
     assertNoHydraCredentials(input, 'Hydra shard');
     const validation = validateHydraShardInput(input);
     if (!validation.valid) {
@@ -1715,17 +1789,122 @@ export class HydraService {
     const physicalMirrorShards = nextShards.filter((s) => s.role === 'physical_mirror');
     const capacity = computeHydraCapacitySummary(primaryShards, mirrorShards);
     const capacityParity = evaluateHydraMirrorCapacityParity(primaryShards, mirrorShards, physicalMirrorShards);
-    return { shard: saved, independence, capacity, capacityParity };
+
+    // Recalculate autonomous mirror placement whenever mirror topology/capacity/health changes
+    const existingAssets = await this.store.listAssets(drive.driveId);
+    const placementPlan = planAutonomousMirrorDistribution({
+      assets: existingAssets,
+      primaryShards,
+      mirrorShards,
+    });
+    if (candidateShard.role === 'mirror' && existingAssets.length > 0) {
+      const assetById = new Map(existingAssets.map((a) => [a.assetId, a]));
+      for (const entry of placementPlan.placements) {
+        const asset = assetById.get(entry.assetId);
+        if (!asset) continue;
+        const nextDesired = entry.desiredMirrorShardId;
+        const nextState: HydraPlacementState = entry.isUnprotected
+          ? (asset.mirrorShardId ? 'degraded' : 'unprotected')
+          : entry.needsMigration
+            ? 'pending_migration'
+            : (asset.placementState === 'retiring_old' ? 'retiring_old' : 'aligned');
+        if (asset.desiredMirrorShardId !== nextDesired || asset.placementState !== nextState) {
+          await this.store.saveAsset({
+            ...asset,
+            desiredMirrorShardId: nextDesired,
+            placementState: nextState,
+            placementUpdatedAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+
+    return { shard: saved, independence, capacity, capacityParity, placementPlan };
   }
 
-  async deleteShard(ownerSubject: string, shardId: string): Promise<{ deleted: boolean }> {
+  async deleteShard(
+    ownerSubject: string,
+    shardId: string,
+    options: { force?: boolean } = {}
+  ): Promise<{ deleted: boolean; migratedAssets: number }> {
     const { drive } = await this.ensureDrive(ownerSubject);
+    const allShards = await this.store.listShards(drive.driveId);
+    const targetShard = allShards.find((s) => s.shardId === shardId);
+    if (!targetShard) {
+      throw new HydraServiceError(`Shard "${shardId}" not found.`, 'NOT_FOUND', 404);
+    }
+
+    let migratedAssets = 0;
+    if (targetShard.role === 'mirror') {
+      const assets = await this.store.listAssets(drive.driveId);
+      const affected = assets.filter(
+        (a) =>
+          a.protectionStatus !== 'tombstoned' &&
+          a.protectionStatus !== 'deleted' &&
+          a.mirrorShardId === shardId
+      );
+      if (affected.length > 0) {
+        const remainingMirrors = allShards.filter(
+          (s) => s.role === 'mirror' && s.shardId !== shardId
+        );
+        const primaryShards = allShards.filter((s) => s.role === 'primary');
+        const evacuationPlan = planAutonomousMirrorDistribution({
+          assets: affected,
+          primaryShards,
+          mirrorShards: remainingMirrors,
+        });
+        if (evacuationPlan.unprotectedCount > 0 && !options.force) {
+          throw new HydraServiceError(
+            `Cannot remove mirror shard "${shardId}": ${evacuationPlan.unprotectedCount} asset(s) have no alternative compatible mirror shard and this shard holds their last verified backup.`,
+            'LAST_VERIFIED_BACKUP_GUARD',
+            409,
+            { affectedAssetCount: affected.length, unprotectedCount: evacuationPlan.unprotectedCount }
+          );
+        }
+        // Safely migrate affected assets off the departing shard BEFORE removing it
+        if (evacuationPlan.migrationsNeeded > 0) {
+          const rec = await this.reconcileMirrorPlacement(ownerSubject, {
+            excludeShardIds: [shardId],
+          });
+          migratedAssets = rec.assetsMigrated;
+          if (rec.assetsFailed > 0 && !options.force) {
+            throw new HydraServiceError(
+              `Cannot remove mirror shard "${shardId}": ${rec.assetsFailed} asset(s) failed safe migration to replacement mirror shards.`,
+              'LAST_VERIFIED_BACKUP_GUARD',
+              409,
+              { assetsMigrated: rec.assetsMigrated, assetsFailed: rec.assetsFailed }
+            );
+          }
+        }
+        if (options.force) {
+          const now = this.nowIso();
+          const refreshed = await this.store.listAssets(drive.driveId);
+          for (const a of refreshed) {
+            if (a.mirrorShardId === shardId && a.protectionStatus !== 'tombstoned' && a.protectionStatus !== 'deleted') {
+              await this.store.saveAsset({
+                ...a,
+                mirrorShardId: null,
+                mirrorObjectKey: null,
+                mirrorVerifiedAt: null,
+                desiredMirrorShardId: null,
+                protectionStatus: 'degraded_mirror_pending',
+                placementState: 'unprotected',
+                placementUpdatedAt: now,
+                updatedAt: now,
+              });
+            }
+          }
+        }
+      }
+    }
+
     const deleted = await this.store.deleteShard(drive.driveId, shardId);
     if (!deleted) {
       throw new HydraServiceError(`Shard "${shardId}" not found.`, 'NOT_FOUND', 404);
     }
     await this.syncAnalogousShardLinks(ownerSubject);
-    return { deleted: true };
+    return { deleted: true, migratedAssets };
   }
 
   async upsertFolder(
@@ -1978,27 +2157,30 @@ export class HydraService {
       );
     }
 
-    const linkState = await this.syncAnalogousShardLinks(ownerSubject, { drive, shards });
-    const linkedMirrorCandidate = resolveLinkedMirrorShard(primaryShard, mirrorShards, linkState.links);
-    const linkedMirrorFits =
-      linkedMirrorCandidate &&
-      linkedMirrorCandidate.enabled &&
-      linkedMirrorCandidate.writable &&
-      linkedMirrorCandidate.healthStatus === 'healthy' &&
-      (linkedMirrorCandidate.capacityStatus !== 'verified' ||
-        linkedMirrorCandidate.quotaAvailableBytes === null ||
-        linkedMirrorCandidate.quotaAvailableBytes >= bytes.byteLength);
-    const mirrorShard = linkedMirrorFits
-      ? linkedMirrorCandidate
-      : this.selectShardForCategory(
-          shards,
-          'mirror',
-          classification.category,
-          bytes.byteLength
-        );
+    await this.syncAnalogousShardLinks(ownerSubject, { drive, shards });
+
+    // Autonomous deterministic mirror placement across compatible mirror pool:
+    // Default to exactly ONE verified backup copy per logical asset (no blanket
+    // fan-out to all mirror shards and zero extra primary-side copies).
+    const placementDecision = selectDeterministicMirrorPlacement({
+      asset: {
+        assetId: existingAsset?.assetId,
+        logicalPath: safePath,
+        sizeBytes: bytes.byteLength,
+        classificationCategory: classification.category,
+      },
+      category: classification.category,
+      primaryShard,
+      primaryShards,
+      mirrorShards,
+      currentMirrorShardId: existingAsset?.mirrorShardId || null,
+      requireVerifiedCapacity: Boolean(input.requireVerifiedCapacity),
+    });
+
+    const desiredMirrorShard = placementDecision.selectedShard;
     if (
       input.requireVerifiedCapacity &&
-      (primaryShard.capacityStatus !== 'verified' || !mirrorShard || mirrorShard.capacityStatus !== 'verified')
+      (primaryShard.capacityStatus !== 'verified' || !desiredMirrorShard || !placementDecision.selectedCapacityVerified)
     ) {
       throw new HydraServiceError(
         `Protected write blocked: verified capacity parity is required for category "${classification.category}".`,
@@ -2032,6 +2214,7 @@ export class HydraService {
       );
     }
 
+    let effectiveMirrorShard: HydraShardRecord | null = null;
     let mirrorObjectKey: string | null = null;
     let mirrorVerifiedAt: string | null = null;
     let mirrorErrorCode: string | null = null;
