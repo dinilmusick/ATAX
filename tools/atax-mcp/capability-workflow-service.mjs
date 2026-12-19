@@ -1974,45 +1974,81 @@ export function createCapabilityWorkflowService({
                 err.code = 'FERNA_COMMAND_TOO_LARGE';
                 throw err;
               }
-              const dispatch = await invokeWorkflowNodeTool('atax_fmrl_create_run_dispose', {
+              const repositoryInfo = await invokeWorkflowNodeTool('atax_github_repository_inspect', {
                 repository,
-                ref,
                 account: accountAlias,
-                source_account: accountAlias,
-                host_account: accountAlias,
-                event: 'workflow_dispatch',
-                mode: 'direct',
-                command,
-                runner_os: nodeInput?.runnerOs || 'ubuntu-latest',
               });
-              const requestId = dispatch?.request_id || dispatch?.requestId || null;
-              if (!requestId) {
-                const err = new Error(dispatch?.error || 'FMRL did not return a dispatch request ID.');
-                err.code = 'FERNA_FMRL_DISPATCH_FAILED';
+              const visibility = String(
+                repositoryInfo?.visibility ||
+                (repositoryInfo?.private === true || repositoryInfo?.is_private === true ? 'private' : 'public') ||
+                nodeInput?.visibility ||
+                'private'
+              ).toLowerCase();
+              const orchestration = await invokeWorkflowNodeTool('atax_capability_fmrl_orchestrate', {
+                mode: 'dispatch_ci',
+                repository,
+                branch: repoBranch,
+                ref,
+                visibility,
+                source_provider: 'github',
+                workload_type: nodeInput?.workloadType || 'ci_standard',
+                required_capabilities: nodeInput?.requiredCapabilities || ['node', 'npm'],
+                source_account: accountAlias,
+                fmrl_account: accountAlias,
+                runner_os: nodeInput?.runnerOs || 'ubuntu-latest',
+                command,
+              });
+              const ciExecution = orchestration?.ciExecution || orchestration?.result?.ciExecution || null;
+              if (!ciExecution || ciExecution.ok !== true) {
+                const err = new Error(ciExecution?.error || ciExecution?.reason || 'ATAX CI allocator could not dispatch the Ferna build.');
+                err.code = 'FERNA_CI_DISPATCH_FAILED';
+                err.details = { tier: ciExecution?.tier || null, attempts: ciExecution?.attempts || [] };
                 throw err;
               }
-              const statusInput = {
-                request_id: requestId,
-                account: dispatch?.account || accountAlias,
-                dispatched_account: dispatch?.dispatched_account || dispatch?.dispatchedAccount || accountAlias,
+              const execution = ciExecution.execution || {};
+              const provider = ciExecution.provider || execution.provider || null;
+              const account = ciExecution.account || accountAlias;
+              const tier = ciExecution.tier || null;
+              if (tier === 'A_LOCAL_RUNTIME' || provider === 'local_runtime') {
+                const err = new Error('The CI allocator selected local runtime, but no local Furnace executor is available in this workflow session.');
+                err.code = 'FERNA_LOCAL_RUNTIME_UNAVAILABLE';
+                throw err;
+              }
+              const executionId = execution.execution_id || execution.request_id || execution.id || null;
+              const externalRunId = execution.external_run_id || execution.externalRunId || execution.run_id || null;
+              if (!executionId && !externalRunId) {
+                const err = new Error('ATAX CI allocator returned no inspectable execution identifier.');
+                err.code = 'FERNA_CI_EXECUTION_ID_MISSING';
+                throw err;
+              }
+              const inspectInput = {
+                provider,
+                account,
+                ...(executionId ? { execution_id: executionId } : {}),
+                ...(externalRunId ? { external_run_id: externalRunId } : {}),
+                repository,
+                ...(execution.project || execution.project_slug ? { project: execution.project || execution.project_slug } : {}),
+                ...(execution.pool_repository || execution.poolRepository ? { pool_repository: execution.pool_repository || execution.poolRepository } : {}),
+                ...(tier ? { tier } : {}),
               };
               let status = null;
               const maxPolls = Math.max(1, Math.min(30, Math.floor((nodeExecutionBudgetMs - 4000) / 2000)));
               for (let poll = 0; poll < maxPolls; poll += 1) {
-                status = await invokeWorkflowNodeTool('atax_fmrl_get_status', statusInput);
-                const state = String(status?.state || status?.status || '').toLowerCase();
+                status = await invokeWorkflowNodeTool('atax_ci_inspect', inspectInput);
+                const state = String(status?.status || status?.state || '').toLowerCase();
                 const conclusion = String(status?.conclusion || '').toLowerCase();
                 if (['completed', 'failed', 'cancelled', 'canceled', 'error', 'success', 'succeeded'].includes(state) || conclusion) break;
                 if (poll + 1 < maxPolls) await new Promise((resolve) => setTimeout(resolve, 2000));
               }
-              const state = String(status?.state || status?.status || '').toLowerCase();
+              const state = String(status?.status || status?.state || '').toLowerCase();
               const conclusion = String(status?.conclusion || '').toLowerCase();
+              const requiresCleanupVerification = String(tier || '').toUpperCase().includes('FMRL');
               const cleanupVerified = status?.cleanup_verified === true || status?.cleanupVerified === true;
               const succeeded = conclusion === 'success' || status?.success === true || state === 'success' || state === 'succeeded';
-              if (!succeeded || !cleanupVerified) {
-                const err = new Error('Ferna execution did not reach verified success and cleanup. Request ' + requestId + '; state=' + (state || 'unknown') + '; conclusion=' + (conclusion || 'unknown') + '; cleanupVerified=' + cleanupVerified + '.');
-                err.code = state === 'in_progress' || state === 'queued' ? 'FERNA_EXECUTION_PENDING' : 'FERNA_EXECUTION_FAILED';
-                err.details = { requestId, state, conclusion, cleanupVerified };
+              if (!succeeded || (requiresCleanupVerification && !cleanupVerified)) {
+                const err = new Error('Ferna CI execution did not reach verified success' + (requiresCleanupVerification ? ' and FMRL cleanup' : '') + '. Execution=' + executionId + '; state=' + (state || 'unknown') + '; conclusion=' + (conclusion || 'unknown') + '; cleanupVerified=' + cleanupVerified + '.');
+                err.code = ['queued', 'running', 'in_progress', 'pending'].includes(state) ? 'FERNA_EXECUTION_PENDING' : 'FERNA_EXECUTION_FAILED';
+                err.details = { provider, account, tier, executionId, externalRunId, state, conclusion, cleanupVerified, attempts: ciExecution.attempts || [] };
                 throw err;
               }
               rawFernaResult = {
@@ -2022,15 +2058,20 @@ export function createCapabilityWorkflowService({
                 repoRef: repoUrl,
                 artifactRef: 'furnace://' + (furnaceId || furnaceName) + '/build/' + ref,
                 buildReceipt: {
-                  provider: 'fmrl',
-                  requestId,
+                  provider,
+                  account,
+                  tier,
+                  executionId,
+                  externalRunId,
                   repository,
                   branch: repoBranch,
                   ref,
                   command,
                   state,
                   conclusion,
-                  cleanupVerified,
+                  cleanupVerified: requiresCleanupVerification ? cleanupVerified : null,
+                  runUrl: status?.run_url || status?.url || execution?.run_url || execution?.url || null,
+                  attempts: ciExecution.attempts || [],
                 },
               };
             } else {
