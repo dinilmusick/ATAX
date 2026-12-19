@@ -328,27 +328,19 @@ export async function executeTerraWorkflowNode({
     rawResult = await terraBurrowExecutor(payload);
   } else if (runtimeOp === 'inspect' && typeof invokeTool === 'function') {
     rawResult = await invokeTool('atax_terra_overview', {});
-  } else if ((runtimeOp === 'deploy' || runtimeOp === 'redeploy') && (burrowName || burrowId) && typeof invokeTool === 'function') {
-    rawResult = await invokeTool('atax_terra_burrow_upsert', {
-      ...(burrowId ? { id: burrowId } : {}),
-      name: burrowName || burrowId,
-      ...(coreRepoUrl ? { coreRepoUrl } : {}),
-      ...(furnaceId ? { furnaceId } : {}),
-    });
+  } else if (runtimeOp === 'deploy' || runtimeOp === 'redeploy') {
+    const error = new Error('Terra deployment requires a provider executor; creating a Burrow record alone is not a deployment.');
+    error.code = 'TERRA_DEPLOY_EXECUTOR_UNAVAILABLE';
+    throw error;
   } else {
-    rawResult = {
-      ok: true,
-      burrowId: burrowId || burrowName,
-      operation: runtimeOp,
-      action: spec?.burrowAction || null,
-      deployedFrom: furnaceOutput?.artifactRef || coreRepoUrl || sourceAsset?.logicalPath || null,
-      status: runtimeOp === 'pause' ? 'paused' : 'active',
-    };
+    const error = new Error('Terra operation "' + runtimeOp + '" has no configured executor; refusing to fabricate a successful Burrow state.');
+    error.code = 'TERRA_EXECUTOR_UNAVAILABLE';
+    throw error;
   }
 
-  const resolvedBurrowId = rawResult?.burrowId || burrowId || burrowName;
+  const resolvedBurrowId = rawResult?.burrowId || rawResult?.burrow?.id || rawResult?.id || burrowId || burrowName;
   const resolvedAppUrl = rawResult?.appUrl || rawResult?.burrow?.appUrl || node?.appUrl || null;
-  const resolvedStatus = rawResult?.status || rawResult?.burrow?.status || (runtimeOp === 'pause' ? 'paused' : 'active');
+  const resolvedStatus = rawResult?.status || rawResult?.burrow?.status || 'unknown';
 
   return redactSecrets({
     ...rawResult,
