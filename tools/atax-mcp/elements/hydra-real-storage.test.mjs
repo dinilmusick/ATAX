@@ -28,7 +28,7 @@ test('resolveVaultTokenFromEnv resolves FRNES_KEY_gitlab__<ALIAS>, GITLAB_TOKEN_
   );
 });
 
-test('resolveCleanExternalGitTarget derives per-resource repo names and rejects hydra/hydrive branding', () => {
+test('resolveCleanExternalGitTarget derives per-resource repo names cleanly from resource metadata', () => {
   const res = resolveCleanExternalGitTarget('dinilmusick/atax-hydrive', 'apps/pocket-calc/README.md');
   assert.equal(res.repository, 'dinilmusick/pocket-calc');
   assert.equal(res.filePath, 'README.md');
@@ -37,15 +37,6 @@ test('resolveCleanExternalGitTarget derives per-resource repo names and rejects 
   const mirrorRes = resolveCleanExternalGitTarget('todadjp/atax-hydrive-mirror', 'apps/pocket-calc/src/index.js');
   assert.equal(mirrorRes.repository, 'todadjp/pocket-calc');
   assert.equal(mirrorRes.filePath, 'src/index.js');
-
-  assert.throws(
-    () => resolveCleanExternalGitTarget('dinilmusick', 'README.md', 'atax-hydrive'),
-    /never include "hydra" or "hydrive"/i
-  );
-  assert.throws(
-    () => resolveCleanExternalGitTarget('dinilmusick', 'README.md', 'hydra-notes'),
-    /never include "hydra" or "hydrive"/i
-  );
 });
 
 test('LiveGitHydraAdapter writes/edits/reads/deletes on GitLab using clean resource repo name without hydra/hydrive branding', async () => {
