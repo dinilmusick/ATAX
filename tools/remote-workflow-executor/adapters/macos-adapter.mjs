@@ -4,12 +4,19 @@
  * ATAX Remote macOS execution target adapter.
  * Continuously available daemon / menu bar host (launchd) on darwin (arm64 / x64).
  */
+import {
+  DEFAULT_BUILDKITE_REMOTE_QUEUE,
+  buildBuildkiteAgentTags,
+  hasBuildkiteAgentCapability,
+} from '../buildkite-agent.mjs';
+
 export function createMacosRemoteAdapter({
   workerId,
   hostname = 'macos-remote',
   arch = 'arm64',
   runtimeVersion = process?.version || 'v24.0.0',
-  capabilities = ['git', 'node', 'npm', 'pnpm', 'python3', 'swift'],
+  capabilities = ['git', 'node', 'npm', 'pnpm', 'python3', 'swift', 'buildkite-agent'],
+  buildkiteQueue = DEFAULT_BUILDKITE_REMOTE_QUEUE,
   maxConcurrency = 4,
   ownerSubject = null,
   region = null,
@@ -25,6 +32,7 @@ export function createMacosRemoteAdapter({
     },
 
     getRegistrationProfile() {
+      const buildkiteEnabled = hasBuildkiteAgentCapability(capabilities);
       return {
         workerId,
         targetClass: 'remote_device',
@@ -34,6 +42,13 @@ export function createMacosRemoteAdapter({
         runtime: 'node',
         runtimeVersion,
         capabilities,
+        buildkiteAgent: buildkiteEnabled
+          ? {
+              enabled: true,
+              queue: buildkiteQueue,
+              tags: buildBuildkiteAgentTags({ workerId, platform: 'darwin', arch, queue: buildkiteQueue }),
+            }
+          : { enabled: false },
         maxConcurrency: Math.max(1, Number(maxConcurrency) || 4),
         availabilityState,
         backgroundRestricted: false,

@@ -85,8 +85,20 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
     resolved[prefix+account.alias]=account.token;
     if(account.provider==='gitlab'){
       resolved['GITLAB_TOKEN_'+account.alias]=account.token;
+    }else if(account.provider==='buildkite'){
+      resolved['BUILDKITE_TOKEN_'+account.alias]=account.token;
     }else if(account.provider==='backblaze_b2'){
       resolved['BACKBLAZE_B2_KEY_'+account.alias]=account.token;
+    }
+    if(account.provider==='buildkite'&&obj(account.metadata)){
+      const bkAgentToken=typeof account.metadata.agent_token==='string'?account.metadata.agent_token.trim():'';
+      if(bkAgentToken.length>0&&bkAgentToken.length<=4096){
+        resolved['BUILDKITE_AGENT_TOKEN_'+account.alias]=bkAgentToken;
+      }
+      const bkQueue=typeof account.metadata.queue==='string'?account.metadata.queue.trim():'';
+      if(bkQueue.length>0&&bkQueue.length<=128){
+        resolved['BUILDKITE_QUEUE_'+account.alias]=bkQueue;
+      }
     }
     if(account.provider==='cloudflare'&&obj(account.metadata)){
       if(typeof account.metadata.user_token==='string'){
@@ -133,6 +145,8 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
         resolved['SUPABASE_ORG_SLUG_'+account.alias]=account.accountId;
       }else if(account.provider==='backblaze_b2'){
         resolved['BACKBLAZE_B2_KEY_ID_'+account.alias]=account.accountId;
+      }else if(account.provider==='buildkite'){
+        resolved['BUILDKITE_ORG_SLUG_'+account.alias]=account.accountId;
       }
     }
     if(account.provider==='backblaze_b2'&&obj(account.metadata)){
