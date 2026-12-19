@@ -25,6 +25,8 @@ import {
   validateFernaWorkflowNode,
   executeFernaWorkflowNode,
 } from '../../../shared/elements/ferna/workflow-node-adapter.mjs';
+import { fernaTools } from './ferna-tools.mjs';
+import { terraTools } from './terra-tools.mjs';
 import {
   TERRA_WORKFLOW_NODE_EXTENSION,
   hasForbiddenTerraCredentials,
@@ -213,6 +215,89 @@ test('Terra adapter validates schemas, linkMode, endpointPath, appUrl, and rejec
   assert.equal(hasForbiddenTerraCredentials({ bearer: 'Bearer supersecretvalue12345' }), true);
   assert.equal(leakedSecret.valid, false);
   assert.match(leakedSecret.errors.join(' '), /credential|secret/i);
+});
+
+test('Ferna and Terra adapters fail closed instead of fabricating successful execution', async () => {
+  await assert.rejects(
+    () => executeFernaWorkflowNode({
+      node: {
+        id: 'ferna_missing_executor',
+        kind: FERNA_FURNACE_NODE_KIND,
+        operation: 'build',
+        furnaceId: 'furnace-1',
+        stackProfile: 'node_ts',
+        repoUrl: 'https://github.com/dinilmusick/ATAX',
+      },
+      nodeInput: {
+        repoUrl: 'https://github.com/dinilmusick/ATAX',
+        repoBranch: 'main',
+        command: 'npm run build',
+      },
+      redactSecrets: redactSecretFields,
+    }),
+    (error) => error?.code === 'FERNA_EXECUTOR_UNAVAILABLE',
+  );
+
+  await assert.rejects(
+    () => executeTerraWorkflowNode({
+      node: {
+        id: 'terra_missing_executor',
+        kind: TERRA_BURROW_NODE_KIND,
+        operation: 'deploy',
+        burrowId: 'burrow-1',
+      },
+      nodeInput: { coreRepoUrl: 'https://github.com/dinilmusick/ATAX' },
+      redactSecrets: redactSecretFields,
+    }),
+    (error) => error?.code === 'TERRA_DEPLOY_EXECUTOR_UNAVAILABLE',
+  );
+
+  const inspected = await executeTerraWorkflowNode({
+    node: {
+      id: 'terra_inspect_without_status',
+      kind: TERRA_BURROW_NODE_KIND,
+      operation: 'inspect',
+      burrowId: 'burrow-1',
+    },
+    invokeTool: async () => ({ ok: true, burrowId: 'burrow-1' }),
+    redactSecrets: redactSecretFields,
+  });
+  assert.equal(inspected.terraDeployment.status, 'unknown');
+});
+
+test('Ferna and Terra API tools use the Worker-provided app origin when explicit origins are absent', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ id: 'record-1', name: 'test-record' }), {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const furnaceTool = fernaTools.find((item) => item.name === 'atax_ferna_furnace_upsert');
+    const burrowTool = terraTools.find((item) => item.name === 'atax_terra_burrow_upsert');
+    assert.ok(furnaceTool);
+    assert.ok(burrowTool);
+
+    const furnaceResult = await furnaceTool.invoke(
+      { name: 'Origin fallback Furnace' },
+      { env: { __appOrigin: 'https://atax-worker.example.test' } },
+    );
+    const burrowResult = await burrowTool.invoke(
+      { name: 'Origin fallback Burrow', appUrl: 'https://calculator.pages.dev', uiEnabled: true },
+      { env: { __appOrigin: 'https://atax-worker.example.test' } },
+    );
+
+    assert.equal(furnaceResult.ok, true);
+    assert.equal(burrowResult.ok, true);
+    assert.equal(calls[0].url, 'https://atax-worker.example.test/api/ferna/furnaces');
+    assert.equal(calls[1].url, 'https://atax-worker.example.test/api/terra/burrows');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('Typed port compatibility validates cross-module edges across Hydra, Ferna, and Terra', () => {
