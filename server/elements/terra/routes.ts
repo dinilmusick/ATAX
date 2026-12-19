@@ -94,6 +94,16 @@ export async function dispatchTerraRequest(
       return { status: 200, body: result };
     }
 
+    const burrowExecMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/exec$/);
+    if (burrowExecMatch && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await runtime.service.execCommand(
+        decodeURIComponent(burrowExecMatch[1]),
+        String(body.command || '')
+      );
+      return { status: 200, body: result };
+    }
+
     const burrowMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)$/);
     if (burrowMatch) {
       const burrowId = decodeURIComponent(burrowMatch[1]);
