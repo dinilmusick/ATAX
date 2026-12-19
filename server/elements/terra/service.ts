@@ -403,17 +403,20 @@ export interface TerraServiceDeps {
   repo: TerraRepository;
   env?: Record<string, string | undefined>;
   listConsolidatedAccounts?: () => Promise<TerraAccountCandidate[]>;
+  fetcher?: typeof fetch;
 }
 
 export class TerraService {
   private repo: TerraRepository;
   private env: Record<string, string | undefined>;
   private customAccountsLoader?: () => Promise<TerraAccountCandidate[]>;
+  private fetcher: typeof fetch;
 
   constructor(deps: TerraServiceDeps) {
     this.repo = deps.repo;
     this.env = deps.env || {};
     this.customAccountsLoader = deps.listConsolidatedAccounts;
+    this.fetcher = deps.fetcher || globalThis.fetch;
   }
 
   async listConsolidatedAccounts(): Promise<TerraAccountCandidate[]> {
@@ -663,7 +666,39 @@ export class TerraService {
       nextHealth = 'healthy';
       lastDeployedAt = now;
     } else if (action === 'health_check') {
-      nextHealth = existing.appUrl ? 'healthy' : 'unknown';
+      if (!existing.appUrl) {
+        nextHealth = 'unknown';
+      } else {
+        const probeStart = Date.now();
+        let probeMeta: Record<string, unknown> = { url: existing.appUrl, checkedAt: now };
+        try {
+          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(5000)
+            : undefined;
+          const res = await this.fetcher(existing.appUrl, { method: 'GET', redirect: 'follow', signal });
+          const latencyMs = Date.now() - probeStart;
+          nextHealth = res.ok ? 'healthy' : 'degraded';
+          probeMeta = { url: existing.appUrl, ok: res.ok, status: res.status, latencyMs, checkedAt: now };
+        } catch (err: any) {
+          const latencyMs = Date.now() - probeStart;
+          nextHealth = 'offline';
+          probeMeta = {
+            url: existing.appUrl,
+            ok: false,
+            status: null,
+            latencyMs,
+            error: err instanceof Error ? err.message : String(err || 'Health check failed'),
+            checkedAt: now,
+          };
+        }
+        const updated = await this.updateBurrow(burrowId, {
+          status: nextStatus,
+          healthStatus: nextHealth,
+          lastDeployedAt,
+          metadata: { ...(existing.metadata || {}), lastAction: action, lastActionAt: now, lastHealthCheck: probeMeta },
+        });
+        return { action, burrow: updated, checkedAt: now };
+      }
     }
 
     const updated = await this.updateBurrow(burrowId, {
@@ -677,8 +712,12 @@ export class TerraService {
 }
 
 export function createTerraServiceFromEnv(env: Record<string, string | undefined>): TerraService {
-  const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim();
-  const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || '').trim();
+  const supabaseUrl = String(
+    env.ATAX_SUPABASE_URL || env.SUPABASE_URL || env.VITE_SUPABASE_URL || ''
+  ).trim();
+  const serviceKey = String(
+    env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
+  ).trim();
   const repo: TerraRepository =
     supabaseUrl && serviceKey
       ? new SupabaseTerraRepository(supabaseUrl, serviceKey)
