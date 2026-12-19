@@ -84,7 +84,7 @@ export async function dispatchTerraRequest(
       return { status: 200, body: result };
     }
 
-    const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/action$/);
+    const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/actions?$/);
     if (burrowActionMatch && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const result = await runtime.service.performAction(
