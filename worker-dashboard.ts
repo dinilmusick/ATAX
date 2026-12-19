@@ -460,10 +460,14 @@ export function createDashboardWorker(
       if (url.pathname.startsWith('/api/agora/approvals')) {
         const res = await dispatchAgoraApprovalRequest(request, {
           env,
-          authenticate: async (req) => ({
-            authenticated: await getSettings(env).authenticated(req),
-            ownerSubject: 'atax-operator',
-          }),
+          authenticate: async (req) => {
+            const settings = createSettingsControlPlane(env);
+            const ok = await settings.authenticated(req);
+            return {
+              authenticated: Boolean(ok),
+              ownerSubject: 'atax-operator',
+            };
+          },
         });
         if (res) {
           return new Response(JSON.stringify(res.body), {
