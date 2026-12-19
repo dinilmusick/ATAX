@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ExternalLink,
@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -68,6 +69,17 @@ interface TerraViewProps {
   onLoadingChange?: (loading: boolean) => void;
 }
 
+interface TerraTerminalEntry {
+  id: string;
+  command: string;
+  output: string;
+  ok: boolean;
+  exitCode: number;
+  statusCode: number | null;
+  latencyMs: number;
+  executedAt: string;
+}
+
 const CATEGORY_LABELS: Record<TerraShardCategory, string> = {
   edge: 'Edge',
   hosting: 'Hosting',
@@ -75,14 +87,29 @@ const CATEGORY_LABELS: Record<TerraShardCategory, string> = {
   worker: 'Worker',
 };
 
+function defaultTabForBurrow(burrow: TerraBurrowRecord | null | undefined): 'controls' | 'ui' | 'shell' {
+  if (!burrow) return 'controls';
+  if (burrow.uiEnabled && burrow.appUrl) return 'ui';
+  if (!burrow.uiEnabled) return 'shell';
+  return 'controls';
+}
+
 export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) {
   const [overview, setOverview] = useState<TerraOverviewPayload | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedBurrowId, setSelectedBurrowId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'controls' | 'ui'>('controls');
+  const [inspectorTab, setInspectorTab] = useState<'controls' | 'ui' | 'shell'>('controls');
   const [showCreateModal, setShowCreateModal] = useState(false);
+
+  // Backend CLI / Shell state (keyed by burrow ID)
+  const [terminalLogsByBurrow, setTerminalLogsByBurrow] = useState<Record<string, TerraTerminalEntry[]>>({});
+  const [terminalInput, setTerminalInput] = useState('');
+  const [terminalRunning, setTerminalRunning] = useState(false);
+  const [cmdHistory, setCmdHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const terminalEndRef = useRef<HTMLDivElement | null>(null);
 
   // Create Burrow form
   const [newName, setNewName] = useState('');
@@ -115,7 +142,9 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
       setOverview(terraData as TerraOverviewPayload);
       setSelectedBurrowId((prev) => {
         if (prev && (terraData.burrows || []).some((b: TerraBurrowRecord) => b.id === prev)) return prev;
-        return terraData.burrows?.[0]?.id || null;
+        const first = terraData.burrows?.[0] || null;
+        if (first) setInspectorTab(defaultTabForBurrow(first));
+        return first?.id || null;
       });
       if (capRes && capRes.ok) {
         const capData = await capRes.json();
@@ -176,7 +205,10 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
       setNewDescription('');
       setShowCreateModal(false);
       await loadAll();
-      if (data.burrow?.id) setSelectedBurrowId(data.burrow.id);
+      if (data.burrow?.id) {
+        setSelectedBurrowId(data.burrow.id);
+        setInspectorTab(defaultTabForBurrow(data.burrow as TerraBurrowRecord));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create Burrow');
     }
@@ -292,6 +324,95 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
     }
   };
 
+  const handleSelectBurrow = (burrow: TerraBurrowRecord) => {
+    setSelectedBurrowId(burrow.id);
+    setInspectorTab(defaultTabForBurrow(burrow));
+  };
+
+  const handleRunTerminalCommand = async (rawCmd?: string) => {
+    if (!selectedBurrow || terminalRunning) return;
+    const cmd = String(rawCmd ?? terminalInput).trim();
+    if (!cmd) return;
+
+    if (cmd.toLowerCase() === 'clear') {
+      setTerminalLogsByBurrow((prev) => ({ ...prev, [selectedBurrow.id]: [] }));
+      setTerminalInput('');
+      return;
+    }
+
+    setTerminalRunning(true);
+    setTerminalInput('');
+    setCmdHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 40));
+    setHistoryIndex(-1);
+
+    try {
+      const res = await fetch(`/api/terra/burrows/${encodeURIComponent(selectedBurrow.id)}/exec`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: cmd }),
+      });
+      const data = await res.json();
+      const entry: TerraTerminalEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        command: cmd,
+        output: res.ok
+          ? String(data.output || '(no output)')
+          : String(data.error || `Command failed (HTTP ${res.status})`),
+        ok: Boolean(res.ok && data.ok),
+        exitCode: typeof data.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1,
+        statusCode: typeof data.statusCode === 'number' ? data.statusCode : null,
+        latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : 0,
+        executedAt: String(data.executedAt || new Date().toISOString()),
+      };
+      setTerminalLogsByBurrow((prev) => ({
+        ...prev,
+        [selectedBurrow.id]: [...(prev[selectedBurrow.id] || []), entry].slice(-50),
+      }));
+      if (data.burrow) {
+        void loadAll();
+      }
+      setTimeout(() => terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
+    } catch (err) {
+      const entry: TerraTerminalEntry = {
+        id: `${Date.now()}-err`,
+        command: cmd,
+        output: err instanceof Error ? err.message : 'Unable to execute Burrow command.',
+        ok: false,
+        exitCode: 1,
+        statusCode: null,
+        latencyMs: 0,
+        executedAt: new Date().toISOString(),
+      };
+      setTerminalLogsByBurrow((prev) => ({
+        ...prev,
+        [selectedBurrow.id]: [...(prev[selectedBurrow.id] || []), entry].slice(-50),
+      }));
+    } finally {
+      setTerminalRunning(false);
+    }
+  };
+
+  const handleTerminalKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp') {
+      if (cmdHistory.length === 0) return;
+      e.preventDefault();
+      const next = Math.min(historyIndex + 1, cmdHistory.length - 1);
+      setHistoryIndex(next);
+      setTerminalInput(cmdHistory[next] || '');
+    } else if (e.key === 'ArrowDown') {
+      if (historyIndex <= 0) {
+        setHistoryIndex(-1);
+        setTerminalInput('');
+        return;
+      }
+      e.preventDefault();
+      const next = historyIndex - 1;
+      setHistoryIndex(next);
+      setTerminalInput(cmdHistory[next] || '');
+    }
+  };
+
   const summary = overview?.summary;
 
   return (
@@ -387,11 +508,19 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
             <div className="grid grid-cols-1 gap-2.5">
               {(overview?.burrows || []).map((burrow) => {
                 const active = burrow.id === selectedBurrowId;
+                const isFrontend = Boolean(burrow.uiEnabled && burrow.appUrl);
                 return (
-                  <button
+                  <div
                     key={burrow.id}
-                    type="button"
-                    onClick={() => setSelectedBurrowId(burrow.id)}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectBurrow(burrow)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectBurrow(burrow);
+                      }
+                    }}
                     data-testid={`terra-burrow-tile-${burrow.slug}`}
                     className={`text-left border p-3.5 rounded-sm transition-colors cursor-pointer ${
                       active
@@ -403,27 +532,50 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                       <span className="font-display text-sm font-bold text-[var(--atax-theme-node-text)]">
                         {burrow.name}
                       </span>
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-emerald-400/30 text-emerald-300">
-                        {burrow.status}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border ${
+                            burrow.uiEnabled
+                              ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                              : 'border-sky-400/35 bg-sky-500/10 text-sky-300'
+                          }`}
+                        >
+                          {burrow.uiEnabled ? 'Frontend UI' : 'Backend CLI'}
+                        </span>
+                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-emerald-400/30 text-emerald-300">
+                          {burrow.status}
+                        </span>
+                      </div>
                     </div>
                     {burrow.appUrl && (
                       <div className="text-[11px] font-mono text-emerald-300/80 truncate mt-1">
                         {burrow.appUrl}
                       </div>
                     )}
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                      <span>{burrow.usage.activeShards} shards</span>
-                      <span>·</span>
-                      <span className="text-emerald-300">{burrow.linkedCapabilities.length} capabilities</span>
-                      {burrow.uiEnabled && burrow.appUrl && (
-                        <>
-                          <span>·</span>
-                          <span>UI Ready</span>
-                        </>
-                      )}
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{burrow.usage.activeShards} shards</span>
+                        <span>·</span>
+                        <span className="text-emerald-300">{burrow.linkedCapabilities.length} capabilities</span>
+                      </div>
+                      {isFrontend && burrow.appUrl ? (
+                        <a
+                          href={burrow.appUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          data-testid={`terra-burrow-frontend-link-${burrow.slug}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                        >
+                          Open Frontend <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ) : !burrow.uiEnabled ? (
+                        <span className="inline-flex items-center gap-1 text-sky-300">
+                          <Terminal className="w-3 h-3" /> Shell Ready
+                        </span>
+                      ) : null}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -454,18 +606,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setInspectorTab('controls')}
-                    className={`px-2.5 py-1 text-[11px] font-mono uppercase rounded-xs border cursor-pointer ${
-                      inspectorTab === 'controls'
-                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
-                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]'
-                    }`}
-                  >
-                    Controls &amp; Links
-                  </button>
+                <div className="flex flex-wrap items-center gap-1.5">
                   {selectedBurrow.uiEnabled && selectedBurrow.appUrl && (
                     <button
                       type="button"
@@ -479,6 +620,30 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                       Live App UI
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('shell')}
+                    data-testid="terra-shell-tab-btn"
+                    className={`px-2.5 py-1 text-[11px] font-mono uppercase rounded-xs border inline-flex items-center gap-1 cursor-pointer ${
+                      inspectorTab === 'shell'
+                        ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]'
+                    }`}
+                  >
+                    <Terminal className="w-3 h-3" />
+                    Shell / CLI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorTab('controls')}
+                    className={`px-2.5 py-1 text-[11px] font-mono uppercase rounded-xs border cursor-pointer ${
+                      inspectorTab === 'controls'
+                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]'
+                    }`}
+                  >
+                    Controls &amp; Links
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleDeleteBurrow(selectedBurrow.id)}
@@ -508,6 +673,89 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                     src={selectedBurrow.appUrl}
                     className="w-full min-h-[420px] rounded-xs border border-[var(--atax-theme-node-border)] bg-white"
                   />
+                </div>
+              ) : inspectorTab === 'shell' ? (
+                <div className="flex flex-col gap-2.5" data-testid="terra-burrow-terminal">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <div className="flex items-center gap-2 text-sky-300">
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>burrow@{selectedBurrow.slug}</span>
+                      {selectedBurrow.appUrl && (
+                        <span className="text-[var(--atax-theme-text-muted)] truncate max-w-[260px]">
+                          ({selectedBurrow.appUrl})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {['help', 'status', 'health', 'GET /', 'clear'].map((quickCmd) => (
+                        <button
+                          key={quickCmd}
+                          type="button"
+                          disabled={terminalRunning}
+                          onClick={() => void handleRunTerminalCommand(quickCmd)}
+                          className="px-2 py-0.5 text-[10px] font-mono border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)] hover:border-sky-400 hover:text-sky-200 rounded-xs cursor-pointer"
+                        >
+                          {quickCmd}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0F14] border border-slate-800 rounded-xs p-3 font-mono text-xs text-slate-200 min-h-[280px] max-h-[420px] overflow-y-auto flex flex-col gap-2.5">
+                    {(terminalLogsByBurrow[selectedBurrow.id] || []).length === 0 ? (
+                      <div className="text-slate-400 leading-relaxed">
+                        <div>Connected to Terra Burrow CLI for <span className="text-sky-300">{selectedBurrow.name}</span>.</div>
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          Type <span className="text-slate-300">help</span>, <span className="text-slate-300">status</span>, <span className="text-slate-300">health</span>, or run HTTP commands like <span className="text-slate-300">GET /health</span> or <span className="text-slate-300">POST /api/run {'{"ping":true}'}</span>.
+                        </div>
+                      </div>
+                    ) : (
+                      (terminalLogsByBurrow[selectedBurrow.id] || []).map((entry) => (
+                        <div key={entry.id} className="flex flex-col gap-1 border-b border-slate-800/70 pb-2 last:border-b-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-sky-300 break-all">
+                              <span className="text-emerald-400">burrow@{selectedBurrow.slug}:~$</span> {entry.command}
+                            </div>
+                            <span className={`text-[10px] shrink-0 ${entry.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {entry.statusCode ? `HTTP ${entry.statusCode}` : `exit ${entry.exitCode}`} · {entry.latencyMs}ms
+                            </span>
+                          </div>
+                          <pre className={`whitespace-pre-wrap break-words text-[11px] leading-relaxed ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>
+                            {entry.output}
+                          </pre>
+                        </div>
+                      ))
+                    )}
+                    <div ref={terminalEndRef} />
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleRunTerminalCommand();
+                    }}
+                    className="flex items-center gap-2 bg-[#0B0F14] border border-slate-800 focus-within:border-sky-400 rounded-xs px-3 py-2"
+                  >
+                    <span className="font-mono text-xs text-emerald-400 shrink-0">
+                      burrow@{selectedBurrow.slug}:~$
+                    </span>
+                    <input
+                      type="text"
+                      value={terminalInput}
+                      onChange={(e) => setTerminalInput(e.target.value)}
+                      onKeyDown={handleTerminalKeyDown}
+                      disabled={terminalRunning}
+                      placeholder="status | health | GET / | POST /api/... {json}"
+                      data-testid="terra-terminal-input"
+                      className="flex-1 bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={terminalRunning || !terminalInput.trim()}
+                      data-testid="terra-terminal-run-btn"
+                      className="px-2.5 py-1 text-[11px] font-mono uppercase bg-sky-500 text-slate-950 font-semibold rounded-xs disabled:opacity-40 cursor-pointer"
+                    >
+                      {terminalRunning ? 'Running...' : 'Run'}
+                    </button>
+                  </form>
                 </div>
               ) : (
                 <>
@@ -832,14 +1080,37 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
               placeholder="What this deployed app does"
               className="px-3 py-2 text-xs font-mono bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-xs text-[var(--atax-theme-text)]"
             />
-            <label className="flex items-center gap-2 text-xs font-mono text-[var(--atax-theme-text)]">
-              <input
-                type="checkbox"
-                checked={newUiEnabled}
-                onChange={(e) => setNewUiEnabled(e.target.checked)}
-              />
-              Enable interactive Live App UI preview
-            </label>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                Application Type
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewUiEnabled(true)}
+                  className={`px-2.5 py-2 text-xs font-mono rounded-xs border text-left cursor-pointer ${
+                    newUiEnabled
+                      ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                      : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                  }`}
+                >
+                  <div className="font-semibold">Frontend Web App</div>
+                  <div className="text-[10px] opacity-80">Direct UI link + iframe</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewUiEnabled(false)}
+                  className={`px-2.5 py-2 text-xs font-mono rounded-xs border text-left cursor-pointer ${
+                    !newUiEnabled
+                      ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                      : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                  }`}
+                >
+                  <div className="font-semibold">Backend Service</div>
+                  <div className="text-[10px] opacity-80">Interactive Shell / CLI</div>
+                </button>
+              </div>
+            </div>
             <div className="flex justify-end gap-2 mt-1">
               <button
                 type="button"
