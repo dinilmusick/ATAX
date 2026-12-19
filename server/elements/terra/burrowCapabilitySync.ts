@@ -194,7 +194,7 @@ export async function syncBurrowToTechneCapability(
       idempotent: true,
       mcp_exposed: true,
       confirmation_required: false,
-      endpoint_role: 'primary',
+      endpoint_role: 'action',
       skill_md: skillMd,
       execution_kind: 'api',
       execution_target: {
