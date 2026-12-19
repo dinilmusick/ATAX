@@ -1,9 +1,11 @@
 import {
+  TERRA_BURROW_ACTIONS,
   TERRA_BURROW_LINK_MODES,
   TERRA_PROVIDER_CATALOG,
   TERRA_SHARD_CATEGORIES,
   validateBurrowCapabilityLinkInput,
   validateBurrowInput,
+  validateTerraShardInput,
 } from '../../../shared/elements/terra/contract.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -21,13 +23,38 @@ const schema = (properties = {}, required = []) => ({
   additionalProperties: false,
 });
 
+function resolveRuntimeCtx(db, ctx) {
+  if (ctx && typeof ctx === 'object') return ctx;
+  if (db && typeof db === 'object' && ('env' in db || 'fetcher' in db)) return db;
+  return {};
+}
+
 function apiBase(ctx) {
   const env = ctx?.env || {};
-  const base = String(env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  const base = String(
+    env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || env.__appOrigin || env.APP_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   return base || null;
 }
 
 async function callTerraApi(ctx, path, { method = 'GET', body = null } = {}) {
+  const env = ctx?.env || {};
+  if (typeof env.__dispatchTerra === 'function') {
+    const dispatched = await env.__dispatchTerra(path, { method, body });
+    const status = Number(dispatched?.status ?? 200);
+    const payload = dispatched?.body && typeof dispatched.body === 'object' ? dispatched.body : dispatched || {};
+    if (status >= 400 || payload?.ok === false) {
+      return {
+        ok: false,
+        status,
+        error: payload?.error || `Terra API error (${status})`,
+      };
+    }
+    return { ok: true, ...payload };
+  }
+
   const base = apiBase(ctx);
   if (!base) {
     return {
@@ -35,11 +62,12 @@ async function callTerraApi(ctx, path, { method = 'GET', body = null } = {}) {
       error: 'ATAX_DASHBOARD_ORIGIN is not configured for remote Terra HTTP dispatch.',
     };
   }
-  const env = ctx?.env || {};
-  const res = await fetch(`${base}${path}`, {
+  const doFetch = typeof ctx?.fetcher === 'function' ? ctx.fetcher : fetch;
+  const res = await doFetch(`${base}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
+      Origin: base,
       ...(env.ATAX_OPERATOR_TOKEN ? { Authorization: `Bearer ${env.ATAX_OPERATOR_TOKEN}` } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -59,10 +87,11 @@ export const terraTools = [
     schema({
       ownerKey: { type: 'string', description: 'Optional owner scope (defaults to "default").' },
     }),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const ownerKey = encodeURIComponent(String(args?.ownerKey || 'default'));
-      const result = await callTerraApi(ctx, `/api/terra/overview?ownerKey=${ownerKey}`);
-      if (!result.ok && !apiBase(ctx)) {
+      const result = await callTerraApi(runtimeCtx, `/api/terra/overview?ownerKey=${ownerKey}`);
+      if (!result.ok && !apiBase(runtimeCtx) && typeof runtimeCtx?.env?.__dispatchTerra !== 'function') {
         return {
           element: 'terra',
           unitName: 'Burrow',
@@ -91,13 +120,63 @@ export const terraTools = [
       },
       ['name']
     ),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const check = validateBurrowInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
       if (args?.id) {
-        return callTerraApi(ctx, `/api/terra/burrows/${encodeURIComponent(args.id)}`, { method: 'PATCH', body: args });
+        return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.id)}`, { method: 'PATCH', body: args });
       }
-      return callTerraApi(ctx, '/api/terra/burrows', { method: 'POST', body: args });
+      return callTerraApi(runtimeCtx, '/api/terra/burrows', { method: 'POST', body: args });
+    }
+  ),
+  tool(
+    'atax_terra_shard_attach',
+    'Attach a Terra deployment Shard (edge, hosting, container, or worker) backed by a connected Vault provider account or ATAX Remote host to a Burrow.',
+    'atax:write',
+    schema(
+      {
+        burrowId: { type: 'string', description: 'Target Terra Burrow ID.' },
+        category: { type: 'string', enum: ['edge', 'hosting', 'container', 'worker'] },
+        provider: { type: 'string', description: 'Provider ID (e.g. cloudflare_pages, cloudflare_workers, vercel, fly, render, atax_remote).' },
+        providerAccountId: { type: 'string' },
+        remoteWorkerId: { type: 'string' },
+        label: { type: 'string' },
+        region: { type: 'string' },
+      },
+      ['burrowId', 'category', 'provider']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const check = validateTerraShardInput(args || {});
+      if (!check.ok) return { ok: false, error: check.errors.join(' ') };
+      return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/shards`, {
+        method: 'POST',
+        body: args,
+      });
+    }
+  ),
+  tool(
+    'atax_terra_burrow_action',
+    'Execute a Terra Burrow lifecycle or health action (redeploy, restart, pause, resume, health_check).',
+    'atax:write',
+    schema(
+      {
+        burrowId: { type: 'string', description: 'Target Terra Burrow ID.' },
+        action: { type: 'string', enum: TERRA_BURROW_ACTIONS, description: 'Lifecycle action to perform.' },
+      },
+      ['burrowId', 'action']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const action = String(args?.action || '').trim().toLowerCase();
+      if (!TERRA_BURROW_ACTIONS.includes(action)) {
+        return { ok: false, error: `Unsupported Burrow action "${args?.action}".` };
+      }
+      return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/actions`, {
+        method: 'POST',
+        body: { action },
+      });
     }
   ),
   tool(
@@ -115,10 +194,11 @@ export const terraTools = [
       },
       ['burrowId', 'capabilityId']
     ),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const check = validateBurrowCapabilityLinkInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
-      return callTerraApi(ctx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/capabilities`, {
+      return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/capabilities`, {
         method: 'POST',
         body: args,
       });

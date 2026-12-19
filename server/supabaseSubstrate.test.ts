@@ -803,13 +803,25 @@ test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-
   const nowMs = Date.parse('2026-12-10T10:34:24.000Z');
   const macMiniHeartbeat = '2026-12-10T08:56:01.511+00:00'; // ~5903s ago
 
-  const eventDrivenCheck = isLocalComputeWorkerOnline(
+  const defaultStaleCheck = isLocalComputeWorkerOnline(
     {
       status: 'idle',
       last_heartbeat_at: macMiniHeartbeat,
       metadata: { eventDriven: true },
     },
     nowMs
+  );
+  assert.equal(defaultStaleCheck.online, false);
+  assert.ok((defaultStaleCheck.heartbeatAgeSeconds ?? 0) > 5000);
+
+  const eventDrivenCheck = isLocalComputeWorkerOnline(
+    {
+      status: 'idle',
+      last_heartbeat_at: macMiniHeartbeat,
+      metadata: { eventDriven: true },
+    },
+    nowMs,
+    null
   );
   assert.equal(eventDrivenCheck.online, true);
   assert.ok((eventDrivenCheck.heartbeatAgeSeconds ?? 0) > 5000);
@@ -873,7 +885,14 @@ test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-
   }) as typeof fetch;
 
   const svc = createSubstrateService(makeEnv(), mockFetcher);
-  const res = await svc.getLocalComputeEnvironments();
+  const strictRes = await svc.getLocalComputeEnvironments();
+  assert.equal(strictRes.providerId, 'local_daemon');
+  assert.equal(strictRes.backend, 'supabase');
+  assert.equal(strictRes.count, 2);
+  assert.equal(strictRes.onlineCount, 0);
+  assert.equal(strictRes.workers[0].online, false);
+
+  const res = await svc.getLocalComputeEnvironments({ staleAfterSeconds: null });
   assert.equal(res.providerId, 'local_daemon');
   assert.equal(res.backend, 'supabase');
   assert.equal(res.count, 2);

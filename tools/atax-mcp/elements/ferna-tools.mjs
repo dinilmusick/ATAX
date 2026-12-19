@@ -21,13 +21,38 @@ const schema = (properties = {}, required = []) => ({
   additionalProperties: false,
 });
 
+function resolveRuntimeCtx(db, ctx) {
+  if (ctx && typeof ctx === 'object') return ctx;
+  if (db && typeof db === 'object' && ('env' in db || 'fetcher' in db)) return db;
+  return {};
+}
+
 function apiBase(ctx) {
   const env = ctx?.env || {};
-  const base = String(env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  const base = String(
+    env.ATAX_DASHBOARD_ORIGIN || env.ATAX_API_ORIGIN || env.__appOrigin || env.APP_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   return base || null;
 }
 
 async function callFernaApi(ctx, path, { method = 'GET', body = null } = {}) {
+  const env = ctx?.env || {};
+  if (typeof env.__dispatchFerna === 'function') {
+    const dispatched = await env.__dispatchFerna(path, { method, body });
+    const status = Number(dispatched?.status ?? 200);
+    const payload = dispatched?.body && typeof dispatched.body === 'object' ? dispatched.body : dispatched || {};
+    if (status >= 400 || payload?.ok === false) {
+      return {
+        ok: false,
+        status,
+        error: payload?.error || `Ferna API error (${status})`,
+      };
+    }
+    return { ok: true, ...payload };
+  }
+
   const base = apiBase(ctx);
   if (!base) {
     return {
@@ -35,11 +60,12 @@ async function callFernaApi(ctx, path, { method = 'GET', body = null } = {}) {
       error: 'ATAX_DASHBOARD_ORIGIN is not configured for remote Ferna HTTP dispatch.',
     };
   }
-  const env = ctx?.env || {};
-  const res = await fetch(`${base}${path}`, {
+  const doFetch = typeof ctx?.fetcher === 'function' ? ctx.fetcher : fetch;
+  const res = await doFetch(`${base}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
+      Origin: base,
       ...(env.ATAX_OPERATOR_TOKEN ? { Authorization: `Bearer ${env.ATAX_OPERATOR_TOKEN}` } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -59,10 +85,11 @@ export const fernaTools = [
     schema({
       ownerKey: { type: 'string', description: 'Optional owner scope (defaults to "default").' },
     }),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const ownerKey = encodeURIComponent(String(args?.ownerKey || 'default'));
-      const result = await callFernaApi(ctx, `/api/ferna/overview?ownerKey=${ownerKey}`);
-      if (!result.ok && !apiBase(ctx)) {
+      const result = await callFernaApi(runtimeCtx, `/api/ferna/overview?ownerKey=${ownerKey}`);
+      if (!result.ok && !apiBase(runtimeCtx) && typeof runtimeCtx?.env?.__dispatchFerna !== 'function') {
         return {
           element: 'ferna',
           unitName: 'Furnace',
@@ -92,13 +119,14 @@ export const fernaTools = [
       },
       ['name']
     ),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const check = validateFurnaceInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
       if (args?.id) {
-        return callFernaApi(ctx, `/api/ferna/furnaces/${encodeURIComponent(args.id)}`, { method: 'PATCH', body: args });
+        return callFernaApi(runtimeCtx, `/api/ferna/furnaces/${encodeURIComponent(args.id)}`, { method: 'PATCH', body: args });
       }
-      return callFernaApi(ctx, '/api/ferna/furnaces', { method: 'POST', body: args });
+      return callFernaApi(runtimeCtx, '/api/ferna/furnaces', { method: 'POST', body: args });
     }
   ),
   tool(
@@ -116,10 +144,11 @@ export const fernaTools = [
       },
       ['furnaceId', 'category', 'provider']
     ),
-    async (args, ctx) => {
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
       const check = validateFernaShardInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
-      return callFernaApi(ctx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/shards`, {
+      return callFernaApi(runtimeCtx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/shards`, {
         method: 'POST',
         body: args,
       });

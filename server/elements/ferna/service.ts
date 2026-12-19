@@ -501,8 +501,12 @@ export class FernaService {
 }
 
 export function createFernaServiceFromEnv(env: Record<string, string | undefined>): FernaService {
-  const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim();
-  const serviceKey = String(env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || '').trim();
+  const supabaseUrl = String(
+    env.ATAX_SUPABASE_URL || env.SUPABASE_URL || env.VITE_SUPABASE_URL || ''
+  ).trim();
+  const serviceKey = String(
+    env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
+  ).trim();
   const repo: FernaRepository =
     supabaseUrl && serviceKey
       ? new SupabaseFernaRepository(supabaseUrl, serviceKey)

@@ -15,7 +15,7 @@ export const CONNECTION_STATES = Object.freeze(['connected', 'stale', 'offline']
 export const EXECUTION_STATES = Object.freeze(['available', 'busy', 'suspended', 'draining', 'disabled']);
 const DEFAULT_LEASE_SECONDS = 90;
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
-const DEFAULT_STALE_HEARTBEAT_SECONDS = 120;
+export const DEFAULT_STALE_HEARTBEAT_SECONDS = 120;
 
 const fallbackMemoryStore = {
   workers: new Map(),
@@ -178,9 +178,18 @@ function normalizeConnectionState(raw, { isOffline = false, heartbeatFresh = tru
 
 function normalizeExecutionState(raw, row = {}) {
   const meta = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const hasActiveWork = Boolean(
+    row?.current_job_id ||
+    row?.current_execution_id ||
+    row?.status === 'busy' ||
+    Number(meta.activeInvocations || 0) > 0
+  );
   const explicit = String(
     raw || row?.execution_state || meta.executionState || meta.execution_state || ''
   ).trim().toLowerCase();
+  if (explicit === 'busy' && !hasActiveWork && String(row?.status || '').toLowerCase() === 'idle') {
+    return 'available';
+  }
   if (EXECUTION_STATES.includes(explicit)) return explicit;
   const avail = String(meta.availabilityState || meta.availability_state || '').trim().toLowerCase();
   if (EXECUTION_STATES.includes(avail)) return avail;
@@ -548,9 +557,13 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       return enrichWorkerOnline(updatedWorker);
     },
 
-    async listWorkers({ staleAfterSeconds = null, includeDuplicates = false } = {}) {
+    async listWorkers({ staleAfterSeconds = DEFAULT_STALE_HEARTBEAT_SECONDS, includeDuplicates = false } = {}) {
+      const effectiveStale =
+        staleAfterSeconds === null || staleAfterSeconds === undefined
+          ? DEFAULT_STALE_HEARTBEAT_SECONDS
+          : staleAfterSeconds;
       if (!cfg) {
-        const list = Array.from(mem.workers.values()).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+        const list = Array.from(mem.workers.values()).map((w) => enrichWorkerOnline(w, effectiveStale));
         return includeDuplicates ? list : deduplicateWorkers(list);
       }
       const rows = await sbRequest(
@@ -558,7 +571,7 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         fetcher,
         'atax_local_workers?select=*&order=last_heartbeat_at.desc&limit=100'
       );
-      const list = (Array.isArray(rows) ? rows : []).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+      const list = (Array.isArray(rows) ? rows : []).map((w) => enrichWorkerOnline(w, effectiveStale));
       return includeDuplicates ? list : deduplicateWorkers(list);
     },
 
@@ -675,18 +688,30 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         w.current_execution_id = null;
         w.current_phase = null;
         if (w.status === 'busy') w.status = 'idle';
+        const clearedMeta = w.metadata && typeof w.metadata === 'object'
+          ? {
+              ...w.metadata,
+              activeInvocations: 0,
+              currentExecutionId: null,
+              currentPhase: null,
+              executionState: null,
+              execution_state: null,
+            }
+          : {};
         if (w.execution_state === 'busy') {
-          w.execution_state = normalizeExecutionState(undefined, { ...w, status: w.status, current_job_id: null, execution_state: null });
+          w.execution_state = normalizeExecutionState(undefined, {
+            ...w,
+            status: w.status,
+            current_job_id: null,
+            current_execution_id: null,
+            execution_state: null,
+            metadata: clearedMeta,
+          });
         }
-        if (w.metadata && typeof w.metadata === 'object') {
-          w.metadata = {
-            ...w.metadata,
-            activeInvocations: 0,
-            currentExecutionId: null,
-            currentPhase: null,
-            executionState: w.execution_state,
-          };
-        }
+        w.metadata = {
+          ...clearedMeta,
+          executionState: w.execution_state,
+        };
         w.updated_at = ts;
         mem.workers.set(workerId, w);
         emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPDATE', record: enrichWorkerOnline(w) });
@@ -701,8 +726,25 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       if (!w) return;
       if (jobId && w.current_job_id && w.current_job_id !== jobId) return;
       const nextStatus = w.status === 'busy' ? 'idle' : w.status;
+      const clearedMeta = w.metadata && typeof w.metadata === 'object'
+        ? {
+            ...w.metadata,
+            activeInvocations: 0,
+            currentExecutionId: null,
+            currentPhase: null,
+            executionState: null,
+            execution_state: null,
+          }
+        : {};
       const nextExec = w.execution_state === 'busy'
-        ? normalizeExecutionState(undefined, { ...w, status: nextStatus, current_job_id: null, execution_state: null })
+        ? normalizeExecutionState(undefined, {
+            ...w,
+            status: nextStatus,
+            current_job_id: null,
+            current_execution_id: null,
+            execution_state: null,
+            metadata: clearedMeta,
+          })
         : w.execution_state;
       await sbRequest(
         cfg,

@@ -363,7 +363,7 @@ function createDataApiClient(config: DataApiConfig, fetcher: typeof fetch) {
 export function isLocalComputeWorkerOnline(
   row: { status?: unknown; last_heartbeat_at?: unknown; metadata?: unknown },
   nowMs: number = Date.now(),
-  staleAfterSeconds: number | null = null
+  staleAfterSeconds: number | null = 120
 ): { online: boolean; heartbeatAgeSeconds: number | null } {
   const lastMs = typeof row.last_heartbeat_at === 'string' ? Date.parse(row.last_heartbeat_at) : NaN;
   const heartbeatAgeSeconds = Number.isFinite(lastMs)
@@ -3436,7 +3436,7 @@ export function createSubstrateService(
       const { online, heartbeatAgeSeconds } = isLocalComputeWorkerOnline(
         row,
         now,
-        options.staleAfterSeconds ?? null
+        options.staleAfterSeconds === undefined ? 120 : options.staleAfterSeconds
       );
       return {
         worker_id: String(row.worker_id || ''),
