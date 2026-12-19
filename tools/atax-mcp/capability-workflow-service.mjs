@@ -1980,9 +1980,8 @@ export function createCapabilityWorkflowService({
               });
               const visibility = String(
                 repositoryInfo?.visibility ||
-                (repositoryInfo?.private === true || repositoryInfo?.is_private === true ? 'private' : 'public') ||
                 nodeInput?.visibility ||
-                'private'
+                (repositoryInfo?.private === false || repositoryInfo?.is_private === false ? 'public' : 'private')
               ).toLowerCase();
               const orchestration = await invokeWorkflowNodeTool('atax_capability_fmrl_orchestrate', {
                 mode: 'dispatch_ci',
@@ -1996,6 +1995,8 @@ export function createCapabilityWorkflowService({
                 source_account: accountAlias,
                 fmrl_account: accountAlias,
                 runner_os: nodeInput?.runnerOs || 'ubuntu-latest',
+                ci_mode: nodeInput?.ciMode || 'direct',
+                force_fmrl: nodeInput?.forceFmrl === true,
                 command,
               });
               const ciExecution = orchestration?.ciExecution || orchestration?.result?.ciExecution || null;
