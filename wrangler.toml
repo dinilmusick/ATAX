@@ -5,6 +5,9 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 keep_vars = true
 
+[vars]
+ATAX_DASHBOARD_ORIGIN = "https://atax.dextro1n1laevo.workers.dev"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
