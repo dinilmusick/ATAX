@@ -559,16 +559,31 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                         <span className="text-emerald-300">{burrow.linkedCapabilities.length} capabilities</span>
                       </div>
                       {isFrontend && burrow.appUrl ? (
-                        <a
-                          href={burrow.appUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          data-testid={`terra-burrow-frontend-link-${burrow.slug}`}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                        >
-                          Open Frontend <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href={burrow.appUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            data-testid={`terra-burrow-frontend-link-${burrow.slug}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            Open Frontend <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedBurrowId(burrow.id);
+                              setInspectorTab('shell');
+                            }}
+                            data-testid={`terra-burrow-cli-btn-${burrow.slug}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-sky-400/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                            title="Open Backend CLI"
+                          >
+                            <Terminal className="w-2.5 h-2.5" /> CLI
+                          </button>
+                        </div>
                       ) : !burrow.uiEnabled ? (
                         <span className="inline-flex items-center gap-1 text-sky-300">
                           <Terminal className="w-3 h-3" /> Shell Ready
