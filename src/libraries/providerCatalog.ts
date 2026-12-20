@@ -28,7 +28,9 @@ export type ProviderCategory =
   | 'repo_ci'
   | 'ci'
   | 'compute'
-  | 'storage_database'
+  | 'storage'
+  | 'databases'
+  | 'backend_platforms'
   | 'inference'
   | 'communications';
 
@@ -85,14 +87,9 @@ const COMPUTE_GROUP_IDS = new Set([
   'oracle_cloud',
 ]);
 
-const STORAGE_DATABASE_GROUP_IDS = new Set([
-  'neon',
-  'supabase',
-  'turso',
-  'backblaze_b2',
-  'tigris',
-  'firebase',
-]);
+const STORAGE_GROUP_IDS = new Set(['backblaze_b2', 'tigris']);
+const DATABASE_GROUP_IDS = new Set(['neon', 'turso']);
+const BACKEND_PLATFORM_GROUP_IDS = new Set(['supabase', 'firebase']);
 
 const COMMUNICATIONS_GROUP_IDS = new Set(['google', 'gmail', 'meta']);
 
@@ -103,7 +100,9 @@ function deriveCategory(manifest: ProviderManifest): ProviderCategory {
   if (COMMUNICATIONS_GROUP_IDS.has(id)) return 'communications';
   if (INFERENCE_PROVIDER_IDS.has(id)) return 'inference';
   if (COMPUTE_GROUP_IDS.has(id)) return 'compute';
-  if (STORAGE_DATABASE_GROUP_IDS.has(id)) return 'storage_database';
+  if (STORAGE_GROUP_IDS.has(id)) return 'storage';
+  if (DATABASE_GROUP_IDS.has(id)) return 'databases';
+  if (BACKEND_PLATFORM_GROUP_IDS.has(id)) return 'backend_platforms';
   throw new Error(`Provider "${id}" is missing an explicit UI category.`);
 }
 
@@ -133,7 +132,9 @@ export const PROVIDER_GROUPS: ReadonlyArray<Pick<ProviderGroup, 'id' | 'label'>>
   { id: 'repo_ci', label: 'Repo & CI' },
   { id: 'ci', label: 'CI' },
   { id: 'compute', label: 'Cloud Compute' },
-  { id: 'storage_database', label: 'Storage & Databases' },
+  { id: 'storage', label: 'Storage' },
+  { id: 'databases', label: 'Databases' },
+  { id: 'backend_platforms', label: 'Backend Platforms' },
   { id: 'inference', label: 'AI & Inference' },
   { id: 'communications', label: 'Platform Integrations' },
 ];
