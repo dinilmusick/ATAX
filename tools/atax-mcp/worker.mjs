@@ -44,6 +44,7 @@ import {
   PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+  PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
 } from '../../shared/techne-workflow-contract.mjs';
 import {createCapabilityWorkflowService} from './capability-workflow-service.mjs';
 import {createDistributedWorkflowDispatcher, defaultWorkflowDispatchStore} from './distributed-workflow-dispatcher.mjs';
@@ -124,7 +125,7 @@ const ATAX_INTRO_DOCUMENTATION = {
     primaryArtifact: 'Workflow',
     publicMcpTool: 'atax_workflow',
     publicMcpTools: [...PUBLIC_MCP_TOOL_NAMES],
-    legacyTerminologyNote: 'ATAX 3.0 exposes atax_workflow as the primary executable MCP tool alongside four read-only workflow companion tools: atax_workflow_debug, atax_workflow_nodes, atax_workflow_handle_suggest, and atax_workflow_run_history. Legacy consolidated, module, and direct execution tools have been removed.',
+    legacyTerminologyNote: 'ATAX 3.0 exposes atax_workflow as the primary executable MCP tool alongside four read-only workflow companion tools (atax_workflow_debug, atax_workflow_nodes, atax_workflow_handle_suggest, atax_workflow_run_history) and atax_working_brain_load for session Working Brain loading with focal-viewport retrieval. Legacy consolidated, module, and direct execution tools have been removed.',
     workflowFirstLoop: 'atax_workflow (operations.list -> discover -> compose -> validate -> execute -> inspect / checkpoint)',
     directCapabilityPolicy: {
       allowDirectInvocation: false,
@@ -803,6 +804,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       'atax_session_brain_options',
       'atax_session_brain_select',
       'atax_brain_working_list',
+      PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
     ]);
     if (!bootstrapOperations.has(effectiveToolName)) {
       if (!sessionId) {
@@ -1179,6 +1181,7 @@ const WORKFLOW_PUBLIC_TOOLS = createWorkflowPublicTools({
   service: capabilityWorkflowService,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
+  workingBrainSessionService,
 });
 for (const publicTool of WORKFLOW_PUBLIC_TOOLS) {
   byName.set(publicTool.name, publicTool);
@@ -1214,7 +1217,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
         isError:true,
         content:[{
           type:'text',
-          text:'SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED: ATAX 3.0 exposes only "atax_workflow" plus its four read-only workflow companion tools ("atax_workflow_debug", "atax_workflow_nodes", "atax_workflow_handle_suggest", "atax_workflow_run_history"). Legacy consolidated, module, and direct execution tools have been removed. Call atax_workflow with operation "operations.list" for authorized operations or "discover" to inspect all registered module node categories and capabilities.',
+          text:'SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED: ATAX 3.0 exposes only "atax_workflow" plus its four read-only workflow companion tools ("atax_workflow_debug", "atax_workflow_nodes", "atax_workflow_handle_suggest", "atax_workflow_run_history") and "atax_working_brain_load" for session Working Brain loading via focal-viewport retrieval. Legacy consolidated, module, and direct execution tools have been removed. Call atax_workflow with operation "operations.list" for authorized operations or "discover" to inspect all registered module node categories and capabilities.',
         }],
       });
     }
