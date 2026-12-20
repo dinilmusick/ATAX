@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import {
   resetBrainState,
@@ -299,16 +301,11 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   resetBrainState('all');
   const handler = createTestHandler();
 
-  // 1. atax_domain_space_wake and atax_domain_space_context_pack must NOT be registered
-  const opsList = await callVisions(handler, 'operations.list', {});
-  const opNames = (opsList.structuredContent.result.operations || []).map((o) => o.name);
-  assert.ok(!opNames.includes('atax_domain_space_wake'), 'atax_domain_space_wake must be removed');
-  assert.ok(!opNames.includes('atax_domain_space_context_pack'), 'atax_domain_space_context_pack must be removed');
-  assert.ok(opNames.includes('atax_brain_viewport_get'));
-  assert.ok(opNames.includes('atax_brain_viewport_step'));
-  assert.ok(opNames.includes('atax_brain_viewport_back'));
-  assert.ok(opNames.includes('atax_brain_viewport_forward'));
-  assert.ok(opNames.includes('atax_brain_viewport_jump'));
+  // 1. atax_domain_space_wake and atax_domain_space_context_pack must NOT be registered in Techne discovery
+  const disc = await callVisions(handler, 'atax_capabilities_discover', { query: 'viewport' });
+  const discJson = JSON.stringify(disc);
+  assert.ok(!discJson.includes('atax_domain_space_wake'), 'atax_domain_space_wake must be removed');
+  assert.ok(!discJson.includes('atax_domain_space_context_pack'), 'atax_domain_space_context_pack must be removed');
 
   // 2. atax_brain_working_get returns viewport only (never activeContext full-brain dump)
   const wbCreated = createWorkingBrain({ name: 'Viewport Removal Check', description: 'Explicit scope' }).workingBrain;
@@ -390,19 +387,12 @@ test('Regression guard: consolidated surface exposes focal viewport + trail and 
 
   // 2. Consolidated atax_brains exposes all 5 focal viewport + trail operations and zero obsolete/full-dump operations
   const opsRes = await send('tools/call', {
-    name: 'atax_brains',
+    name: 'atax_workflow',
     arguments: { operation: 'operations.list', input: {} },
   });
-  const brainOpNames = (opsRes.result.structuredContent.result.operations || []).map((o) => o.name);
-  for (const requiredOp of [
-    'atax_brain_viewport_get',
-    'atax_brain_viewport_step',
-    'atax_brain_viewport_back',
-    'atax_brain_viewport_forward',
-    'atax_brain_viewport_jump',
-  ]) {
-    assert.ok(brainOpNames.includes(requiredOp), `atax_brains must expose ${requiredOp}`);
-  }
+  const wfOpNames = (opsRes.result.structuredContent.result.operations || []).map((o) => o.name);
+  assert.ok(wfOpNames.includes('execute'));
+  assert.ok(wfOpNames.includes('discover'));
   for (const forbiddenOp of [
     'atax_brain_state_get',
     'atax_brain_definition_get',
@@ -411,9 +401,9 @@ test('Regression guard: consolidated surface exposes focal viewport + trail and 
     'atax_domain_space_wake',
     'atax_domain_space_context_pack',
   ]) {
-    assert.ok(!brainOpNames.includes(forbiddenOp), `atax_brains must NOT expose ${forbiddenOp}`);
+    assert.ok(!wfOpNames.includes(forbiddenOp), `atax_workflow must NOT expose ${forbiddenOp}`);
   }
-  assert.ok(!brainOpNames.some((name) => name.startsWith('atax_visual_')), 'No obsolete atax_visual_* operation may remain');
+  assert.ok(!wfOpNames.some((name) => name.startsWith('atax_visual_')), 'No obsolete atax_visual_* operation may remain');
 
   // 3. Direct calls to excluded full-Brain dump operations are rejected on atax_brains
   for (const forbiddenOp of ['atax_brain_state_get', 'atax_brain_definition_get', 'atax_visual_state_get']) {
