@@ -19,7 +19,7 @@
  * executes through the canonical runCall path, so scopes, Working Brain session binding,
  * guidance and telemetry remain identical to the underlying tools.
  */
-import { DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS } from '../../shared/stock-capabilities.mjs';
+import { DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS, DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS } from '../../shared/stock-capabilities.mjs';
 import { assertSafeBridgeUrl } from './github-codespaces-transport.mjs';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -99,19 +99,11 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
       'atax_work_socket_agent_handoff',
       'atax_work_socket_agent_status',
       'atax_work_socket_periodic_attend',
-      'atax_github_codespace_exec',
       'atax_remote_workers_availability',
-      'atax_compute_local_job_submit',
       'atax_compute_local_job_status',
-      'atax_compute_local_job_cancel',
-      'atax_compute_remote_message_send',
       'atax_compute_remote_messages_list',
-      'atax_compute_remote_android_apps_list',
-      'atax_compute_remote_android_app_launch',
       'atax_compute_remote_android_command_inspect',
-      'atax_ci_run',
       'atax_ci_inspect',
-      'atax_compute_request',
     ],
   },
   {
@@ -131,6 +123,9 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
       'atax_workflow_save',
       'atax_workflow_instantiate_for_goal',
       'atax_workflow_save_back_to_preset',
+      'atax_workflow_cancel',
+      'atax_workflow_resume',
+      'atax_workflow_reconcile_stale',
       'atax_workflow_cleanup_expired',
       'atax_workflow_list',
       'atax_workflow_get',
@@ -228,7 +223,7 @@ export function createConsolidatedTools({ tools, invokeTool, canUseScope }) {
   const endpoints = CONSOLIDATED_ENDPOINTS.map((endpoint) => {
     const opMap = new Map();
     for (const op of endpoint.operations) {
-      if (DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS.includes(op)) continue;
+      if (DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS.includes(op) || DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS.includes(op)) continue;
       const entry = byName.get(op);
       if (entry) opMap.set(op, entry);
     }
@@ -257,12 +252,12 @@ export function createConsolidatedTools({ tools, invokeTool, canUseScope }) {
               ],
             };
           }
-          if (DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS.includes(operation)) {
+          if (DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS.includes(operation) || DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS.includes(operation)) {
             return {
               isError: true,
               content: [{
                 type: 'text',
-                text: 'WORKFLOW_ONLY_EXECUTION_REQUIRED: Direct isolated capability execution is disabled. Discover capabilities with atax_capabilities operation atax_capabilities_discover and execute them via Capability Workflows (atax_workflow_compose + atax_workflow_execute).',
+                text: `WORKFLOW_ONLY_EXECUTION_REQUIRED: Direct execution of '${operation}' outside Techne Workflows is disabled at the server boundary. Discover capabilities with atax_capabilities operation atax_capabilities_discover and execute '${operation}' as a Techne Workflow node via atax_workflow_compose + atax_workflow_execute.`,
               }],
             };
           }
