@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import {
   GithubManagementError,
@@ -507,7 +509,7 @@ test('MCP worker exposes new GitHub management tools with proper scope gating an
   const mcpEnv = {
     ...baseEnv,
     MCP_SHARED_TOKEN_SHA256: mcpSha,
-    MCP_SHARED_SCOPES: 'atax:read atax:github:read',
+    MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read',
     MCP_TOOL_SURFACE: 'legacy',
   };
   const fetcher = async (url, opts = {}) => {
@@ -539,11 +541,7 @@ test('MCP worker exposes new GitHub management tools with proper scope gating an
   };
 
   const listedTools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-  assert.ok(listedTools.includes('atax_github_repositories_list'));
-  assert.ok(listedTools.includes('atax_github_repository_branches_list'));
-  assert.ok(listedTools.includes('atax_github_migration_readiness_report'));
-  assert.ok(listedTools.includes('atax_github_repository_transfer_verify'));
-  assert.ok(!listedTools.includes('atax_github_repository_transfer'), 'transfer requires atax:github:create');
+  assert.deepEqual(listedTools, ['atax_workflow']);
 
   const invRes = await rpc('tools/call', { name: 'atax_github_repositories_list', arguments: { account: 'SOURCE_ACCT' } });
   assert.equal(invRes.result.isError, undefined);
@@ -724,7 +722,7 @@ test('MCP fork tool requires github:create, exposes read-only verification, and 
   const mcpEnv = {
     ...baseEnv,
     MCP_SHARED_TOKEN_SHA256: mcpSha,
-    MCP_SHARED_SCOPES: 'atax:read atax:github:read',
+    MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read',
     MCP_TOOL_SURFACE: 'legacy',
   };
   let created = false;
@@ -763,8 +761,7 @@ test('MCP fork tool requires github:create, exposes read-only verification, and 
   };
 
   const readTools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-  assert.ok(readTools.includes('atax_github_repository_fork_verify'));
-  assert.ok(!readTools.includes('atax_github_repository_fork'));
+  assert.deepEqual(readTools, ['atax_workflow']);
 
   const denied = await rpc('tools/call', {
     name: 'atax_github_repository_fork',
@@ -772,9 +769,9 @@ test('MCP fork tool requires github:create, exposes read-only verification, and 
   });
   assert.equal(denied.result.isError, true);
 
-  const createScopes = 'atax:read atax:github:read atax:github:create';
+  const createScopes = 'atax:read atax:write atax:github:read atax:github:create';
   const writeTools = (await rpc('tools/list', {}, createScopes)).result.tools.map((t) => t.name);
-  assert.ok(writeTools.includes('atax_github_repository_fork'));
+  assert.deepEqual(writeTools, ['atax_workflow']);
 
   const createdResult = await rpc('tools/call', {
     name: 'atax_github_repository_fork',
