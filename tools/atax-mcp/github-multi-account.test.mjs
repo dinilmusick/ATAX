@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createFmrlAuthorization} from './fmrl-authorization.mjs';
 import {webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
 import {ensureTestWorkingBrainSession, createSessionBindingRpcHandler} from './test-session-bootstrap.mjs';
@@ -306,7 +307,8 @@ test('Phase4: pooled FMRL dispatch & status enforce account consistency and non-
     return (await altHandler(req,altEnv)).json();
   };
 
-  const disp=await callAlt('atax_fmrl_create_run_dispose',{repository:'alt-owner/AppOne',ref:'b'.repeat(40),account:'WORK'});
+  const fmrlAuth=createFmrlAuthorization({workload:{repository:'alt-owner/AppOne',ref:'b'.repeat(40),mode:'direct'},decision:'approved',selectedHostAccount:'WORK'});
+  const disp=await callAlt('atax_fmrl_create_run_dispose',{repository:'alt-owner/AppOne',ref:'b'.repeat(40),account:'WORK',host_account:'WORK',fmrl_authorization:fmrlAuth});
   assert.equal(disp.result.isError,undefined);
   assert.equal(disp.result.structuredContent.result.account,'WORK');
   assert.equal(disp.result.structuredContent.result.dispatched_account,'WORK');

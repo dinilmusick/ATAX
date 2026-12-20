@@ -1,6 +1,7 @@
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createFmrlAuthorization} from './fmrl-authorization.mjs';
 import {createHash, webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
 import {CANONICAL_RPC_ALLOWLIST} from './data-api-ledger.mjs';
@@ -396,7 +397,7 @@ test('permanent repository path never skips github-specific auth or owner valida
   const denied=await makeGitCall('atax_github_repository_create',{name:'Demo'},{env:{...gitEnv,MCP_SHARED_SCOPES:'atax:read atax:write'}});
   assert.equal(denied.isError,true);
   assert.equal((await makeGitCall('atax_github_repository_create',{name:'Demo'},{env:{...gitEnv,GH_KEY_PERSONAL:''}})).isError,true);
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'a'.repeat(40)},{env:{...gitEnv,MCP_GITHUB_OWNER:'malicious'}})).isError,true);
+  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'a'.repeat(40),fmrl_authorization:createFmrlAuthorization({workload:{repository:'dinilmusick/Skipo',ref:'a'.repeat(40),mode:'direct'},decision:'approved',selectedHostAccount:'PERSONAL'})},{env:{...gitEnv,MCP_GITHUB_OWNER:'malicious'}})).isError,true);
 });
 test('FMRL dispatch leases a 48-hour pool, keeps target metadata out of workflow inputs, and preserves account binding',async()=>{
   const calls=[]; const secretCalls=[]; const ref='f'.repeat(40);
@@ -410,7 +411,8 @@ test('FMRL dispatch leases a 48-hour pool, keeps target metadata out of workflow
     }
   };
   const env={...gitEnv,__testFmrlSecretWriter:async(_fetcher,repo,_token,name)=>{secretCalls.push({repo,name});}};
-  const result=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,event:'pull_request',workflow:'ci.yml',mode:'workflow'},{fetcher:fakeGitHub(calls),env,ledgerDb:ledger});
+  const fmrlAuth=createFmrlAuthorization({workload:{repository:'dinilmusick/Skipo',ref,event:'pull_request',workflow:'ci.yml',mode:'workflow'},decision:'approved',selectedHostAccount:'PERSONAL'});
+  const result=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,event:'pull_request',workflow:'ci.yml',mode:'workflow',host_account:'PERSONAL',fmrl_authorization:fmrlAuth},{fetcher:fakeGitHub(calls),env,ledgerDb:ledger});
   assert.equal(result.isError,undefined);
   assert.equal(result.structuredContent.result.state,'dispatch_accepted_not_executed');
   assert.equal(result.structuredContent.result.pool_repository,pool.repository_full_name);

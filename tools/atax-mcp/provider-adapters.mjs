@@ -14,6 +14,11 @@ import {
   areSameProviderIdentity,
 } from './provider-identity.mjs';
 import { ensureGithubFmrlPool, configureGithubFmrlRun, releaseGithubFmrlPool } from './fmrl-pool.mjs';
+import {
+  validateFmrlAuthorization,
+  buildFmrlAuthorizationError,
+  normalizeAccountAlias,
+} from './fmrl-authorization.mjs';
 
 export {
   discoverProviderIdentity,
@@ -1819,6 +1824,24 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       if (!/^[0-9a-f]{40}$/.test(sha)) {
         throw new Error('Tier D FMRL dispatch requires exact 40-character lowercase commit SHA in request.ref.');
       }
+      // Canonical FMRL authorization boundary: reject any dispatch lacking valid,
+      // workload-bound, non-replayable user approval, explicit host-account selection,
+      // independent source-account authorization (when distinct), and final preflight.
+      const fmrlAuthCheck = validateFmrlAuthorization({
+        workload: request,
+        authorization: request.fmrlAuthorization || request.fmrl_authorization || null,
+        eligibleHostAccounts: [selected],
+        sourceAccount: request.sourceAccount || request.source_account || null,
+        requiresSourceAccountAuthorization: Boolean(request.requiresSourceAccountAuthorization),
+        interactiveClient: request.interactiveClient !== false && request.interactive_client !== false,
+        nowMs: typeof request.nowMs === 'number' ? request.nowMs : Date.now(),
+        consumeNonce: true,
+        enforceDispatchPreflight: true,
+        ...(request.replayRegistry ? { replayRegistry: request.replayRegistry } : {}),
+      });
+      if (!fmrlAuthCheck.permitted || normalizeAccountAlias(selected.alias) !== fmrlAuthCheck.selected_host_account) {
+        throw buildFmrlAuthorizationError(fmrlAuthCheck);
+      }
       const requestId = randomUuid();
       const fmrlMode = request.mode && ['direct', 'workflow'].includes(request.mode) ? request.mode : 'direct';
       const fmrlWorkspaceAccount = {
@@ -1908,6 +1931,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           capability: 'ci_cd',
           status: 'dispatch_accepted_not_executed',
           external_run_id: requestId,
+          fmrl_authorization_audit: fmrlAuthCheck.audit,
           cleanup_verified: false,
           rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
           rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
@@ -1951,6 +1975,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
         capability: 'ci_cd',
         status: 'dispatch_accepted_not_executed',
         external_run_id: requestId,
+        fmrl_authorization_audit: fmrlAuthCheck.audit,
         cleanup_verified: false,
         rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
         rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
@@ -2139,11 +2164,13 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     if (isFmrl) {
       let poolRepository = executionRecord.pool_repository || null;
       let poolExpiresAt = executionRecord.pool_expires_at || null;
-      if (!poolRepository && executionRecord.db && typeof executionRecord.db.rpc === 'function') {
+      let poolId = executionRecord.pool_id || null;
+      if ((!poolRepository || !poolId) && executionRecord.db && typeof executionRecord.db.rpc === 'function') {
         const record = await executionRecord.db.rpc('atax_fmrl_run_get_v1', { request_id_in: runId });
         if (record) {
-          poolRepository = record.repository_full_name;
+          poolRepository = poolRepository || record.repository_full_name;
           poolExpiresAt = record.pool_expires_at ?? poolExpiresAt;
+          poolId = poolId || record.pool_id || null;
         }
       }
       if (poolRepository) {
@@ -2168,10 +2195,80 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
             pool_repository: poolRepository,
             pool_expires_at: poolExpiresAt,
             status: 'awaiting_github_run_discovery',
-            cleanup_verified: true,
+            cleanup_attempted: false,
+            cleanup_verified: false,
             checkedAt,
           };
         }
+        const runStatus = String(run.status || 'unknown').toLowerCase();
+        const runConclusion = run.conclusion ? String(run.conclusion).toLowerCase() : null;
+        const isTerminal =
+          runStatus === 'completed' ||
+          runStatus === 'failed' ||
+          runStatus === 'cancelled' ||
+          runStatus === 'canceled' ||
+          runStatus === 'timed_out' ||
+          Boolean(runConclusion);
+
+        let cleanupAttempted = false;
+        let cleanupVerified = false;
+        if (isTerminal) {
+          cleanupAttempted = true;
+          let checkoutCleaned = false;
+          try {
+            const jobsRes = await fetchJsonWithTimeout(
+              fetcher,
+              `https://api.github.com/repos/${poolRepository}/actions/runs/${run.id}/jobs?per_page=50`,
+              { method: 'GET', headers }
+            );
+            if (jobsRes.res?.ok) {
+              const steps = (jobsRes.data?.jobs || []).flatMap((j) => j.steps || []);
+              const cleanupStep = steps.find((s) => {
+                const name = String(s.name || '').toLowerCase();
+                return name.includes('remove private checkout') || name.includes('cleanup') || name.includes('teardown');
+              });
+              if (cleanupStep) {
+                checkoutCleaned = String(cleanupStep.conclusion || '').toLowerCase() === 'success';
+              } else if ((runConclusion === 'cancelled' || runConclusion === 'canceled') && steps.length === 0) {
+                checkoutCleaned = true;
+              }
+            }
+          } catch {
+            checkoutCleaned = false;
+          }
+
+          // If a disposable bridge repo is tracked, independently verify HTTP 404 before marking verified.
+          let bridgeAbsentVerified = true;
+          if (executionRecord.bridge_repository) {
+            bridgeAbsentVerified = false;
+            try {
+              const bridgeCheck = await fetchJsonWithTimeout(
+                fetcher,
+                `https://api.github.com/repos/${executionRecord.bridge_repository}`,
+                { method: 'GET', headers }
+              );
+              bridgeAbsentVerified = bridgeCheck.res?.status === 404;
+            } catch {
+              bridgeAbsentVerified = false;
+            }
+          }
+
+          cleanupVerified = checkoutCleaned && bridgeAbsentVerified;
+
+          if (poolId && executionRecord.db && typeof executionRecord.db.rpc === 'function') {
+            await releaseGithubFmrlPool({
+              db: executionRecord.db,
+              fetcher,
+              selected: { alias, token: credentialEntry.token },
+              poolId,
+              requestId: runId,
+              repositoryFullName: poolRepository,
+              outcome: runConclusion || 'failure',
+              checkoutCleaned: cleanupVerified,
+            }).catch(() => {});
+          }
+        }
+
         if (executionRecord.db && typeof executionRecord.db.rpc === 'function') {
           await executionRecord.db.rpc('atax_fmrl_run_update_v1', {
             request_id_in: runId,
@@ -2194,7 +2291,8 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
           status: run.status || 'unknown',
           conclusion: run.conclusion || null,
           external_url: run.html_url || null,
-          cleanup_verified: true,
+          cleanup_attempted: cleanupAttempted,
+          cleanup_verified: cleanupVerified,
           checkedAt,
         };
       }

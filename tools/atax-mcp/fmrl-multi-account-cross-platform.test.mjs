@@ -5,6 +5,7 @@ import { executeCiWithFailover, createCiAllocationState } from './ci-allocator.m
 import { ensureGithubFmrlPool, configureGithubFmrlRun, fmrlPoolConstants } from './fmrl-pool.mjs';
 import { unifiedTools } from './unified-tools.mjs';
 import { githubTools } from './github-tools.mjs';
+import { createFmrlAuthorization } from './fmrl-authorization.mjs';
 
 const SHA_40 = '83fb1bd96323442bed71d3a1e871c71a86c2771f';
 
@@ -14,19 +15,45 @@ function findTool(list, name) {
   return t;
 }
 
-test('routeCicdExecution honors string fmrlAccount alias with forceFmrl=true (no NONE_ELIGIBLE regression)', () => {
-  const accounts = [
+test('routeCicdExecution enforces non-FMRL priority over forceFmrl=true and requires explicit FMRL authorization when non-FMRL is exhausted', () => {
+  const accountsWithExternal = [
     { provider: 'circleci', alias: 'TODADJP', enabled: true, health: { ok: true, state: 'healthy' } },
     { provider: 'github', alias: 'SUNILGOVINDA', enabled: true, health: { ok: true, state: 'healthy' } },
     { provider: 'github', alias: 'DINILMUSICK', enabled: true, health: { ok: true, state: 'healthy' } },
   ];
-  const decision = routeCicdExecution(accounts, {
+  // Eligible external CI ALWAYS wins over forceFmrl
+  const externalWins = routeCicdExecution(accountsWithExternal, {
     capability: 'ci_cd',
     repository: 'dinilsdesktopapps/atax-remote-macos',
+    ref: SHA_40,
     visibility: 'private',
     sourceProvider: 'github',
     forceFmrl: true,
     fmrlAccount: 'DINILMUSICK',
+  });
+  assert.equal(externalWins.tier, 'B_EXTERNAL_CI');
+  assert.equal(externalWins.fmrl_used, false);
+
+  // When no non-FMRL option remains, explicit workload-bound approval + host account selection permits DINILMUSICK
+  const githubOnly = accountsWithExternal.filter((a) => a.provider === 'github');
+  const workload = {
+    repository: 'dinilsdesktopapps/atax-remote-macos',
+    ref: SHA_40,
+    mode: 'direct',
+  };
+  const fmrlAuthorization = createFmrlAuthorization({
+    workload,
+    decision: 'approved',
+    selectedHostAccount: 'DINILMUSICK',
+  });
+  const decision = routeCicdExecution(githubOnly, {
+    capability: 'ci_cd',
+    ...workload,
+    visibility: 'private',
+    sourceProvider: 'github',
+    allowDirectPrivateGithubActions: false,
+    forceFmrl: true,
+    fmrlAuthorization,
   });
   assert.equal(decision.tier, 'D_FMRL_LAST_RESORT');
   assert.equal(decision.fmrl_used, true);
@@ -95,12 +122,25 @@ test('atax_ci_run supports cross-account FMRL on non-MCP_GITHUB_OWNER repo with 
       ref: SHA_40,
       visibility: 'private',
       sourceProvider: 'github',
+      allowDirectPrivateGithubActions: false,
       forceFmrl: true,
       fmrlAccount: 'DINILMUSICK',
       sourceAccount: 'SUNILGOVINDA',
       runner_os: 'macos-15',
       mode: 'direct',
       command: 'swift --version',
+      fmrlAuthorization: createFmrlAuthorization({
+        workload: {
+          repository: 'dinilsdesktopapps/atax-remote-macos',
+          ref: SHA_40,
+          runner_os: 'macos-15',
+          mode: 'direct',
+          command: 'swift --version',
+        },
+        decision: 'approved',
+        selectedHostAccount: 'DINILMUSICK',
+        sourceAccountAuthorization: { authorized: true, account: 'SUNILGOVINDA' },
+      }),
       db,
       secretWriter: async (_f, repo, token, name, value) => {
         secretsWritten.push({ repo, token, name, value });
@@ -141,11 +181,23 @@ test('atax_ci_run supports cross-account FMRL on non-MCP_GITHUB_OWNER repo with 
         ref: SHA_40,
         visibility: 'private',
         source_provider: 'github',
+        allow_direct_private_github_actions: false,
         force_fmrl: true,
         fmrl_account: 'DINILMUSICK',
         source_account: 'SUNILGOVINDA',
         runner_os: 'macos-15',
         mode: 'direct',
+        fmrl_authorization: createFmrlAuthorization({
+          workload: {
+            repository: 'dinilsdesktopapps/atax-remote-macos',
+            ref: SHA_40,
+            runner_os: 'macos-15',
+            mode: 'direct',
+          },
+          decision: 'approved',
+          selectedHostAccount: 'DINILMUSICK',
+          sourceAccountAuthorization: { authorized: true, account: 'SUNILGOVINDA' },
+        }),
       },
       db,
       principal,
@@ -246,6 +298,18 @@ test('atax_fmrl_create_run_dispose supports decoupled host_account + source_acco
       runner_os: 'macos-15',
       mode: 'direct',
       command: 'echo ok',
+      fmrl_authorization: createFmrlAuthorization({
+        workload: {
+          repository: 'dinilsdesktopapps/atax-remote-macos',
+          ref: SHA_40,
+          runner_os: 'macos-15',
+          mode: 'direct',
+          command: 'echo ok',
+        },
+        decision: 'approved',
+        selectedHostAccount: 'DINILMUSICK',
+        sourceAccountAuthorization: { authorized: true, account: 'SUNILGOVINDA' },
+      }),
     },
     db,
     principal,

@@ -210,7 +210,7 @@ const ATAX_INTRO_DOCUMENTATION = {
       readOrListFiles: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_file_get', requiredInputs: ['repository', 'path'], optionalInputs: ['ref'], accountField: 'account' },
     },
   },
-  privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
+  privateCi: 'Canonical execution order: (1) Local runtime & eligible ATAX Remote workers, (2) Eligible external CI/compute providers, (3) Permitted non-FMRL routes including GitHub Actions, (4) FMRL disposable public bridge ONLY as a last resort after mandatory two-stage explicit user authorization (Stage 1: explicit workload-bound approval; Stage 2: explicit FMRL host-account selection, plus independent source-account authorization when distinct). Non-interactive clients must fail closed. Poll to terminal state and independently verify cleanup/404 before reporting success.',
   newAppPipeline: {
     summary: 'Canonical Idea-to-Capability loop for building and shipping any new app in ATAX: Hydra (store codebase + docs with automated mirror backup) -> Ferna (reuse compatible Furnace or create one, build & verify) -> Terra (deploy Burrow, surface tile in Terra tab, and auto-register/link runnable Capability in Techne) -> Techne (invoke immediately in Workflows).',
     steps: [
@@ -320,6 +320,13 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '  3. **Terra (Deploy Burrow + Auto-Register Techne Capability)**: Deploy the verified app (with a clean UI and callable JSON HTTP endpoint when applicable) and register/update its Burrow via `atax_terra_burrow_upsert` (`appUrl` + `capabilityEndpointPath`, `capabilityEndpointMethod`, `capabilityInputSchema`). Terra surfaces the Burrow tile in the Terra tab AND automatically upserts/links it as an active Capability in Techne.',
       '  4. **Techne (Workflow Execution)**: Discover the new Capability via `atax_capabilities_discover` and execute it inside a Techne Workflow (`atax_workflow_execute`) to confirm it is live and usable by ATAX.',
       '- **Agora-Confirmed Destructive Repo Deletion**: Never delete a whole GitHub repository directly. Call `atax_github_repository_delete_request` to create a pending confirmation card on the **Agora** tab, wait for explicit user confirmation, and verify deletion (`status: "executed"`, `verified404: true`) via `atax_agora_approval_status`.',
+      '',
+      '## 11. FMRL Last-Resort Two-Stage Authorization Protocol',
+      '- **Canonical Execution Order**: Always evaluate (1) Local runtime & eligible ATAX Remote workers -> (2) Eligible external CI/compute providers -> (3) Other permitted non-FMRL routes including GitHub Actions -> (4) FMRL only when no eligible non-FMRL option remains.',
+      '- **Stage 1 (Explicit Approval)**: When ATAX returns `fmrl_decision_required`, stop before dispatching FMRL and ask the user: *"No eligible execution provider is currently available. FMRL is the final disposable fallback and may create a temporary public bridge repository. Do you want to use FMRL?"* If the user declines, cancels, or does not respond, stop with zero FMRL side effects.',
+      '- **Stage 2 (Explicit Host-Account Selection)**: Only after user approval, present the eligible FMRL hosting accounts returned in `fmrl_account_selection_required` and require the user to explicitly choose the host account. Never silently pick a default account, reuse a prior selection, or rotate accounts after a failure.',
+      '- **Independent Source-Account Authorization**: If private-source access requires a different account than the selected FMRL host account, separately obtain authorization for that source account.',
+      '- **Fail Closed & Verify Cleanup**: Non-interactive clients must fail closed (`interactive_client: false`). Never treat dispatch acceptance as execution success, and never report FMRL success without independent cleanup verification.',
     );
   }
 

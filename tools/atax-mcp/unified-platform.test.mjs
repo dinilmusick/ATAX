@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createFmrlAuthorization } from './fmrl-authorization.mjs';
 import {
   CANONICAL_CAPABILITIES,
   PROVIDER_MANIFESTS,
@@ -320,12 +321,28 @@ test('routeCicdExecution enforces strict order A -> B -> C -> D (FMRL strictly l
   assert.equal(tierCPrivate.tier, 'C_GITHUB_ACTIONS');
   assert.equal(tierCPrivate.fmrl_used, false);
 
-  // D: Disposable public FMRL-* bridge is strictly LAST-DITCH when direct private GitHub Actions is disallowed
+  // D: Disposable public FMRL-* bridge requires explicit two-stage user authorization when direct private GitHub Actions is disallowed
+  const tierDUnapproved = routeCicdExecution([accounts[0]], {
+    visibility: 'private',
+    sourceProvider: 'github',
+    requireRemoteEvidence: true,
+    allowDirectPrivateGithubActions: false,
+  }, now);
+  assert.equal(tierDUnapproved.tier, 'D_FMRL_LAST_RESORT');
+  assert.equal(tierDUnapproved.fmrl_status, 'fmrl_decision_required');
+  assert.equal(tierDUnapproved.fmrl_used, false);
+
   const tierD = routeCicdExecution([accounts[0]], {
     visibility: 'private',
     sourceProvider: 'github',
     requireRemoteEvidence: true,
     allowDirectPrivateGithubActions: false,
+    fmrlAuthorization: createFmrlAuthorization({
+      workload: { mode: 'direct' },
+      decision: 'approved',
+      selectedHostAccount: 'PERSONAL',
+      nowMs: now,
+    }),
   }, now);
   assert.equal(tierD.tier, 'D_FMRL_LAST_RESORT');
   assert.equal(tierD.fmrl_used, true);
