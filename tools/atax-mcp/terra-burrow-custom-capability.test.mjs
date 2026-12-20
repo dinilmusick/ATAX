@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 
 function makeCustomCapTestHarness({ useResolveFallback = false } = {}) {
   const token = 'terra-burrow-custom-cap-test-token-12345';

@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import {ensureTestWorkingBrainSession, createSessionBindingRpcHandler} from './test-session-bootstrap.mjs';
 
 const resource = 'https://atax.example/mcp';
@@ -69,15 +71,14 @@ test('Provider-neutral EdDSA resource audience and owner policy unlock only the 
   const accepted=await rpc(await jwt());
   assert.equal(accepted.status,200);
   const names=(await accepted.json()).result.tools.map(x=>x.name);
-  assert.ok(names.includes('atax_query_graph'));
-  assert.ok(names.includes('atax_claim_socket'));
+  assert.deepEqual(names, ['atax_workflow']);
   assert.ok(!names.includes('atax_verification_claim'));
   const other=await rpc(await jwt({sub:'other-user'}));
   const otherNames=(await other.json()).result.tools.map(x=>x.name);
-  assert.ok(!otherNames.includes('atax_query_graph'));
+  assert.ok(!otherNames.includes('atax_workflow'));
   const noPolicy=await rpc(await jwt(),{...config,MCP_AUTH_OWNER_SCOPES:''});
   const noPolicyNames=(await noPolicy.json()).result.tools.map(x=>x.name);
-  assert.ok(!noPolicyNames.includes('atax_query_graph'));
+  assert.ok(!noPolicyNames.includes('atax_workflow'));
   const incorrectAudience=await rpc(await jwt({aud:'https://some-other-api/mcp'}));
   assert.equal(incorrectAudience.status,401);
   // Phase 2: azp is now optional (Supabase Auth access tokens often omit it).

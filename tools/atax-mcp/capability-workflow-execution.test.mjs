@@ -1,3 +1,4 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -13,7 +14,8 @@ import {
   createCapabilityWorkflowService,
   createWorkflowPersistenceStore,
 } from './capability-workflow-service.mjs';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 
 function makeTestService(options = {}) {
   const store = createWorkflowPersistenceStore();
@@ -530,7 +532,7 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
     request: async () => [],
   };
 
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
+  const handler = _rawCreateRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
   const workflowEnv = {
     SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
     SUPABASE_SERVICE_ROLE_KEY: 'dummy-service-role-jwt',
@@ -560,13 +562,8 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
   const listed = await postMcp('tools/list');
   const toolNames = listed.result.tools.map((t) => t.name);
 
-  // Unified workflow + discovery + control-plane tools are exposed
-  assert.ok(toolNames.includes('atax_capabilities_discover'));
-  assert.ok(toolNames.includes('atax_workflow_compose'));
-  assert.ok(toolNames.includes('atax_workflow_execute'));
-  assert.ok(toolNames.includes('atax_workflow_checkpoint_get'));
-  assert.ok(toolNames.includes('atax_claim_socket'));
-  assert.ok(toolNames.includes('atax_session_brain_select'));
+  // Single public MCP tool atax_workflow is exposed
+  assert.deepEqual(toolNames, ['atax_workflow']);
 
   // Individual capability endpoints & legacy module wrappers are NOT exposed
   assert.ok(!toolNames.some((n) => n.startsWith('atax_module_')));
@@ -575,25 +572,21 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
   assert.ok(!toolNames.includes('atax_code_execution_run'));
 
   // Negative tests: direct isolated capability calls & legacy module wrappers are rejected with ZERO side effects
-  for (const forbidden of ['atax_capability_endpoint_invoke', 'atax_github_file_put', 'atax_module_settings', 'atax_module_skills']) {
+  for (const forbidden of ['atax_capability_endpoint_invoke', 'atax_github_file_put', 'atax_module_settings', 'atax_module_skills', 'atax_core', 'atax_brains']) {
     const res = await postMcp('tools/call', { name: forbidden, arguments: {} });
     assert.equal(res.result.isError, true, `Expected ${forbidden} to be rejected`);
-    assert.match(res.result.content[0].text, /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
+    assert.match(res.result.content[0].text, /SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED|WORKFLOW_ONLY_EXECUTION_REQUIRED/);
   }
   assert.equal(upstreamCalls.length, 0);
 
-  // Even on modules compatibility surface, atax_capability_endpoint_invoke is blocked
+  // Even when MCP_TOOL_SURFACE='modules' is set in env, legacy module tools remain blocked
   const modEnv = { ...workflowEnv, MCP_TOOL_SURFACE: 'modules' };
-  await postMcp('tools/call', {
-    name: 'atax_module_brains',
-    arguments: { operation: 'atax_session_brain_select', input: { create: { name: 'Test Brain' } } },
-  }, modEnv);
   const directEndpointViaModule = await postMcp('tools/call', {
     name: 'atax_module_skills',
     arguments: { operation: 'atax_capability_endpoint_invoke', input: { capability: 'x', endpoint: 'y' } },
   }, modEnv);
   assert.equal(directEndpointViaModule.result.isError, true);
-  assert.match(directEndpointViaModule.result.content[0].text, /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
+  assert.match(directEndpointViaModule.result.content[0].text, /SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED|WORKFLOW_ONLY_EXECUTION_REQUIRED/);
 });
 
 test('Canonical Capability Workflow rejects legacy task kind and parallel identity fields', () => {

@@ -19,7 +19,7 @@ import {
   requestOrchestrationTool,
   requestCommitTool,
 } from './request-orchestration.mjs';
-import { createModuleTools } from './module-tools.mjs';
+import { createDefaultModuleAdapterRegistry } from './default-module-adapters.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 
 const NOW_ISO = '2026-12-10T12:00:00.000Z';
@@ -633,22 +633,13 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
   assert.ok(inspected.diagnostics);
   assert.equal(discoverCalled, false);
 
-  // Module registry backwards compatibility: still exactly 7 public module tools, with atax_request & atax_request_commit routed properly
-  const modules = createModuleTools({
-    tools: [requestOrchestrationTool, requestCommitTool],
+  // Default Techne module adapter registry registers all module categories and supports Techne work continuity routing
+  assert.ok(ATAX_MODULES.length >= 6);
+  const registry = createDefaultModuleAdapterRegistry({
     invokeTool: async () => ({ ok: true }),
     canUseScope: (p, scope) => p.scopes.has(scope),
   });
-  assert.equal(modules.length, ATAX_MODULES.length);
-  assert.equal(modules.length, ATAX_MODULES.length);
-
-  const visionsMod = modules.find((m) => m.name === 'atax_module_brains');
-  const worksocketsMod = modules.find((m) => m.name === 'atax_module_brains');
-  const visionsOps = (await visionsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
-  const wsOps = (await worksocketsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
-
-  assert.ok(visionsOps.includes('atax_request'));
-  assert.ok(visionsOps.includes('atax_request_commit'));
-  assert.ok(wsOps.includes('atax_request'));
-  assert.ok(wsOps.includes('atax_request_commit'));
+  assert.ok(registry.listNodeKinds().includes('work_socket'));
+  assert.equal(requestOrchestrationTool.name, 'atax_request');
+  assert.equal(requestCommitTool.name, 'atax_request_commit');
 });

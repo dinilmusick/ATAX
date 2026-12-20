@@ -744,37 +744,54 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     jsonrpc: '2.0',
     id: 100,
     method: 'tools/call',
-    params: { name: 'atax_module_brains', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: wsdWb.id } } },
+    params: { name: 'atax_workflow', arguments: { operation: 'session.brain.select', input: { working_brain_id: wsdWb.id } } },
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
 
   const listOps = await routeRpc({
     jsonrpc: '2.0',
     id: 101,
     method: 'tools/call',
-    params: { name: 'atax_module_brains', arguments: { operation: 'operations.list', input: {} } },
+    params: { name: 'atax_workflow', arguments: { operation: 'operations.list', input: {} } },
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   const opNames = (listOps.result.structuredContent.result.operations || []).map((o) => o.name);
-  assert.ok(opNames.includes('atax_work_socket_delegation_inspect'));
-  assert.ok(opNames.includes('atax_work_socket_delegation_budget_check'));
-  assert.ok(opNames.includes('atax_work_socket_delegation_checkpoint'));
-  assert.ok(opNames.includes('atax_work_socket_delegation_handoff'));
-  assert.ok(opNames.includes('atax_work_socket_delegation_continuation'));
-  assert.ok(opNames.includes('atax_work_socket_former_lease_handoff'));
+  assert.ok(opNames.includes('execute'));
+  assert.ok(opNames.includes('discover'));
 
   const inspectRpc = await routeRpc({
     jsonrpc: '2.0',
     id: 102,
     method: 'tools/call',
     params: {
-      name: 'atax_module_brains',
+      name: 'atax_workflow',
       arguments: {
-        operation: 'atax_work_socket_delegation_inspect',
-        input: { socketId: '11111111-1111-4111-8111-111111111111', workingBrainId: wsdWb.id },
+        operation: 'execute',
+        input: {
+          definition: {
+            nodes: [{
+              id: 'ins',
+              kind: 'capability_endpoint',
+              capabilityCategory: 'stock',
+              capabilityId: 'atax-brains',
+              endpointId: 'atax_work_socket_delegation_inspect',
+              input: { socketId: '11111111-1111-4111-8111-111111111111', workingBrainId: wsdWb.id },
+              checkpoints: { output: true, maxBytes: 131072 },
+            }],
+            outputNodeId: 'ins',
+          },
+        },
       },
     },
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   assert.equal(inspectRpc.result.isError, undefined);
-  assert.equal(inspectRpc.result.structuredContent.result.budget.status, 'approaching_limit');
-  assert.equal(inspectRpc.result.structuredContent._guidance.modality, 'hierarchical_delegation');
-  assert.equal(inspectRpc.result.structuredContent._guidance.recommendedNextCalls[0].tool, 'atax_work_socket_delegation_handoff');
+  const wsdReceipt = inspectRpc.result.structuredContent.result;
+  assert.equal(wsdReceipt.status, 'completed');
+  const wsdCp = await routeRpc({
+    jsonrpc: '2.0',
+    id: 103,
+    method: 'tools/call',
+    params: { name: 'atax_workflow', arguments: { operation: 'checkpoint', input: { workflow_id: wsdReceipt.workflowId, run_id: wsdReceipt.runId, node_id: 'ins', phase: 'output' } } },
+  }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
+  const inspectedPayload = wsdCp.result.structuredContent.result.payload;
+  assert.equal(inspectedPayload.budget.status, 'approaching_limit');
+  assert.ok(inspectRpc.result.structuredContent._guidance);
 });

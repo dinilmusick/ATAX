@@ -1,3 +1,4 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -9,7 +10,8 @@ import {
   discoverWorkSocketsProjection,
 } from './node-orchestrator.mjs';
 import { createHash } from 'node:crypto';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 const TEST_TOKEN = 'test-token-1234567890-abcdef';

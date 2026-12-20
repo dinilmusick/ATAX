@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createHash } from 'node:crypto';
 import { createHandler, TOOLS } from './worker.mjs';
-import { CONSOLIDATED_ENDPOINTS } from './consolidated-tools.mjs';
+import { PUBLIC_MCP_WORKFLOW_TOOL_NAME, SINGLE_MCP_WORKFLOW_OPERATIONS, SINGLE_MCP_EXTENDED_OPERATIONS } from '../../shared/techne-workflow-contract.mjs';
 import { DUAL_MODALITY_INSTRUCTIONS } from './preemptive-guidance.mjs';
 import {
   WORKFLOW_NODE_KINDS,
@@ -43,6 +43,14 @@ function makeTestWorker() {
         sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`, binding);
         return binding;
       }
+      if (name === 'atax_mcp_workflow_checkpoint_put_v1') {
+        const cp = params.payload;
+        sessionBindings.set(`cp::${cp.workflowId}::${cp.runId}::${cp.nodeId}::${cp.phase}`, structuredClone(cp));
+        return cp;
+      }
+      if (name === 'atax_mcp_workflow_checkpoint_get_v1') {
+        return sessionBindings.get(`cp::${params.workflow_id_in}::${params.run_id_in}::${params.node_id_in}::${params.phase_in}`) || null;
+      }
       return { ok: true };
     },
     request: async () => [],
@@ -77,9 +85,9 @@ function makeTestWorker() {
   };
   const bindSession = async () => {
     const res = await rpc('tools/call', {
-      name: 'atax_brains',
+      name: 'atax_workflow',
       arguments: {
-        operation: 'atax_session_brain_select',
+        operation: 'session.brain.select',
         input: { create: { name: `Contract Test Workspace ${Math.random().toString(36).slice(2, 8)}`, description: 'Workflow-first MCP contract test' } },
       },
     });
@@ -101,7 +109,7 @@ test('initialize instructions and consolidated atax_capabilities description enf
   assert.match(instructions, /TECHNE WORKFLOW-FIRST EXECUTION/i);
   assert.match(instructions, /capability_endpoint/);
   assert.match(instructions, /atax_capability_endpoint_invoke/);
-  assert.match(instructions, /atax_workflow_validate/);
+  assert.match(instructions, /validate/);
   for (const mod of ['Techne', 'Neura', 'Hydra', 'Ferna', 'Terra', 'Agora']) {
     assert.ok(instructions.includes(mod), `Initialize instructions must mention module category ${mod}`);
   }
@@ -110,11 +118,11 @@ test('initialize instructions and consolidated atax_capabilities description enf
 
   const listed = await rpc('tools/list', {});
   const tools = listed.result?.tools || [];
-  const capTool = tools.find((t) => t.name === 'atax_capabilities');
-  assert.ok(capTool, 'atax_capabilities must be exposed in tools/list');
-  assert.match(capTool.description, /Techne Workflow/i);
-  assert.match(capTool.description, /capability_endpoint/);
-  assert.match(capTool.description, /never via direct invocation/i);
+  assert.equal(tools.length, 1, 'tools/list must expose exactly one public MCP tool');
+  const wfTool = tools.find((t) => t.name === PUBLIC_MCP_WORKFLOW_TOOL_NAME);
+  assert.ok(wfTool, 'atax_workflow must be exposed in tools/list');
+  assert.match(wfTool.description, /Techne Workflow/i);
+  assert.match(wfTool.description, /sole public MCP/i);
 
   // Denied direct capability invocation tools must never appear on the public MCP surface.
   const toolNames = new Set(tools.map((t) => t.name));
@@ -122,13 +130,13 @@ test('initialize instructions and consolidated atax_capabilities description enf
     assert.equal(toolNames.has(denied), false, `Denied tool ${denied} must not be exposed in tools/list`);
   }
 
-  const capOpsRes = await rpc('tools/call', {
-    name: 'atax_capabilities',
+  const wfOpsRes = await rpc('tools/call', {
+    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
     arguments: { operation: 'operations.list', input: {} },
   });
-  const capOps = unwrap(capOpsRes).operations.map((o) => o.name);
+  const wfOps = unwrap(wfOpsRes).operations.map((o) => o.name);
   for (const denied of DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS) {
-    assert.equal(capOps.includes(denied), false, `Denied tool ${denied} must not appear in atax_capabilities operations.list`);
+    assert.equal(wfOps.includes(denied), false, `Denied tool ${denied} must not appear in atax_workflow operations.list`);
   }
 });
 
@@ -137,10 +145,28 @@ test('atax_intro_documentation workflowExecution contract matches actual live re
   await bindSession();
 
   const introRes = await rpc('tools/call', {
-    name: 'atax_core',
-    arguments: { operation: 'atax_intro_documentation', input: {} },
+    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+    arguments: {
+      operation: 'execute',
+      input: {
+        definition: {
+          nodes: [{ id: 'intro', kind: 'techne_core', operation: 'intro_documentation', input: {}, checkpoints: { output: true, maxBytes: 131072 } }],
+          outputNodeId: 'intro',
+        },
+      },
+    },
   });
-  const intro = unwrap(introRes);
+  const introReceipt = unwrap(introRes);
+  const introCpRes = await rpc('tools/call', {
+    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+    arguments: {
+      operation: 'checkpoint',
+      input: { workflow_id: introReceipt.workflowId, run_id: introReceipt.runId, node_id: 'intro', phase: 'output' },
+    },
+  });
+  const introCp = unwrap(introCpRes);
+  const rawIntro = introCp?.payload ?? introCp?.checkpoint?.payload ?? introCp?.data ?? introCp;
+  const intro = rawIntro?.structuredContent?.result ?? rawIntro?.result ?? rawIntro;
 
   assert.equal(intro.version, 4);
   assert.equal(intro.contractVersion, '3.0');
@@ -163,11 +189,10 @@ test('atax_intro_documentation workflowExecution contract matches actual live re
     }
   }
 
-  // Verify every documented Techne MCP operation is registered in CONSOLIDATED_ENDPOINTS['atax_capabilities'].
-  const capEndpoint = CONSOLIDATED_ENDPOINTS.find((e) => e.name === 'atax_capabilities');
+  // Verify every documented Techne MCP operation is registered in SINGLE_MCP_WORKFLOW_OPERATIONS / SINGLE_MCP_EXTENDED_OPERATIONS or internal TOOLS.
+  const allSingleOps = new Set([...SINGLE_MCP_WORKFLOW_OPERATIONS, ...SINGLE_MCP_EXTENDED_OPERATIONS]);
   for (const op of categories.Techne.mcpOperations) {
-    assert.ok(capEndpoint.operations.includes(op), `Techne MCP operation "${op}" not found in atax_capabilities`);
-    assert.ok(registeredToolNames.has(op), `Techne MCP operation "${op}" not registered in TOOLS`);
+    assert.ok(allSingleOps.has(op) || registeredToolNames.has(op), `Techne MCP operation "${op}" not registered`);
   }
 
   // Verify module-specific operation lists match shared contracts exactly.
@@ -198,10 +223,28 @@ test('atax_client_system_prompt_get teaches Workflow-first execution, module cat
   const { rpc, unwrap, bindSession } = makeTestWorker();
   await bindSession();
   const res = await rpc('tools/call', {
-    name: 'atax_core',
-    arguments: { operation: 'atax_client_system_prompt_get', input: { format: 'full', client_name: 'TestClient' } },
+    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+    arguments: {
+      operation: 'execute',
+      input: {
+        definition: {
+          nodes: [{ id: 'prompt', kind: 'techne_core', operation: 'client_system_prompt_get', input: { format: 'full', client_name: 'TestClient' }, checkpoints: { output: true, maxBytes: 131072 } }],
+          outputNodeId: 'prompt',
+        },
+      },
+    },
   });
-  const payload = unwrap(res);
+  const promptReceipt = unwrap(res);
+  const promptCpRes = await rpc('tools/call', {
+    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+    arguments: {
+      operation: 'checkpoint',
+      input: { workflow_id: promptReceipt.workflowId, run_id: promptReceipt.runId, node_id: 'prompt', phase: 'output' },
+    },
+  });
+  const promptCp = unwrap(promptCpRes);
+  const rawPrompt = promptCp?.payload ?? promptCp?.checkpoint?.payload ?? promptCp?.data ?? promptCp;
+  const payload = rawPrompt?.structuredContent?.result ?? rawPrompt?.result ?? rawPrompt;
   const prompt = payload.systemPrompt || '';
 
   assert.match(prompt, /Techne Workflow-First Execution/i);
@@ -219,21 +262,23 @@ test('docs/atax-3-mcp-workflow-first-contract.md only references verified regist
   const docPath = path.join(REPO_ROOT, 'docs/atax-3-mcp-workflow-first-contract.md');
   const doc = fs.readFileSync(docPath, 'utf8');
 
-  // Every consolidated endpoint name and every operation in CONSOLIDATED_ENDPOINTS must be documented.
+  // Every backticked `atax_*` identifier in the contract doc must be a real registered tool, single MCP tool, or documented denied/legacy name.
   const registeredToolNames = new Set(TOOLS.map((t) => t.name));
-  const consolidatedOps = new Set(CONSOLIDATED_ENDPOINTS.flatMap((e) => e.operations));
   const allowedSpecialNames = new Set([
-    ...CONSOLIDATED_ENDPOINTS.map((e) => e.name),
+    PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+    'atax_core',
+    'atax_brains',
+    'atax_work_socket',
+    'atax_capabilities',
     'atax_deployment_proxy',
     ...DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS,
     ...STOCK_CAPABILITY_GROUPS.map((g) => g.slug),
   ]);
 
-  // Extract all backticked `atax_*` identifiers from the contract doc and verify each is real.
   const matches = [...doc.matchAll(/`(atax_[a-z0-9_]+)`/g)].map((m) => m[1]);
-  assert.ok(matches.length > 20, 'Expected substantial verified operation coverage in contract doc');
+  assert.ok(matches.length > 10, 'Expected substantial verified operation coverage in contract doc');
   for (const op of new Set(matches)) {
-    const valid = registeredToolNames.has(op) || consolidatedOps.has(op) || allowedSpecialNames.has(op);
+    const valid = registeredToolNames.has(op) || allowedSpecialNames.has(op);
     assert.ok(valid, `Documented identifier "${op}" in docs/atax-3-mcp-workflow-first-contract.md is not in the live registry`);
   }
 

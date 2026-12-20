@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import { createNodeOrchestrator } from './node-orchestrator.mjs';
 import { addStickyNote, resetBrainState } from './brain-store.mjs';
@@ -232,9 +234,7 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
   const list = await callMcp('tools/list');
   const toolNames = list.result.tools.map((t) => t.name);
 
-  for (const required of ['atax_upsert_node', 'atax_query_graph', 'atax_claim_socket', 'atax_commit_socket']) {
-    assert.ok(toolNames.includes(required), `Missing uniform tool: ${required}`);
-  }
+  assert.deepEqual(toolNames, ['atax_workflow'], 'Public MCP tools/list must expose only atax_workflow');
   assert.ok(!toolNames.includes('atax_admin_sweep'));
   assert.ok(!toolNames.includes('atax_agents_spawn'));
 

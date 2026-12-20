@@ -7,7 +7,6 @@ import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
 import { ataxRemoteTools } from './local-worker-tools.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
-import { CONSOLIDATED_ENDPOINTS } from './consolidated-tools.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 function makeTestEnv() {
@@ -328,25 +327,10 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
   const workersMod = ATAX_MODULES.find((m) => m.id === 'ferna');
   assert.ok(workersMod && workersMod.toolPrefixes.includes('atax_compute_'));
 
-  // 3. Consolidated MCP surface exposes read/inspect ops on atax_work_socket while direct execution routes through Techne Workflows
-  const workSocketEndpoint = CONSOLIDATED_ENDPOINTS.find((e) => e.name === 'atax_work_socket');
-  const readInspectOps = ['atax_compute_remote_messages_list', 'atax_compute_remote_android_command_inspect'];
+  // 3. Single MCP surface exposes only atax_workflow; legacy atax_work_socket is removed
   const workflowOnlyOps = ['atax_compute_remote_message_send', 'atax_compute_remote_android_app_launch', 'atax_compute_remote_android_apps_list'];
-  for (const opName of readInspectOps) {
-    assert.ok(
-      workSocketEndpoint.operations.includes(opName),
-      `Consolidated atax_work_socket must expose ${opName}`
-    );
-  }
-  for (const opName of workflowOnlyOps) {
-    assert.equal(
-      workSocketEndpoint.operations.includes(opName),
-      false,
-      `Direct-execution bypass ${opName} must not be exposed on atax_work_socket`
-    );
-  }
 
-  // 4. Live /mcp operations.list exposes atax_compute_remote_message_send and atax_compute_remote_android_app_launch
+  // 4. Live /mcp operations.list on atax_workflow excludes direct-execution bypasses and legacy tools fail closed
   const sessionRpc = createSessionBindingRpcHandler();
   const workingBrains = [{ id: 'working-test-v2', name: 'ATAX Test Workspace', status: 'active' }];
   const mockWfs = new Map();
@@ -392,7 +376,7 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
         jsonrpc: '2.0',
         id: 101,
         method: 'tools/call',
-        params: { name: 'atax_work_socket', arguments: { operation: 'operations.list' } },
+        params: { name: 'atax_workflow', arguments: { operation: 'operations.list' } },
       }),
     }),
     env
@@ -400,11 +384,9 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
   assert.equal(opsRes.status, 200);
   const opsPayload = await opsRes.json();
   const listedNames = (opsPayload?.result?.structuredContent?.result?.operations || []).map((o) => o.name);
-  for (const opName of readInspectOps) {
-    assert.ok(listedNames.includes(opName), `Live /mcp atax_work_socket operations.list must expose ${opName}`);
-  }
+  assert.ok(listedNames.includes('execute'), 'Live /mcp atax_workflow operations.list must expose execute');
   for (const opName of workflowOnlyOps) {
-    assert.equal(listedNames.includes(opName), false, `Live /mcp atax_work_socket operations.list must exclude bypass ${opName}`);
+    assert.equal(listedNames.includes(opName), false, `Live /mcp atax_workflow operations.list must exclude bypass ${opName}`);
   }
 
   // 5. End-to-end Flipkart launch_app via Android automation command path (including background requires_user_action)
@@ -446,7 +428,7 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
   assert.equal(directLaunchRes.status, 200);
   const directLaunchPayload = await directLaunchRes.json();
   assert.equal(directLaunchPayload?.result?.isError, true);
-  assert.match(directLaunchPayload?.result?.content?.[0]?.text || '', /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
+  assert.match(directLaunchPayload?.result?.content?.[0]?.text || '', /SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED|WORKFLOW_ONLY_EXECUTION_REQUIRED/);
 
   // Canonical execution runs through Techne Workflow (atax_capabilities -> atax_workflow_execute)
   const launchRes = await handler(
@@ -462,9 +444,9 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
         id: 103,
         method: 'tools/call',
         params: {
-          name: 'atax_capabilities',
+          name: 'atax_workflow',
           arguments: {
-            operation: 'atax_workflow_execute',
+            operation: 'execute',
             input: {
               definition: {
                 nodes: [
@@ -503,9 +485,9 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
         id: 104,
         method: 'tools/call',
         params: {
-          name: 'atax_capabilities',
+          name: 'atax_workflow',
           arguments: {
-            operation: 'atax_workflow_checkpoint_get',
+            operation: 'checkpoint',
             input: { workflow_id: wfReceipt.workflowId, run_id: wfReceipt.runId, node_id: 'launch', phase: 'output' },
           },
         },

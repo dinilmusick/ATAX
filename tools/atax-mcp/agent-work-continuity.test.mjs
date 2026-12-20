@@ -1,3 +1,4 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +21,8 @@ import {
 } from './agent-work-continuity-service.mjs';
 import { createAgentWorkContinuityTools } from './agent-work-continuity-tools.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 let buildPromptForResolvedCandidate = null;
 try {
@@ -1042,16 +1044,15 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   };
 
   const listed = await mcpCall('tools/list');
-  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
 
   const ops = await mcpCall('tools/call', {
-    name: 'atax_module_brains',
+    name: 'atax_workflow',
     arguments: { operation: 'operations.list' },
   });
   const opNames = ops.result.structuredContent.result.operations.map((o) => o.name);
-  assert.ok(opNames.includes('atax_work_socket_agent_journal_append'));
-  assert.ok(opNames.includes('atax_work_socket_agent_journal_get'));
-  assert.ok(opNames.includes('atax_work_socket_agent_budget_checkpoint'));
+  assert.ok(opNames.includes('execute'));
+  assert.ok(opNames.includes('discover'));
 
   // End-to-end MCP round-trip through atax_module_worksockets!
   const appended = await mcpCall('tools/call', {

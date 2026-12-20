@@ -1,127 +1,65 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createModuleTools } from './module-tools.mjs';
-import { ATAX_MODULES, ATAX_EXCLUDED_MCP_TOOLS } from '../../shared/atax-module-registry.mjs';
+import crypto from 'node:crypto';
+import { createHandler, TOOLS } from './worker.mjs';
+import { createDefaultModuleAdapterRegistry } from './default-module-adapters.mjs';
 
-const tool = (name, scope = 'atax:read') => ({
-  name, scope, description: name,
-  inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
-  invoke: async () => ({ ok: true }),
-});
+const TOKEN = 'test-module-removal-token';
+const TOKEN_SHA = crypto.createHash('sha256').update(TOKEN).digest('hex');
 
-test('one stable public module tool is generated for every first-class UI tab', () => {
-  assert.equal(ATAX_MODULES.length, 9);
-  assert.ok(!ATAX_MODULES.some((entry) => entry.id === 'systems'));
-  const generated = createModuleTools({ tools: [], invokeTool: async () => ({}), canUseScope: () => true });
-  assert.deepEqual(generated.map((entry) => entry.name), ATAX_MODULES.map((entry) => entry.toolName));
-  assert.equal(new Set(generated.map((entry) => entry.name)).size, ATAX_MODULES.length);
-});
-
-test('adding internal operations does not increase the public module tool count', () => {
-  const tools = [tool('atax_brain_sticky_note_create', 'atax:write'), tool('atax_brain_sticky_note_delete', 'atax:write')];
-  const generated = createModuleTools({ tools, invokeTool: async () => ({}), canUseScope: () => true });
-  assert.equal(generated.length, ATAX_MODULES.length);
-  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
-  return brainsModule.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
-    assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_create'));
-    assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_delete'));
-  });
-});
-
-test('state.get is built into every module and reports source availability', async () => {
-  const generated = createModuleTools({
-    tools: [tool('atax_query_graph'), tool('atax_skills_search')],
-    invokeTool: async () => ({ structuredContent: { result: { nodes: [] } } }),
+test('Default Techne module adapter registry registers all 6 ATAX module categories', () => {
+  const registry = createDefaultModuleAdapterRegistry({
+    getTools: () => TOOLS,
+    invokeTool: async () => ({ structuredContent: { result: { ok: true } } }),
     canUseScope: () => true,
   });
-  for (const entry of generated) {
-    assert.equal(entry.inputSchema.properties.operation.type, 'string');
+  const kinds = new Set(registry.listNodeKinds());
+  for (const expected of [
+    'neura_brain_context',
+    'neura_model_rank',
+    'neura_llm_inference',
+    'neura_intelligence',
+    'ferna_furnace',
+    'hydra_drive',
+    'terra_burrow',
+    'agora_message',
+    'agora_approval',
+    'work_socket',
+    'techne_core',
+    'techne_deployment',
+  ]) {
+    assert.ok(kinds.has(expected), `Missing default module adapter nodeKind: ${expected}`);
   }
-  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
-  const state = await brainsModule.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
-  assert.equal(state.moduleId, 'brains');
-  assert.equal(state.status, 'ready');
-  assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
-  assert.equal(state.data.atax_brain_state_get, undefined);
-
-  const skillsModule = generated.find((entry) => entry.name === 'atax_module_skills');
-  const skillsState = await skillsModule.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
-  assert.equal(skillsState.moduleId, 'skills');
-  assert.equal(skillsState.status, 'partial');
-});
-
-test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded from every module', async () => {
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_agents_spawn'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_admin_sweep'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_state_get'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_definition_get'));
-  const generated = createModuleTools({
-    tools: [
-      tool('atax_agents_spawn'),
-      tool('atax_admin_sweep'),
-      tool('atax_brain_state_get'),
-      tool('atax_brain_definition_get'),
-    ],
-    invokeTool: async () => ({}),
-    canUseScope: () => true,
-  });
-  for (const entry of generated) {
-    const result = await entry.invoke({ operation: 'operations.list' }, {}, {}, {});
-    const names = result.operations.map((operation) => operation.name);
-    assert.ok(!names.includes('atax_agents_spawn'));
-    assert.ok(!names.includes('atax_admin_sweep'));
-    assert.ok(!names.includes('atax_brain_state_get'));
-    assert.ok(!names.includes('atax_brain_definition_get'));
+  for (const cat of ['neura', 'ferna', 'hydra', 'terra', 'agora', 'techne']) {
+    assert.ok(registry.listByCategory(cat).length > 0, `Expected at least one adapter for category ${cat}`);
   }
 });
 
-test('module dispatch enforces operation-level scopes and rejects unknown operations', async () => {
-  const generated = createModuleTools({
-    tools: [tool('atax_brain_sticky_note_create', 'atax:write')],
-    invokeTool: async () => ({ content: [{ type: 'text', text: 'should not run' }] }),
-    canUseScope: (_principal, scope) => scope === 'atax:read',
-  });
-  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
-  const listed = await brainsModule.invoke({ operation: 'operations.list' }, {}, {}, {});
-  assert.ok(!listed.operations.some((operation) => operation.name === 'atax_brain_sticky_note_create'));
-  const denied = await brainsModule.invoke({ operation: 'atax_brain_sticky_note_create' }, {}, {}, {});
-  assert.equal(denied.isError, true);
-  const unknown = await brainsModule.invoke({ operation: 'not_registered' }, {}, {}, {});
-  assert.equal(unknown.isError, true);
-});
+test('Legacy atax_module_* tools are not exposed in tools/list and fail closed on tools/call', async () => {
+  const env = {
+    SUPABASE_URL: 'https://singlemcp.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'dummy',
+    MCP_OWNER_SUBJECT: 'owner-1',
+    MCP_SHARED_TOKEN_SHA256: TOKEN_SHA,
+    MCP_SHARED_SUBJECT: 'owner-1',
+    MCP_SHARED_SCOPES: 'atax:read atax:write',
+    MCP_TOOL_SURFACE: 'modules',
+  };
+  const ledger = { rpc: async () => ({}), skills: async () => [], skill: async () => ({}), request: async () => [] };
+  const raw = createHandler(async () => Response.json([]), async (b = {}) => ({ ...env, ...b, __ledgerDb: ledger }));
+  const rpc = (method, params = {}) =>
+    raw(new Request('https://mcp.atax.local/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}`, 'mcp-session-id': 'sess-mod' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    }), env).then((r) => r.json());
 
-test('vision upsert cannot trigger autonomous decomposition', async () => {
-  let received;
-  const generated = createModuleTools({
-    tools: [tool('atax_upsert_node', 'atax:write')],
-    invokeTool: async (_name, input) => { received = input; return { ok: true }; },
-    canUseScope: () => true,
-  });
-  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
-  const denied = await brainsModule.invoke({ operation: 'atax_upsert_node', input: { autoDecompose: true } }, {}, {}, {});
-  assert.equal(denied.isError, true);
-  await brainsModule.invoke({ operation: 'atax_upsert_node', input: { level: 'task' } }, {}, {}, {});
-  assert.equal(received.autoDecompose, false);
-});
+  const listRes = await rpc('tools/list');
+  assert.deepEqual(listRes.result.tools.map((t) => t.name), ['atax_workflow']);
 
-test('module dispatch passes skipEnvelope to inner invocations to avoid duplicate _cortex CPU work', async () => {
-  const seenOptions = [];
-  const tools = [
-    { name: 'atax_accounts_list', description: 'List accounts', scope: 'atax:read', inputSchema: { type: 'object', properties: {} } },
-    { name: 'atax_github_file_get', description: 'Get file', scope: 'atax:github:read', inputSchema: { type: 'object', properties: {} } },
-  ];
-  const modules = createModuleTools({
-    tools,
-    canUseScope: () => true,
-    invokeTool: async (name, _args, _principal, _env, _fetcher, options) => {
-      seenOptions.push({ name, skipEnvelope: Boolean(options?.skipEnvelope) });
-      return { structuredContent: { result: { ok: true, name } } };
-    },
-  });
-  const settings = modules.find((m) => m.name === 'atax_module_settings');
-  assert.ok(settings);
-  await settings.invoke({ operation: 'atax_github_file_get', input: {} }, null, {}, {});
-  await settings.invoke({ operation: 'state.get' }, null, {}, {});
-  assert.ok(seenOptions.length >= 2);
-  assert.ok(seenOptions.every((entry) => entry.skipEnvelope === true));
+  for (const legacyMod of ['atax_module_brains', 'atax_module_worksockets', 'atax_module_techne', 'atax_module_hydra']) {
+    const callRes = await rpc('tools/call', { name: legacyMod, arguments: { operation: 'operations.list' } });
+    assert.equal(callRes.result.isError, true);
+    assert.match(callRes.result.content[0].text, /SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED/);
+  }
 });

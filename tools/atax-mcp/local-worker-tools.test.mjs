@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { ataxRemoteTools, localWorkerTools } from './local-worker-tools.mjs';
 import { PROVIDER_MANIFESTS } from './provider-manifests.mjs';

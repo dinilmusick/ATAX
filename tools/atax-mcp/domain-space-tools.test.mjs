@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetBrainState } from './brain-store.mjs';
 import { distance3D, extractTagsFromText, normalizeSlug, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
@@ -132,9 +134,7 @@ test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and
   // 1. Public MCP surface remains strictly 7 module endpoints
   const listed = await rpc(handler, 'tools/list');
   const publicTools = listed.result.tools.map((t) => t.name);
-  assert.equal(publicTools.length, ATAX_MODULES.length);
-  assert.equal(publicTools.length, ATAX_MODULES.length);
-  assert.ok(publicTools.includes('atax_module_brains'));
+  assert.deepEqual(publicTools, ['atax_workflow']);
 
   // 2. Store memories positioned automatically in 3D via domain_tags (with provenance + overlap detection)
   const m1 = await visionsOp(handler, 'atax_domain_space_memory_store', {
@@ -295,7 +295,7 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
 
   // Public surface MUST stay strictly at 7 endpoints
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
 
   // 1. Undistorted high-D roam inside the 7-endpoint MCP surface
   const pack = await visionsOp(handler, 'atax_domain_space_roam', {

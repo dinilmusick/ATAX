@@ -1,8 +1,10 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import { resetBrainState, setBrainState, getBrainState } from './brain-store.mjs';
 
 const token = 'working-brain-workspaces-test-token-123456';
@@ -73,14 +75,13 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
 
   // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
 
   // Initialize instructions must include workspace selection rule on connect
   const initRes = await rpc(handler, 'initialize', { protocolVersion: '2025-06-18' });
   assert.match(initRes.result.instructions, /ask the user which workspace/i);
-  assert.match(initRes.result.instructions, /atax_brain_working_list/);
-  assert.match(initRes.result.instructions, /atax_session_brain_options/);
-  assert.match(initRes.result.instructions, /atax_session_brain_select/);
+  assert.match(initRes.result.instructions, /session\.brain\.options/);
+  assert.match(initRes.result.instructions, /session\.brain\.select/);
   assert.match(initRes.result.instructions, /NO global active fallback/);
   assert.match(initRes.result.instructions, /atax_client_system_prompt_get/);
 

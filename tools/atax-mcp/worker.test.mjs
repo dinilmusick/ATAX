@@ -1,9 +1,11 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createFmrlAuthorization} from './fmrl-authorization.mjs';
 import {createHash, webcrypto} from 'node:crypto';
-import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import {CANONICAL_RPC_ALLOWLIST} from './data-api-ledger.mjs';
 
 const token='test-operator-token-1234567890';
@@ -150,41 +152,31 @@ test('MCP initialize, protocol negotiation, ping and stateless GET contract',asy
   assert.equal((await post('ping')).status,200);
   assert.equal((await handler(new Request('https://atax.example/mcp',{headers:{Authorization:'Bearer '+token}}),env)).status,405);
 });
-test('module surface exposes one tool per first-class dashboard tab', async()=>{
+test('module surface is removed: single public atax_workflow tool even when MCP_TOOL_SURFACE=modules', async()=>{
   const moduleEnv={...env,MCP_TOOL_SURFACE:'modules'};
   const listed=await post('tools/list',{}, {env:moduleEnv});
   const names=(await listed.json()).result.tools.map((entry)=>entry.name);
-  assert.deepEqual(names,[
-    'atax_module_brains','atax_module_hydra',
-      'atax_module_ferna',
-      'atax_module_terra',
-    'atax_module_workers','atax_module_intelligence','atax_module_skills',
-    'atax_module_workflows','atax_module_settings',
-  ]);
-  const operations=await call('atax_module_brains',{operation:'operations.list'},{env:moduleEnv});
-  assert.ok(operations.payload.result.structuredContent.result.operations.some((entry)=>entry.name==='atax_upsert_node'));
-  const legacy=await call('atax_query_graph',{}, {env:moduleEnv});
-  assert.equal(legacy.payload.result.isError,true);
-  const state=await call('atax_module_brains',{operation:'state.get'},{env:moduleEnv});
-  assert.equal(state.payload.result.structuredContent.result.moduleId,'brains');
+  assert.deepEqual(names,['atax_workflow']);
+  const operations=await call('atax_workflow',{operation:'operations.list'},{env:moduleEnv});
+  assert.ok(operations.payload.result.structuredContent.result.operations.some((entry)=>entry.name==='execute'));
+  const rawHandler=_rawCreateRuntimeHandler(upstream,async e=>({...e,__ledgerDb:testLedger(upstream)}));
+  const legacyReq=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Mcp-Session-Id':'raw-legacy'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'atax_module_brains',arguments:{operation:'operations.list'}}})});
+  const legacyJson=await (await rawHandler(legacyReq,moduleEnv)).json();
+  assert.equal(legacyJson.result.isError,true);
 });
 
-test('tools: list includes pruned dual-modality tools and scope-gates writes',async()=>{
+test('tools: list exposes single atax_workflow tool and scope-gates write operations',async()=>{
   const res=await post('tools/list'); const payload=await res.json();
   const names=payload.result.tools.map(t=>t.name);
-  for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_skill_get'])assert.ok(names.includes(name),name);
+  assert.deepEqual(names,['atax_workflow']);
   assert.ok(!names.includes('atax_agents_spawn'));
   assert.ok(!names.includes('atax_admin_sweep'));
-  for(const deprecated of ['atax_vision_create','atax_vision_list','atax_goal_create_bounded','atax_goal_create_omni','atax_task_claim_next','atax_task_submit','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(!names.includes(deprecated),`deprecated tool still exposed: ${deprecated}`);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
-  const filtered=await(await post('tools/list',{}, {env:reduced})).json();
-  const reducedNames=filtered.result.tools.map(t=>t.name);
-  assert.ok(reducedNames.includes('atax_query_graph'),'read-only graph query remains available');
-  assert.ok(reducedNames.includes('atax_skill_get'),'read-only skill get remains available');
-  for(const mutation of ['atax_upsert_node','atax_claim_socket','atax_commit_socket','atax_admin_sweep']) assert.ok(!reducedNames.includes(mutation),`write tool leaked to read-only principal: ${mutation}`);
+  const roOps=await call('atax_workflow',{operation:'operations.list'},{env:reduced});
+  const roOpNames=roOps.payload.result.structuredContent.result.operations.map((o)=>o.name);
+  assert.ok(roOpNames.includes('discover'),'read-only discover remains available');
+  assert.ok(!roOpNames.includes('execute'),'write execute must not leak to read-only principal');
   assert.equal((await call('atax_claim_socket',{}, {env:reduced})).payload.result.isError,true);
-  const graphRes=await call('atax_query_graph',{}, {env:reduced});
-  assert.notEqual(graphRes.payload.result.isError,true);
 });
 test('Multi-Brain first-contact instructions and preemptive _guidance envelope are returned on tool calls',async()=>{
   const init=await(await post('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'probe',version:'1'}})).json();
@@ -283,13 +275,12 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.equal(headerlessOptions2.result.structuredContent.result.selected_working_brain_id,
     headerlessSelection.result.structuredContent.result.working_brain.id);
   const admitted=await(await rpc('tools/list',{},explicitOwner)).json();
-  assert.ok(admitted.result.tools.some(t=>t.name==='atax_query_graph'));
-  assert.ok(admitted.result.tools.some(t=>t.name==='atax_provider_accounts_list'));
+  assert.deepEqual(admitted.result.tools.map(t=>t.name),['atax_workflow']);
   const admittedRead=await(await rpc('resources/read',{uri:'atax://context/overview'},explicitOwner)).json();
   assert.equal(JSON.parse(admittedRead.result.contents[0].text).rpc,'agent_context_overview');
   const wrongOwner={...jwksEnv,MCP_ATAX_OWNER_JWT_SUBJECT:'somebody-else'};
   const nonOwner=await(await rpc('tools/list',{},wrongOwner)).json();
-  assert.ok(!nonOwner.result.tools.some(t=>t.name==='atax_query_graph'));
+  assert.ok(!nonOwner.result.tools.some(t=>t.name==='atax_workflow'));
   assert.equal((await invoke(await sign({aud:'wrong'}))).status,401);
   assert.equal((await invoke(await sign({exp:1}))).status,401);
   assert.equal((await invoke((await sign())+'t')).status,401);
@@ -327,7 +318,7 @@ test('creation schemas reject invalid level, status and leaseSeconds',async()=>{
   assert.equal((await call('atax_upsert_node',{level:'vision',title:'X'},{env:readonly})).payload.result.isError,true);
 });
 
-const gitEnv={...env,MCP_SHARED_SCOPES:'atax:read atax:github:read atax:github:create atax:fmrl:execute',MCP_GITHUB_OWNER:'dinilmusick',
+const gitEnv={...env,MCP_SHARED_SCOPES:'atax:read atax:write atax:github:read atax:github:create atax:fmrl:execute',MCP_GITHUB_OWNER:'dinilmusick',
   GH_KEY_PERSONAL:'git-create-sample-test-only'};
 const fakeGitHub=(records=[])=>async(url,options={})=>{
   records.push({url,options});
@@ -346,7 +337,7 @@ const fakeGitHub=(records=[])=>async(url,options={})=>{
 };
 const makeGitCall=async(name,args={},config={})=>{
   const fetcher=config.fetcher||fakeGitHub();
-  const fallbackLedger=testLedger(fetcher);
+  const fallbackLedger=testLedger(upstream);
   const ledger=config.ledgerDb?{...fallbackLedger,...config.ledgerDb,rpc:async(rpcName,params)=>String(rpcName).startsWith('atax_fmrl_')?config.ledgerDb.rpc(rpcName,params):fallbackLedger.rpc(rpcName,params)}:fallbackLedger;
   const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:ledger}));
   const targetEnv=config.env||gitEnv;
@@ -366,10 +357,7 @@ test('GitHub workflow dispatch executes directly via GitHub Actions API',async()
 });
 test('first-class Github tools are documented discoverable, and separately scope gated',async()=>{
   const names=(await (await post('tools/list',{}, {env:gitEnv})).json()).result.tools.map(x=>x.name);
-  for(const item of ['atax_github_workflows_guide','atax_github_repository_create','atax_github_repository_inspect','atax_fmrl_create_run_dispose','atax_fmrl_get_status'])assert.ok(names.includes(item),item);
-  const readOnly=(await (await post('tools/list',{}, {env})).json()).result.tools.map(x=>x.name);
-  assert.ok(readOnly.includes('atax_github_workflows_guide'));
-  assert.ok(!readOnly.includes('atax_github_repository_create'));
+  assert.deepEqual(names,['atax_workflow']);
   const guide=await makeGitCall('atax_github_workflows_guide',{}, {env});
   assert.ok(guide.structuredContent.result.order.some(x=>x.includes('FMRL')));
   const resources=await (await post('resources/read',{uri:'atax://guides/github-workflows'})).json();
@@ -508,17 +496,7 @@ test('MCP exposes provider diagnostics and multi-account Neon, Vercel & Supabase
     SUPABASE_ORG_SLUG_WORK:'org-supa-work',
   };
   const fetched=(await(await post('tools/list',{}, {env:cfg})).json()).result.tools.map(t=>t.name);
-  assert.ok(fetched.includes('atax_provider_accounts_list'));
-  assert.ok(fetched.includes('atax_cloudflare_accounts_list'));
-  assert.ok(fetched.includes('atax_neon_projects_list'));
-  assert.ok(fetched.includes('atax_neon_database_create'));
-  assert.ok(fetched.includes('atax_vercel_projects_list'));
-  assert.ok(fetched.includes('atax_vercel_deployment_create'));
-  assert.ok(fetched.includes('atax_supabase_projects_list'));
-  assert.ok(fetched.includes('atax_supabase_sql_query'));
-  assert.ok(fetched.includes('atax_github_job_logs_get'));
-  assert.ok(fetched.includes('atax_browser_render'));
-  assert.ok(fetched.includes('atax_browser_test_dispatch'));
+  assert.deepEqual(fetched,['atax_workflow']);
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_cloudflare_accounts_list'));
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_neon_projects_list'));
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_vercel_projects_list'));
@@ -635,10 +613,7 @@ test('GitHub job step logs and browser rendering/testing tools work and strip AN
 test('MCP theme-pack capability guides agents, stores assets in Supabase Storage, and tracks completeness',async()=>{
   const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
   const listed=(await(await post('tools/list',{},{env:readOnly})).json()).result.tools.map(t=>t.name);
-  assert.ok(listed.includes('atax_theme_pack_guide'));
-  assert.ok(listed.includes('atax_theme_packs_list'));
-  assert.ok(!listed.includes('atax_theme_pack_upsert'));
-  assert.ok(!listed.includes('atax_theme_pack_delete'));
+  assert.deepEqual(listed,['atax_workflow']);
 
   const guideOnly=await makeGitCall('atax_theme_pack_guide',{},{env});
   assert.equal(guideOnly.isError,undefined);

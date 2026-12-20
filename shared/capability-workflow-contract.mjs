@@ -302,19 +302,23 @@ export function redactSecretFields(value, state = { redacted: false }, seen = ne
   if (typeof value !== 'object') return value;
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSecretFields(item, state, seen));
-  }
-  const out = {};
-  for (const [key, val] of Object.entries(value)) {
-    if (isSecretKeyName(key)) {
-      state.redacted = true;
-      out[key] = '[REDACTED]';
-    } else {
-      out[key] = redactSecretFields(val, state, seen);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactSecretFields(item, state, seen));
     }
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (isSecretKeyName(key)) {
+        state.redacted = true;
+        out[key] = '[REDACTED]';
+      } else {
+        out[key] = redactSecretFields(val, state, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 }
 
 export function boundPayloadForCheckpoint(payload, maxBytes = MAX_CHECKPOINT_BYTES) {

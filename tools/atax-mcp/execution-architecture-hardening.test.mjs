@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS } from '../../shared/stock-capabilities.mjs';
-import { createConsolidatedTools, CONSOLIDATED_ENDPOINTS } from './consolidated-tools.mjs';
+import { createSingleWorkflowTool } from './workflow-entrypoint.mjs';
 import { createCapabilityWorkflowService } from './capability-workflow-service.mjs';
 import { createCapabilityWorkflowTools } from './capability-workflow-tools.mjs';
 
@@ -17,25 +17,21 @@ function makeTool(name, scope = 'atax:write') {
   };
 }
 
-test('Test C: server boundary rejects all direct-execution bypass operations on atax_work_socket', async () => {
-  const workSocketEndpoint = CONSOLIDATED_ENDPOINTS.find((e) => e.name === 'atax_work_socket');
-  assert.ok(workSocketEndpoint, 'atax_work_socket endpoint must exist');
-
-  for (const op of DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS) {
-    assert.equal(
-      workSocketEndpoint.operations.includes(op),
-      false,
-      `Direct-execution bypass "${op}" must not be listed in atax_work_socket`
-    );
-  }
-
+test('Test C: server boundary rejects all direct-execution bypass operations on atax_workflow', async () => {
   let directInvoked = false;
-  const tools = [
-    makeTool('atax_work_socket_discover', 'atax:read'),
-    ...DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS.map((name) => makeTool(name, 'atax:write')),
-  ];
-  const consolidated = createConsolidatedTools({
-    tools,
+  const service = createCapabilityWorkflowService({
+    getTools: () => [
+      makeTool('atax_work_socket_discover', 'atax:read'),
+      ...DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS.map((name) => makeTool(name, 'atax:write')),
+    ],
+    invokeTool: async () => {
+      directInvoked = true;
+      return { ok: true };
+    },
+    canUseScope: () => true,
+  });
+  const wfTool = createSingleWorkflowTool({
+    service,
     invokeTool: async () => {
       directInvoked = true;
       return { ok: true };
@@ -43,24 +39,31 @@ test('Test C: server boundary rejects all direct-execution bypass operations on 
     canUseScope: () => true,
   });
 
-  const wsTool = consolidated.find((t) => t.name === 'atax_work_socket');
-  const listed = await wsTool.invoke({ operation: 'operations.list' }, null, PRINCIPAL);
+  const listed = await wfTool.invoke({ operation: 'operations.list' }, null, PRINCIPAL);
   const listedNames = listed.operations.map((o) => o.name);
   for (const op of DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS) {
     assert.equal(listedNames.includes(op), false, `"${op}" must not appear in operations.list`);
-    const res = await wsTool.invoke({ operation: op, input: {} }, null, PRINCIPAL);
-    assert.equal(res.isError, true, `"${op}" must be rejected at the server boundary`);
-    assert.match(res.content[0].text, /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
+    await assert.rejects(
+      () => wfTool.invoke({ operation: op, input: {} }, null, PRINCIPAL),
+      (err) => err?.code === 'UNKNOWN_WORKFLOW_OPERATION' || /UNKNOWN_WORKFLOW_OPERATION|WORKFLOW_ONLY/i.test(String(err?.message || '')),
+      `"${op}" must be rejected at the server boundary`
+    );
   }
   assert.equal(directInvoked, false, 'Denied bypass operations must never reach invokeTool');
 });
 
-test('Test F & G: atax_capabilities exposes cancel, resume, and reconcile_stale operations', async () => {
-  const capEndpoint = CONSOLIDATED_ENDPOINTS.find((e) => e.name === 'atax_capabilities');
-  for (const op of ['atax_workflow_cancel', 'atax_workflow_resume', 'atax_workflow_reconcile_stale']) {
-    assert.ok(capEndpoint.operations.includes(op), `atax_capabilities must expose ${op}`);
-  }
+test('Test F & G: atax_workflow exposes cancel, resume, and reconcile_stale operations', async () => {
   const service = createCapabilityWorkflowService({ stockTools: [] });
+  const wfTool = createSingleWorkflowTool({
+    service,
+    invokeTool: async () => ({ ok: true }),
+    canUseScope: () => true,
+  });
+  const listed = await wfTool.invoke({ operation: 'operations.list' }, null, PRINCIPAL);
+  const listedNames = new Set(listed.operations.map((o) => o.name));
+  for (const op of ['cancel', 'resume', 'reconcile_stale']) {
+    assert.ok(listedNames.has(op), `atax_workflow must expose ${op}`);
+  }
   const wfTools = createCapabilityWorkflowTools(service);
   const names = new Set(wfTools.map((t) => t.name));
   for (const op of ['atax_workflow_cancel', 'atax_workflow_resume', 'atax_workflow_reconcile_stale']) {

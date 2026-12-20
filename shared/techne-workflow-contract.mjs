@@ -12,6 +12,31 @@
  *    saved Workflows are invoked as Techne-category graph nodes ('workflow_invoke', alias 'sub_workflow').
  */
 
+export const PUBLIC_MCP_WORKFLOW_TOOL_NAME = 'atax_workflow';
+export const SINGLE_MCP_WORKFLOW_OPERATIONS = Object.freeze([
+  'operations.list',
+  'discover',
+  'compose',
+  'validate',
+  'execute',
+  'inspect',
+  'edit',
+  'rerun',
+  'resume',
+  'cancel',
+  'checkpoint',
+  'history',
+  'save',
+]);
+export const SINGLE_MCP_EXTENDED_OPERATIONS = Object.freeze([
+  'instantiate_for_goal',
+  'save_back_to_preset',
+  'reconcile_stale',
+  'cleanup_expired',
+  'session.brain.options',
+  'session.brain.select',
+  'session.context.get',
+]);
 export const WORKFLOW_ENTITY_KIND = 'workflow';
 export const LEGACY_CAPABILITY_WORKFLOW_ENTITY_KIND = 'capability_workflow';
 export const GOAL_WORKFLOW_NODE_TYPE = 'workflow_node';
@@ -67,6 +92,15 @@ export const BUILT_IN_NODE_KIND_TO_CATEGORY = Object.freeze({
   ferna_furnace: 'ferna',
   terra_burrow: 'terra',
   brain_context: 'neura',
+  neura_brain_context: 'neura',
+  neura_model_rank: 'neura',
+  neura_llm_inference: 'neura',
+  neura_intelligence: 'neura',
+  agora_message: 'agora',
+  agora_approval: 'agora',
+  work_socket: 'techne',
+  techne_core: 'techne',
+  techne_deployment: 'techne',
 });
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

@@ -1,8 +1,10 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createFmrlAuthorization} from './fmrl-authorization.mjs';
 import {webcrypto} from 'node:crypto';
-import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import {ensureTestWorkingBrainSession, createSessionBindingRpcHandler} from './test-session-bootstrap.mjs';
 import {resolveProviderAccount,availableAccounts,isOwnerPrincipal} from './provider-accounts.mjs';
 import {ensureGithubFmrlPool} from './fmrl-pool.mjs';

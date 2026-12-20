@@ -6,7 +6,7 @@ This is an **additive remote Model Context Protocol (MCP) adapter**, not an alte
 
 - Stateless Cloudflare Workers `fetch` service, **Streamable HTTP** `POST /mcp` (JSON-RPC 2.0, MCP `2025-06-18`, also accepting `2025-03-26`); no custom agent process, resident runtime, scheduling, polling, queuing or autonomous actions.
 - `GET /health`: non-sensitive liveness. `GET /mcp`: 405 because the server is stateless and does not offer a stand-alone SSE notification stream. `DELETE /mcp`: 405 (no MCP sessions). `POST /mcp`: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, notifications/initialized. Batched JSON-RPC messages are accepted.
-- Exactly defined, schema-validated `atax_*` tools backed by canonical PostgREST RPCs; **no generic SQL or arbitrary RPC execution**. Live skill instructions come from the Supabase Skills Database.
+- **Single public MCP execution tool (`atax_workflow`)**: ATAX 3.0 exposes exactly one executable MCP tool on `POST /mcp`. All module capabilities (Neura, Ferna, Hydra, Terra, Agora, Techne, and Work Continuity) execute exclusively as typed Techne Workflow nodes through the canonical Techne runtime; legacy consolidated, module, and direct tools are removed and fail closed with `SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED`. Live skill instructions come from the Supabase Skills Database.
 - A verified token principal supplies every agent/verifier identity. The caller may never pass an impersonated `agent_id` or bypass task claim tokens. Lease fencing, loop contracts, submission and independent verification remain enforced by PostgreSQL.
 
 ## Secure configuration

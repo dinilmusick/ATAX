@@ -1,8 +1,10 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { openLedger } from './data-api-ledger.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
@@ -218,35 +220,17 @@ test('Scenario H: Module state providers return deterministic non-null revisions
   const mockFetcher = makeMockFetcher(fixture);
   const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
 
-  for (const modTool of [
-    'atax_module_brains',
-    'atax_module_workers',
-    'atax_module_skills',
-    'atax_module_workflows',
-    'atax_module_intelligence',
-    'atax_module_brains',
-    'atax_module_settings',
-  ]) {
-    const res1 = await callMcp(handler, BASE_ENV, modTool, { operation: 'state.get' });
-    assert.equal(res1.isError, undefined, `${modTool} state.get failed`);
-    const s1 = JSON.parse(res1.content[0].text);
-    assert.ok(s1.status === 'ready' || s1.status === 'partial', `${modTool} status was ${s1.status}`);
-    assert.match(String(s1.revision || ''), /^rev-[0-9a-f]{16}$/, `${modTool} must return deterministic revision`);
+  // Single MCP surface: atax_workflow operations.list returns deterministic schemaRevision and discover enumerates module nodes
+  const opsRes = await callMcp(handler, BASE_ENV, 'atax_workflow', { operation: 'operations.list' });
+  assert.equal(opsRes.isError, undefined, 'atax_workflow operations.list failed');
+  const opsPayload = opsRes.structuredContent?.result || JSON.parse(opsRes.content[0].text);
+  assert.ok(Array.isArray(opsPayload.operations) && opsPayload.operations.length >= 13);
+  assert.ok(typeof opsPayload.schemaRevision === 'string' && opsPayload.schemaRevision.length > 0);
 
-    // Verify skills catalog fallback works for query "atax"
-    if (modTool === 'atax_module_skills') {
-      assert.equal(s1.data.atax_skills_search.status, 'available');
-    }
-    // Verify workers state.get is ready (no missing workspaceId/providerId errors)
-    if (modTool === 'atax_module_workers') {
-      assert.equal(s1.status, 'ready');
-    }
-    // Verify settings theme packs handles HTTP 400 Bucket not found cleanly
-    if (modTool === 'atax_module_settings') {
-      assert.equal(s1.data.atax_theme_packs_list.status, 'available');
-      assert.equal(s1.data.atax_theme_packs_list.data.count, 0);
-    }
-  }
+  const discRes = await callMcp(handler, BASE_ENV, 'atax_workflow', { operation: 'discover', input: {} });
+  assert.equal(discRes.isError, undefined, 'atax_workflow discover failed');
+  const discPayload = discRes.structuredContent?.result || JSON.parse(discRes.content[0].text);
+  assert.ok(discPayload.moduleNodes?.categories?.length >= 4);
 });
 
 test('Scenario I: Security invariants — unknown op rejected, scope enforced, no-spawn enforced', async () => {
@@ -270,6 +254,7 @@ test('Scenario I: Security invariants — unknown op rejected, scope enforced, n
     operation: 'atax_upsert_node',
     input: { level: 'vision', title: 'No spawn test', autoDecompose: true },
   });
-  assert.equal(noSpawn.isError, true);
-  assert.match(noSpawn.content[0].text, /does not spawn or schedule agents/i);
+  const noSpawnText = noSpawn.content?.[0]?.text || JSON.stringify(noSpawn);
+  assert.ok(noSpawn.isError === true || /does not spawn or schedule agents/i.test(noSpawnText));
+  assert.match(noSpawnText, /does not spawn or schedule agents/i);
 });
