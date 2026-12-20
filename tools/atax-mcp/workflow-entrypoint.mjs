@@ -5,6 +5,7 @@
  *   3. `atax_workflow_nodes` — list available workflow nodes and their typed handles
  *   4. `atax_workflow_handle_suggest` — suggest compatible nodes for a target workflow node handle
  *   5. `atax_workflow_run_history` — list recently executed workflow runs (5m default, 30d max)
+ *   6. `atax_working_brain_load` — load/bind a Working Brain for the MCP client with focal-viewport context retrieval (never dumps the full brain)
  *
  * No other public executable MCP tools are exposed on `/mcp`.
  *
@@ -25,7 +26,17 @@ import {
   PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+  PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
 } from '../../shared/techne-workflow-contract.mjs';
+import {
+  getWorkingBrainSummary,
+  getWorkingBrainViewport,
+  jumpWorkingBrainViewport,
+  listWorkingBrains,
+  moveWorkingBrainViewportBack,
+  moveWorkingBrainViewportForward,
+  stepWorkingBrainViewport,
+} from './brain-store.mjs';
 
 function textField(description, maxLength = 4000) {
   return { type: 'string', maxLength, description };
@@ -545,7 +556,7 @@ export function createSingleWorkflowTool({
   return {
     name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
     description:
-      'Universal ATAX 3.0 Techne Workflow execution interface (primary public MCP tool alongside four read-only workflow companion tools: atax_workflow_debug, atax_workflow_nodes, atax_workflow_handle_suggest, and atax_workflow_run_history). '
+      'Universal ATAX 3.0 Techne Workflow execution interface (primary public MCP tool alongside four read-only workflow companion tools and atax_working_brain_load for session Working Brain loading with focal-viewport retrieval). '
       + 'Call operation "operations.list" for authorized lifecycle operations, "discover" to inspect all registered module node categories '
       + '(Neura, Ferna, Hydra, Terra, Agora, Techne, and Work Continuity) and first-class capabilities (including private/public GitHub repository inspection and Vault-backed provider integrations), then "compose", "validate", "execute", '
       + '"inspect", "edit", "rerun", "resume", "cancel", "checkpoint", "history", or "save". '
@@ -595,14 +606,15 @@ export function createSingleWorkflowTool({
 
 /**
  * Create the complete frozen public MCP tool set for ATAX 3.0:
- * `atax_workflow` plus the 4 read-only companion endpoints:
- * `atax_workflow_debug`, `atax_workflow_nodes`, `atax_workflow_handle_suggest`,
- * and `atax_workflow_run_history`.
+ * `atax_workflow` plus the 4 read-only workflow companion endpoints and
+ * `atax_working_brain_load` for MCP client Working Brain loading via
+ * focal-viewport context retrieval (no full-brain dump).
  */
 export function createWorkflowPublicTools({
   service,
   invokeTool,
   canUseScope = () => true,
+  workingBrainSessionService = null,
 } = {}) {
   if (!service) {
     throw new Error('createWorkflowPublicTools requires a capabilityWorkflowService instance.');
@@ -736,11 +748,251 @@ export function createWorkflowPublicTools({
     }),
   };
 
+  const workingBrainLoadTool = {
+    name: PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
+    description:
+      'Load, bind, or navigate a Working Brain for this MCP client session so ATAX functions as a second brain. Never dumps the full brain: uses focal-point-based context retrieval (current focal node, 1-hop neighbors, local guardrails, and back/forward exploration trail). Call with no arguments (or list_only: true) on first contact to list available Working Brains, pass working_brain_id / name (or create) to bind and open the focal viewport, or pass navigation/query/tag/target_id to move the focal viewport.',
+    scope: 'atax:read',
+    inputSchema: schema({
+      working_brain_id: textField('Existing Working Brain ID (or scopeKey) to load and bind to this MCP session.', 160),
+      workingBrainId: textField('Alias for working_brain_id.', 160),
+      working_brain: textField('Alias for working_brain_id (accepts ID, scopeKey, or exact name).', 160),
+      name: textField('Exact Working Brain name to load and bind to this MCP session.', 160),
+      create: {
+        type: 'object',
+        description: 'Create and bind a new topic-specific Working Brain when no existing one fits (requires atax:write scope).',
+        properties: {
+          name: textField('Human-readable topic-specific Working Brain name.', 120),
+          description: textField('Topic/subject description for this Working Brain.', 1000),
+          domain_tags: { type: 'array', maxItems: 24, items: textField('Domain tag.', 80) },
+        },
+        required: ['name', 'description'],
+        additionalProperties: false,
+      },
+      list_only: { type: 'boolean', description: 'List available Working Brains and current session binding without changing selection or hydrating context.' },
+      listOnly: { type: 'boolean', description: 'Alias for list_only.' },
+      navigation: {
+        type: 'string',
+        enum: ['get', 'jump', 'step', 'back', 'forward'],
+        description: 'Focal viewport navigation action on the loaded Working Brain (default "get", or automatically "jump" when query/tag/node_id/brain_id is provided, or "step" when target_id is provided).',
+      },
+      query: textField('Keyword or topic phrase to jump the focal viewport cursor to an entry point without dumping the full brain.', 240),
+      focus_query: textField('Alias for query.', 240),
+      tag: textField('Domain tag to jump the focal viewport cursor to.', 80),
+      focus_tag: textField('Alias for tag.', 80),
+      brain_id: textField('Optional Long-Term Brain ID mounted in the Working Brain to focus within.', 120),
+      focus_brain_id: textField('Alias for brain_id.', 120),
+      node_id: textField('Optional exact node ID to jump the focal viewport cursor to.', 160),
+      focus_node_id: textField('Alias for node_id.', 160),
+      target_id: textField('1-hop neighbor or node ID to step the focal viewport cursor to.', 160),
+      targetId: textField('Alias for target_id.', 160),
+      steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of exploration trail steps for "back" or "forward" navigation (default 1).' },
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to include in the focal viewport (default 6).' },
+      maxNeighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Alias for max_neighbors.' },
+    }),
+    invoke: async (args, db, principal, ctx = {}) => {
+      const sessionId = ctx.sessionId || ctx.clientSessionId || null;
+      if (!sessionId) {
+        const err = new Error('A stable MCP client session identity is required to load a Working Brain. Send Mcp-Session-Id or X-Atax-Client-Id.');
+        err.code = 'MCP_SESSION_ID_REQUIRED';
+        throw err;
+      }
+
+      const listOnly = Boolean(args?.list_only || args?.listOnly);
+      const rawSelector = args?.working_brain_id || args?.workingBrainId || args?.working_brain || args?.name || null;
+      const createSpec = args?.create && typeof args.create === 'object' ? args.create : null;
+      if (rawSelector && createSpec) {
+        const err = new Error('Provide either an existing Working Brain selector (working_brain_id / name) or create, not both.');
+        err.code = 'INVALID_WORKING_BRAIN_LOAD';
+        throw err;
+      }
+
+      const getOptions = async () => {
+        if (workingBrainSessionService) {
+          return workingBrainSessionService.options({ principal, sessionId, db });
+        }
+        const res = await invokeTool('atax_session_brain_options', {}, principal, ctx.env, ctx.fetcher, {
+          skipEnvelope: true,
+          sessionId,
+          clientSessionId: sessionId,
+          executionCtx: ctx.executionCtx,
+        });
+        return unwrapInternalResult(res);
+      };
+
+      const selectBrain = async ({ workingBrainId = null, create = null }) => {
+        if (workingBrainSessionService) {
+          return workingBrainSessionService.select({ principal, sessionId, workingBrainId, create, db });
+        }
+        const res = await invokeTool(
+          'atax_session_brain_select',
+          create ? { create } : { working_brain_id: workingBrainId },
+          principal,
+          ctx.env,
+          ctx.fetcher,
+          {
+            skipEnvelope: true,
+            sessionId,
+            clientSessionId: sessionId,
+            executionCtx: ctx.executionCtx,
+          },
+        );
+        return unwrapInternalResult(res);
+      };
+
+      if (listOnly) {
+        const options = await getOptions();
+        return {
+          loaded: false,
+          selection_required: !options?.selected_working_brain_id,
+          context_mode: 'focal_viewport',
+          full_brain_dumped: false,
+          ...options,
+        };
+      }
+
+      let resolvedBrainId = null;
+      let sessionBinding = null;
+      let compactBrain = null;
+
+      if (createSpec) {
+        if (!canUseScope(principal, 'atax:write')) {
+          const err = new Error('UNAUTHORIZED_WORKING_BRAIN_CREATE: Creating a new Working Brain requires scope "atax:write".');
+          err.code = 'UNAUTHORIZED_WORKING_BRAIN_CREATE';
+          throw err;
+        }
+        const selected = await selectBrain({ create: createSpec });
+        resolvedBrainId = selected?.working_brain?.id || selected?.session_binding?.working_brain_id || null;
+        sessionBinding = selected?.session_binding || null;
+        compactBrain = selected?.working_brain || null;
+      } else if (rawSelector) {
+        const needle = String(rawSelector).trim();
+        const allBrains = listWorkingBrains();
+        const matched = allBrains.find(
+          (w) => w.id === needle
+            || w.scopeKey === needle
+            || String(w.name || '').trim().toLowerCase() === needle.toLowerCase(),
+        );
+        const targetId = matched?.id || needle;
+        const selected = await selectBrain({ workingBrainId: targetId });
+        resolvedBrainId = selected?.working_brain?.id || selected?.session_binding?.working_brain_id || targetId;
+        sessionBinding = selected?.session_binding || null;
+        compactBrain = selected?.working_brain || null;
+      } else {
+        const options = await getOptions();
+        const currentId = options?.selected_working_brain_id || null;
+        if (!currentId) {
+          return {
+            loaded: false,
+            selection_required: true,
+            context_mode: 'focal_viewport',
+            full_brain_dumped: false,
+            ...options,
+            guidance:
+              'Select a Working Brain by calling atax_working_brain_load with working_brain_id (or name), or pass create: { name, description } to start a new topic workspace. Context is retrieved strictly via the focal viewport (no full-brain dump).',
+          };
+        }
+        resolvedBrainId = currentId;
+        if (workingBrainSessionService) {
+          const resolved = await workingBrainSessionService.resolve({ principal, sessionId, requestedWorkingBrainId: currentId, db });
+          sessionBinding = resolved?.binding || { session_id: sessionId, working_brain_id: currentId };
+        } else {
+          sessionBinding = { session_id: sessionId, working_brain_id: currentId };
+        }
+        try {
+          compactBrain = getWorkingBrainSummary(currentId);
+        } catch {
+          compactBrain = { id: currentId };
+        }
+      }
+
+      if (!compactBrain && resolvedBrainId) {
+        try {
+          compactBrain = getWorkingBrainSummary(resolvedBrainId);
+        } catch {
+          compactBrain = { id: resolvedBrainId };
+        }
+      }
+
+      const maxNeighbors = args?.max_neighbors ?? args?.maxNeighbors ?? 6;
+      const focusQuery = args?.query || args?.focus_query || null;
+      const focusTag = args?.tag || args?.focus_tag || null;
+      const focusBrainId = args?.brain_id || args?.focus_brain_id || null;
+      const focusNodeId = args?.node_id || args?.focus_node_id || null;
+      const targetId = args?.target_id || args?.targetId || null;
+      const hasJumpCriteria = Boolean(focusQuery || focusTag || focusBrainId || focusNodeId);
+
+      const navAction = args?.navigation
+        || (targetId ? 'step' : (hasJumpCriteria ? 'jump' : 'get'));
+
+      let viewportResult;
+      if (navAction === 'jump') {
+        viewportResult = jumpWorkingBrainViewport(
+          {
+            query: focusQuery || undefined,
+            tag: focusTag || undefined,
+            brainId: focusBrainId || undefined,
+            nodeId: focusNodeId || undefined,
+          },
+          { workingBrainId: resolvedBrainId, maxNeighbors },
+        );
+      } else if (navAction === 'step') {
+        if (!targetId) {
+          const err = new Error('target_id is required when navigation is "step".');
+          err.code = 'MISSING_VIEWPORT_TARGET_ID';
+          throw err;
+        }
+        viewportResult = stepWorkingBrainViewport(targetId, {
+          workingBrainId: resolvedBrainId,
+          maxNeighbors,
+        });
+      } else if (navAction === 'back') {
+        viewportResult = moveWorkingBrainViewportBack({
+          steps: args?.steps ?? 1,
+          workingBrainId: resolvedBrainId,
+          maxNeighbors,
+        });
+      } else if (navAction === 'forward') {
+        viewportResult = moveWorkingBrainViewportForward({
+          steps: args?.steps ?? 1,
+          workingBrainId: resolvedBrainId,
+          maxNeighbors,
+        });
+      } else {
+        viewportResult = getWorkingBrainViewport({
+          workingBrainId: resolvedBrainId,
+          maxNeighbors,
+          persist: false,
+        });
+      }
+
+      const viewport = viewportResult?.viewport || viewportResult;
+      const availableWorkingBrains = listWorkingBrains().map((w) => ({
+        id: w.id,
+        name: w.name,
+        description: w.description || '',
+      }));
+
+      return {
+        loaded: true,
+        context_mode: 'focal_viewport',
+        full_brain_dumped: false,
+        working_brain_id: resolvedBrainId,
+        working_brain: compactBrain,
+        session_binding: sessionBinding,
+        navigation_action: navAction,
+        viewport,
+        available_working_brains: availableWorkingBrains,
+      };
+    },
+  };
+
   return [
     primaryWorkflowTool,
     debugWorkflowTool,
     listNodesTool,
     handleSuggestTool,
     runHistoryTool,
+    workingBrainLoadTool,
   ];
 }
