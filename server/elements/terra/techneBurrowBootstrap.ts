@@ -45,7 +45,7 @@ export async function getPersistentTechneBurrow(
   service: TerraService,
   ownerKey = 'default'
 ): Promise<Record<string, unknown> | null> {
-  const overview = (await service.getOverview(ownerKey)) as {
+  const overview = (await service.getOverview(ownerKey)) as unknown as {
     burrows?: Array<Record<string, unknown>>;
   };
   const burrows = Array.isArray(overview?.burrows) ? overview.burrows : [];
@@ -130,7 +130,7 @@ export async function guardProtectedBurrowMutation(
   mutationKind: 'delete' | 'pause',
   ownerKey = 'default'
 ): Promise<void> {
-  const overview = (await service.getOverview(ownerKey)) as {
+  const overview = (await service.getOverview(ownerKey)) as unknown as {
     burrows?: Array<Record<string, unknown>>;
   };
   const burrows = Array.isArray(overview?.burrows) ? overview.burrows : [];
