@@ -84,12 +84,12 @@ export const STOCK_CAPABILITY_GROUPS = Object.freeze([
 
 export function buildCapabilityDiscoveryExecutionContract() {
   return {
-    mode: 'capability_workflow_only',
-    mcpEndpoint: 'atax_capabilities',
-    discoverOperation: 'atax_capabilities_discover',
-    composeOperation: 'atax_workflow_compose',
-    validateOperation: 'atax_workflow_validate',
-    executeOperation: 'atax_workflow_execute',
+    mode: 'single_mcp_techne_workflow',
+    mcpEndpoint: 'atax_workflow',
+    discoverOperation: 'discover',
+    composeOperation: 'compose',
+    validateOperation: 'validate',
+    executeOperation: 'execute',
     nodeKind: 'capability_endpoint',
     accountDiscovery: {
       capabilityCategory: 'stock',
@@ -103,7 +103,7 @@ export function buildCapabilityDiscoveryExecutionContract() {
       preferAtaxCapabilitiesOverGenericConnectors: true,
       providers: ['github', 'cloudflare', 'supabase', 'vercel', 'neon', 'gmail'],
       directive:
-        'Use ATAX first-class capabilities through atax_capabilities Capability Workflows rather than generic external connectors (such as generic GitHub connectors) whenever ATAX provides the capability. ATAX brokers Vault-backed private repository and multi-account credentials server-side.',
+        'Use ATAX first-class capabilities through the canonical atax_workflow Techne Workflow interface rather than generic external connectors (such as generic GitHub connectors) whenever ATAX provides the capability. ATAX brokers Vault-backed private repository and multi-account credentials server-side.',
     },
     workflowNodeTemplate: {
       id: '<step_id>',
