@@ -12,6 +12,7 @@ import {
   executeCiWithFailover,
 } from './ci-allocator.mjs';
 import { dispatchRemoteCi, inspectRemoteCi, ensureCircleCiCheckoutKey, isCircleCiMissingSshKeyError } from './provider-adapters.mjs';
+import { createFmrlAuthorization } from './fmrl-authorization.mjs';
 
 const NOW = Date.parse('2026-12-06T08:00:00Z');
 const FRESH_OBS = '2026-12-06T07:58:00Z';
@@ -391,13 +392,38 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
   assert.equal(directPreferred.tier, 'C_GITHUB_ACTIONS');
   assert.equal(directPreferred.fmrl_used, false);
 
-  // Disposable public FMRL bridge is only selected as last-ditch effort when direct private Actions is disabled
+  const sha = 'a'.repeat(40);
+  const fmrlWorkload = {
+    repository: 'dinilmusick/private-app',
+    ref: sha,
+    mode: 'direct',
+  };
+
+  // Without explicit user approval, FMRL stops at fmrl_decision_required
+  const unapproved = allocateCiExecution(
+    accounts,
+    { ...fmrlWorkload, visibility: 'private', sourceProvider: 'github', allowDirectPrivateGithubActions: false },
+    { allocationState: state, nowMs: NOW }
+  );
+  assert.equal(unapproved.tier, 'D_FMRL_LAST_RESORT');
+  assert.equal(unapproved.fmrl_status, 'fmrl_decision_required');
+  assert.equal(unapproved.fmrl_used, false);
+  assert.equal(unapproved.selected, null);
+
+  // With explicit workload-bound approval and selected host account, FMRL is permitted
+  const fmrlAuthorization = createFmrlAuthorization({
+    workload: fmrlWorkload,
+    decision: 'approved',
+    selectedHostAccount: 'DINIL_GH',
+    nowMs: NOW,
+  });
   const decision = allocateCiExecution(
     accounts,
-    { visibility: 'private', sourceProvider: 'github', repository: 'dinilmusick/private-app', allowDirectPrivateGithubActions: false },
+    { ...fmrlWorkload, visibility: 'private', sourceProvider: 'github', allowDirectPrivateGithubActions: false, fmrlAuthorization },
     { allocationState: state, nowMs: NOW }
   );
   assert.equal(decision.tier, 'D_FMRL_LAST_RESORT');
+  assert.equal(decision.fmrl_status, 'fmrl_dispatch_permitted');
   assert.equal(decision.fmrl_used, true);
   assert.equal(decision.ci_execution_provider, 'fmrl_disposable_workspace');
   assert.deepEqual(decision.fmrl_workspace_account, {
@@ -416,13 +442,13 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
       }
       if (name === 'atax_fmrl_run_register_v1') return { ok: true };
       if (name === 'atax_fmrl_run_get_v1') {
-        return { repository_full_name: 'dinilmusick/FMRL-POOL-DINIL_GH-ABCD', pool_expires_at: '2026-12-08T08:00:00Z' };
+        return { pool_id: 'pool-1', repository_full_name: 'dinilmusick/FMRL-POOL-DINIL_GH-ABCD', pool_expires_at: '2026-12-08T08:00:00Z' };
       }
+      if (name === 'atax_fmrl_pool_release_v1') return { status: 'idle' };
       if (name === 'atax_fmrl_run_update_v1') return { ok: true };
       return null;
     },
   };
-  const sha = 'a'.repeat(40);
   const dispatchUrls = [];
   const fakeFetcher = async (url) => {
     dispatchUrls.push(String(url));
@@ -435,6 +461,11 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
         workflow_runs: [{ id: 777, name: `FMRL ${reqId}`, status: 'completed', conclusion: 'success', html_url: 'https://github.com/dinilmusick/FMRL-POOL-DINIL_GH-ABCD/actions/runs/777' }],
       });
     }
+    if (String(url).includes('/actions/runs/777/jobs')) {
+      return Response.json({
+        jobs: [{ steps: [{ name: 'Remove private checkout', conclusion: 'success' }] }],
+      });
+    }
     return new Response('Not found', { status: 404 });
   };
 
@@ -443,9 +474,9 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
     decision,
     { token: ghFixtureToken, accountId: 'dinilmusick', metadata: {} },
     {
-      repository: 'dinilmusick/private-app',
-      ref: sha,
-      mode: 'direct',
+      ...fmrlWorkload,
+      fmrlAuthorization,
+      nowMs: NOW,
       db: fakeDb,
       secretWriter: async () => {},
     },
