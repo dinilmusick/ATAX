@@ -4,7 +4,7 @@ import type { BackupEndpoint, BackupPolicyRecord, ProviderAccountSummary } from 
 import { Button } from '../ui/Button';
 import { SelectInput, TextInput } from '../ui/Surface';
 
-const REPO_HOST_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'azure_devops']);
+const REPO_HOST_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'gitea', 'azure_devops']);
 
 interface RepositoryBackupPanelProps {
   authenticated: boolean;
@@ -223,6 +223,7 @@ export function RepositoryBackupPanel({
                     <option value="github">github</option>
                     <option value="gitlab">gitlab</option>
                     <option value="bitbucket">bitbucket</option>
+                    <option value="gitea">gitea</option>
                     <option value="azure_devops">azure_devops</option>
                   </SelectInput>
                 </label>
@@ -306,6 +307,7 @@ export function RepositoryBackupPanel({
                     >
                       <option value="gitlab">gitlab</option>
                       <option value="bitbucket">bitbucket</option>
+                      <option value="gitea">gitea</option>
                       <option value="azure_devops">azure_devops</option>
                       <option value="github">github</option>
                     </SelectInput>
