@@ -7,6 +7,7 @@ import {createHash, webcrypto} from 'node:crypto';
 import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
 const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import {CANONICAL_RPC_ALLOWLIST} from './data-api-ledger.mjs';
+import {PUBLIC_MCP_TOOL_NAMES} from '../../shared/techne-workflow-contract.mjs';
 
 const token='test-operator-token-1234567890';
 const tokenSha=createHash('sha256').update(token).digest('hex');
@@ -156,7 +157,7 @@ test('module surface is removed: single public atax_workflow tool even when MCP_
   const moduleEnv={...env,MCP_TOOL_SURFACE:'modules'};
   const listed=await post('tools/list',{}, {env:moduleEnv});
   const names=(await listed.json()).result.tools.map((entry)=>entry.name);
-  assert.deepEqual(names,['atax_workflow']);
+  assert.deepEqual(names,[...PUBLIC_MCP_TOOL_NAMES]);
   const operations=await call('atax_workflow',{operation:'operations.list'},{env:moduleEnv});
   assert.ok(operations.payload.result.structuredContent.result.operations.some((entry)=>entry.name==='execute'));
   const rawHandler=_rawCreateRuntimeHandler(upstream,async e=>({...e,__ledgerDb:testLedger(upstream)}));
@@ -168,7 +169,7 @@ test('module surface is removed: single public atax_workflow tool even when MCP_
 test('tools: list exposes single atax_workflow tool and scope-gates write operations',async()=>{
   const res=await post('tools/list'); const payload=await res.json();
   const names=payload.result.tools.map(t=>t.name);
-  assert.deepEqual(names,['atax_workflow']);
+  assert.deepEqual(names,[...PUBLIC_MCP_TOOL_NAMES]);
   assert.ok(!names.includes('atax_agents_spawn'));
   assert.ok(!names.includes('atax_admin_sweep'));
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
@@ -275,7 +276,7 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.equal(headerlessOptions2.result.structuredContent.result.selected_working_brain_id,
     headerlessSelection.result.structuredContent.result.working_brain.id);
   const admitted=await(await rpc('tools/list',{},explicitOwner)).json();
-  assert.deepEqual(admitted.result.tools.map(t=>t.name),['atax_workflow']);
+  assert.deepEqual(admitted.result.tools.map(t=>t.name),[...PUBLIC_MCP_TOOL_NAMES]);
   const admittedRead=await(await rpc('resources/read',{uri:'atax://context/overview'},explicitOwner)).json();
   assert.equal(JSON.parse(admittedRead.result.contents[0].text).rpc,'agent_context_overview');
   const wrongOwner={...jwksEnv,MCP_ATAX_OWNER_JWT_SUBJECT:'somebody-else'};
@@ -357,7 +358,7 @@ test('GitHub workflow dispatch executes directly via GitHub Actions API',async()
 });
 test('first-class Github tools are documented discoverable, and separately scope gated',async()=>{
   const names=(await (await post('tools/list',{}, {env:gitEnv})).json()).result.tools.map(x=>x.name);
-  assert.deepEqual(names,['atax_workflow']);
+  assert.deepEqual(names,[...PUBLIC_MCP_TOOL_NAMES]);
   const guide=await makeGitCall('atax_github_workflows_guide',{}, {env});
   assert.ok(guide.structuredContent.result.order.some(x=>x.includes('FMRL')));
   const resources=await (await post('resources/read',{uri:'atax://guides/github-workflows'})).json();
