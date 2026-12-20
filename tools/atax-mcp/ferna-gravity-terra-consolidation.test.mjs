@@ -40,9 +40,11 @@ import {
   isFmrlPoolEligibleForDeletion,
 } from './fmrl-pool.mjs';
 import {
-  MIN_CODESPACE_DELETE_AGE_DAYS,
-  MIN_CODESPACE_DELETE_AGE_HOURS,
-} from './github-codespaces-lifecycle.mjs';
+  CODESPACE_MIN_DELETE_AGE_DAYS,
+  CODESPACE_MIN_DELETE_AGE_HOURS,
+  CODESPACE_MIN_DELETE_AGE_MINUTES,
+  evaluateCodespaceDeleteEligibility,
+} from './github-codespaces.mjs';
 
 test('Gravity hard exclusions forbid repo-host CI for general Techne compute and retire FMRL as general router', () => {
   assert.equal(GRAVITY_ENGINE_VERSION, '3.0.0');
@@ -221,13 +223,24 @@ test('Terra consolidates Burrow lifecycle and protects the persistent Techne Bur
 });
 
 test('Existing Codespace 72h and FMRL 7d + 2,000-PR-run retention protections remain intact', () => {
-  assert.equal(MIN_CODESPACE_DELETE_AGE_DAYS, 3);
-  assert.equal(MIN_CODESPACE_DELETE_AGE_HOURS, 72);
+  assert.equal(CODESPACE_MIN_DELETE_AGE_DAYS, 3);
+  assert.equal(CODESPACE_MIN_DELETE_AGE_HOURS, 72);
+  assert.equal(CODESPACE_MIN_DELETE_AGE_MINUTES, 4320);
   assert.equal(GRAVITY_RETENTION_PROTECTIONS.codespaceMinDeleteAgeHours, 72);
   assert.equal(MIN_POOL_RETENTION_HOURS, 168);
   assert.equal(MIN_POOL_PR_RUNS_BEFORE_DELETE, 2000);
 
   const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const youngCodespace = evaluateCodespaceDeleteEligibility(
+    { name: 'atax-dev-1', created_at: new Date(nowMs - 24 * 3600_000).toISOString() },
+    { nowMs }
+  );
+  assert.equal(youngCodespace.eligible, false);
+  const matureCodespace = evaluateCodespaceDeleteEligibility(
+    { name: 'atax-dev-1', created_at: new Date(nowMs - 80 * 3600_000).toISOString() },
+    { nowMs }
+  );
+  assert.equal(matureCodespace.eligible, true);
   const youngPool = isFmrlPoolEligibleForDeletion(
     { created_at: new Date(nowMs - 48 * 3600_000).toISOString(), pr_runs_completed: 5000 },
     nowMs
