@@ -17,6 +17,27 @@ import {
   hasForbiddenVolumeCredentials,
   normalizeVolumePath,
 } from '../../storage-volume-contract.mjs';
+import {
+  GRAVITY_STORAGE_PROFILE_ID,
+  GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+  GRAVITY_STORAGE_ROUTING_PROFILE,
+  evaluateStorageFailureDomainDiversity,
+  evaluateStorageCandidateEligibility,
+  routeStoragePlacement,
+  planStorageDistribution,
+  routeStorageOperation,
+} from '../../../tools/atax-mcp/gravity-router.mjs';
+
+export {
+  GRAVITY_STORAGE_PROFILE_ID,
+  GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+  GRAVITY_STORAGE_ROUTING_PROFILE,
+  evaluateStorageFailureDomainDiversity,
+  evaluateStorageCandidateEligibility,
+  routeStoragePlacement,
+  planStorageDistribution,
+  routeStorageOperation,
+};
 
 export const HYDRA_CATEGORIES = Object.freeze(['git', 'bucket', 'database', 'physical']);
 export const HYDRA_DRIVE_NODE_KIND = 'hydra_drive';
@@ -1894,7 +1915,9 @@ export function searchHydraAssets(assets = [], shards = [], options = {}) {
 // Autonomous Deterministic Mirror Placement Engine (Weighted Rendezvous / HRW)
 // ============================================================================
 
-export const HYDRA_PLACEMENT_ALGORITHM = 'weighted_rendezvous_v1';
+export const HYDRA_PLACEMENT_ALGORITHM = GRAVITY_STORAGE_PLACEMENT_ALGORITHM;
+export const HYDRA_ROUTING_ENGINE = 'gravity';
+export const HYDRA_ROUTING_PROFILE_ID = GRAVITY_STORAGE_PROFILE_ID;
 
 export const HYDRA_PLACEMENT_STATES = Object.freeze([
   'aligned',
@@ -1906,342 +1929,34 @@ export const HYDRA_PLACEMENT_STATES = Object.freeze([
   'unprotected',
 ]);
 
-function fnv1a32(str, seed = 0x811c9dc5) {
-  let h = seed >>> 0;
-  for (let i = 0; i < str.length; i += 1) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
- * Pure, deterministic, runtime-agnostic hash mapping (assetIdentity, shardId)
- * to a uniform open-interval float u in (0, 1] with 53-bit mantissa precision.
+ * Delegates failure-domain diversity evaluation to the standalone Gravity Engine's
+ * dedicated storage-routing profile (`hydra_storage_v1`).
  */
-function deterministicUnitFloat(assetIdentity, shardId) {
-  const input = `${assetIdentity}\u0000${shardId}`;
-  const h1 = fnv1a32(input, 0x811c9dc5);
-  const h2 = fnv1a32(`${shardId}\u0000${assetIdentity}`, 0x9e3779b1);
-  // Combine top 21 bits of h1 and 32 bits of h2 into a 53-bit integer in [1, 2^53]
-  const combined = ((h1 >>> 11) * 4294967296) + h2;
-  const max53 = 9007199254740992; // 2^53
-  return (combined + 1) / (max53 + 1);
-}
-
-function normalizeAssetIdentity(asset) {
-  const rawPath = String(asset?.logicalPath || '').trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-  if (rawPath) return rawPath;
-  return String(asset?.assetId || '').trim();
-}
-
 export function evaluateMirrorFailureDomainDiversity(mirrorShards = []) {
-  const active = (mirrorShards || []).filter(
-    (s) => s && s.role === 'mirror' && s.enabled !== false && s.writable !== false && s.healthStatus === 'healthy'
-  );
-  const families = new Set();
-  const accounts = new Set();
-  for (const s of active) {
-    if (s.category === 'physical') {
-      const workerKey = String(s.workerId || s.shardId || '').trim().toLowerCase();
-      if (workerKey) {
-        families.add(`physical:${workerKey}`);
-        accounts.add(`physical:${workerKey}`);
-      }
-    } else {
-      const fam = s.providerFamily || resolveProviderFamily(s.provider);
-      if (fam) families.add(fam);
-      const acct = `${fam}:${String(s.accountAlias || s.providerAccountId || s.shardId).trim().toLowerCase()}`;
-      accounts.add(acct);
-    }
-  }
-  const mirrorProviderFamilyCount = families.size;
-  const mirrorAccountCount = accounts.size;
-  const sameProviderMultiAccount = mirrorProviderFamilyCount === 1 && mirrorAccountCount > 1;
-  let level = 'none';
-  if (mirrorProviderFamilyCount >= 2) level = 'cross_provider';
-  else if (sameProviderMultiAccount) level = 'multi_account_same_provider';
-  else if (mirrorAccountCount === 1) level = 'single_account';
-
-  return {
-    eligibleMirrorShardCount: active.length,
-    mirrorAccountCount,
-    mirrorProviderFamilyCount,
-    sameProviderMultiAccount,
-    level,
-    providerFamilies: Array.from(families).sort(),
-    accounts: Array.from(accounts).sort(),
-  };
+  return evaluateStorageFailureDomainDiversity(mirrorShards);
 }
 
 /**
- * Deterministically rank and select the optimal compatible backup mirror shard
- * for a single logical asset using Capacity-Aware Weighted Rendezvous Hashing (HRW).
- *
- * Guarantees:
- * - Order-independent: identical output regardless of mirrorShards input order.
- * - Minimal churn: adding 1 shard to a pool of K shards moves only ~1/(K+1) assets.
- * - Capacity-aware: respects verified usable capacity without fabricating unknown capacity.
- * - Enforces H1 provider-family / physical-worker independence and provider object limits.
- * - Deterministic tie-breaking: tier -> HRW score -> priority asc -> shardId asc.
+ * Delegates deterministic mirror placement to the standalone Gravity Engine's
+ * dedicated storage-routing profile (`hydra_storage_v1`).
+ * No separate Hydra routing engine exists; all placement decisions execute via Gravity.
  */
 export function selectDeterministicMirrorPlacement(input = {}) {
-  const {
-    asset = {},
-    category: explicitCategory = null,
-    primaryShard = null,
-    primaryShards = [],
-    mirrorShards = [],
-    currentMirrorShardId = null,
-    projectedUsageByShard = {},
-    requireVerifiedCapacity = false,
-    gitSizeLimitBytes = HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
-    excludeShardIds = [],
-  } = input;
-
-  const assetIdentity = normalizeAssetIdentity(asset);
-  const category = String(
-    explicitCategory || asset?.classificationCategory || primaryShard?.category || ''
-  ).trim().toLowerCase();
-  const assetSizeBytes = Math.max(0, Number(asset?.sizeBytes ?? 0) || 0);
-  const excludedSet = new Set((excludeShardIds || []).filter(Boolean));
-
-  // Collect all primary failure domains to enforce H1 independence
-  const primaryList = [...(primaryShards || []), ...(primaryShard ? [primaryShard] : [])].filter(Boolean);
-  const primaryCloudFamilies = new Set();
-  const primaryWorkerIds = new Set();
-  for (const p of primaryList) {
-    if (p.category === 'physical') {
-      if (p.workerId) primaryWorkerIds.add(String(p.workerId).trim().toLowerCase());
-    } else {
-      const fam = p.providerFamily || resolveProviderFamily(p.provider);
-      if (fam) primaryCloudFamilies.add(fam);
-    }
-  }
-
-  const eligibleScored = [];
-  const ineligibleShards = [];
-  const categoryMirrors = (mirrorShards || []).filter((s) => s && s.role === 'mirror' && s.category === category);
-
-  for (const shard of categoryMirrors) {
-    const baseDiag = {
-      shardId: shard.shardId,
-      provider: shard.provider,
-      providerFamily: shard.providerFamily || resolveProviderFamily(shard.provider),
-      accountAlias: shard.accountAlias ?? null,
-    };
-
-    if (excludedSet.has(shard.shardId)) {
-      ineligibleShards.push({ ...baseDiag, reason: 'EXCLUDED_BY_CALLER' });
-      continue;
-    }
-    if (shard.enabled === false) {
-      ineligibleShards.push({ ...baseDiag, reason: 'SHARD_DISABLED' });
-      continue;
-    }
-    if (shard.writable === false) {
-      ineligibleShards.push({ ...baseDiag, reason: 'SHARD_READ_ONLY' });
-      continue;
-    }
-    if (shard.healthStatus !== 'healthy') {
-      ineligibleShards.push({ ...baseDiag, reason: `SHARD_UNHEALTHY:${shard.healthStatus || 'unknown'}` });
-      continue;
-    }
-
-    // H1 independence check
-    if (category === 'physical') {
-      const wId = String(shard.workerId || '').trim().toLowerCase();
-      if (!wId) {
-        ineligibleShards.push({ ...baseDiag, reason: 'MISSING_WORKER_ID' });
-        continue;
-      }
-      if (primaryWorkerIds.has(wId)) {
-        ineligibleShards.push({ ...baseDiag, reason: 'H1_PHYSICAL_WORKER_OVERLAP' });
-        continue;
-      }
-    } else {
-      const mFam = shard.providerFamily || resolveProviderFamily(shard.provider);
-      if (primaryCloudFamilies.has(mFam)) {
-        ineligibleShards.push({ ...baseDiag, reason: 'H1_PROVIDER_FAMILY_OVERLAP' });
-        continue;
-      }
-    }
-
-    // Provider-specific object size limit check
-    const customMaxBytes = Number(shard.metadata?.maxObjectBytes);
-    const effectiveMaxBytes =
-      Number.isFinite(customMaxBytes) && customMaxBytes > 0
-        ? customMaxBytes
-        : category === 'git'
-          ? gitSizeLimitBytes
-          : null;
-    if (effectiveMaxBytes !== null && assetSizeBytes > effectiveMaxBytes) {
-      ineligibleShards.push({ ...baseDiag, reason: 'EXCEEDS_PROVIDER_OBJECT_LIMIT' });
-      continue;
-    }
-
-    // Capacity check (never fabricate unknown capacity)
-    const isCurrentMirror = Boolean(currentMirrorShardId && currentMirrorShardId === shard.shardId);
-    const projectedAdded = Math.max(0, Number(projectedUsageByShard?.[shard.shardId] || 0));
-    const hasVerifiedCapacity =
-      shard.capacityStatus === 'verified' &&
-      typeof shard.quotaAvailableBytes === 'number' &&
-      Number.isFinite(shard.quotaAvailableBytes);
-
-    let tier = 2; // Tier 2 = unverified capacity
-    let weight = 1.0;
-    let effectiveAvailableBytes = null;
-
-    if (hasVerifiedCapacity) {
-      effectiveAvailableBytes = Math.max(0, shard.quotaAvailableBytes - projectedAdded);
-      const requiredAdditionalBytes = isCurrentMirror ? 0 : assetSizeBytes;
-      if (effectiveAvailableBytes < requiredAdditionalBytes) {
-        ineligibleShards.push({ ...baseDiag, reason: 'INSUFFICIENT_CAPACITY' });
-        continue;
-      }
-      tier = 1; // Tier 1 = verified sufficient capacity
-      // Smooth logarithmic capacity weight (MB scale) so larger shards hold more assets
-      // while avoiding excessive churn on small usage fluctuations.
-      const basisBytes = effectiveAvailableBytes + (isCurrentMirror ? assetSizeBytes : 0);
-      const basisMb = Math.max(1, basisBytes / (1024 * 1024));
-      weight = Math.log2(basisMb + 2);
-    } else if (requireVerifiedCapacity) {
-      ineligibleShards.push({ ...baseDiag, reason: 'CAPACITY_UNVERIFIED' });
-      continue;
-    }
-
-    const u = deterministicUnitFloat(assetIdentity || 'default', shard.shardId);
-    // Weighted Rendezvous Hashing: score = -weight / ln(u) (since u in (0,1), ln(u) < 0, score > 0)
-    const hrwScore = u >= 1 ? weight * 1e9 : -weight / Math.log(u);
-
-    eligibleScored.push({
-      shard,
-      tier,
-      weight,
-      hrwScore,
-      capacityVerified: hasVerifiedCapacity,
-      effectiveAvailableBytes,
-      priority: Number(shard.priority ?? 100),
-    });
-  }
-
-  eligibleScored.sort((a, b) => {
-    if (a.tier !== b.tier) return a.tier - b.tier;
-    if (Math.abs(b.hrwScore - a.hrwScore) > 1e-12) return b.hrwScore - a.hrwScore;
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return String(a.shard.shardId).localeCompare(String(b.shard.shardId));
+  return routeStoragePlacement({
+    ...input,
+    role: 'mirror',
+    gitSizeLimitBytes: input?.gitSizeLimitBytes ?? HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
   });
-
-  ineligibleShards.sort((a, b) => String(a.shardId).localeCompare(String(b.shardId)));
-
-  const rankedCandidates = eligibleScored.map((entry) => entry.shard);
-  const selected = eligibleScored.length > 0 ? eligibleScored[0] : null;
-
-  return {
-    algorithm: HYDRA_PLACEMENT_ALGORITHM,
-    assetIdentity,
-    category,
-    selectedShard: selected ? selected.shard : null,
-    selectedCapacityVerified: selected ? selected.capacityVerified : false,
-    selectedScore: selected ? Number(selected.hrwScore.toFixed(6)) : null,
-    rankedCandidates,
-    ineligibleShards,
-    failureDomainDiversity: evaluateMirrorFailureDomainDiversity(categoryMirrors),
-  };
 }
 
 /**
- * Compute deterministic desired backup placement across all active assets in a drive.
- * Assets are processed in canonical sorted order (logicalPath asc, assetId asc)
- * so batch capacity reservation is 100% deterministic and order-independent.
+ * Delegates deterministic batch mirror distribution to the standalone Gravity Engine's
+ * dedicated storage-routing profile (`hydra_storage_v1`).
  */
 export function planAutonomousMirrorDistribution(input = {}) {
-  const {
-    assets = [],
-    primaryShards = [],
-    mirrorShards = [],
-    requireVerifiedCapacity = false,
-    gitSizeLimitBytes = HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
-  } = input;
-
-  const activeAssets = (assets || [])
-    .filter((a) => a && a.protectionStatus !== 'tombstoned' && a.protectionStatus !== 'deleted')
-    .sort((a, b) => {
-      const pathCmp = String(a.logicalPath || '').localeCompare(String(b.logicalPath || ''));
-      if (pathCmp !== 0) return pathCmp;
-      return String(a.assetId || '').localeCompare(String(b.assetId || ''));
-    });
-
-  const primaryById = new Map((primaryShards || []).filter(Boolean).map((s) => [s.shardId, s]));
-  const projectedUsageByShard = {};
-  const placements = [];
-  const distributionByShard = {};
-  let migrationsNeeded = 0;
-  let alignedCount = 0;
-  let unprotectedCount = 0;
-
-  for (const asset of activeAssets) {
-    const primaryShard = primaryById.get(asset.primaryShardId) || null;
-    const decision = selectDeterministicMirrorPlacement({
-      asset,
-      category: asset.classificationCategory,
-      primaryShard,
-      primaryShards,
-      mirrorShards,
-      currentMirrorShardId: asset.mirrorShardId || null,
-      projectedUsageByShard,
-      requireVerifiedCapacity,
-      gitSizeLimitBytes,
-    });
-
-    const desiredMirrorShardId = decision.selectedShard ? decision.selectedShard.shardId : null;
-    const observedMirrorShardId = asset.mirrorShardId || null;
-    const needsMigration = Boolean(desiredMirrorShardId && desiredMirrorShardId !== observedMirrorShardId);
-    const isUnprotected = !desiredMirrorShardId;
-
-    if (desiredMirrorShardId) {
-      distributionByShard[desiredMirrorShardId] = (distributionByShard[desiredMirrorShardId] || 0) + 1;
-      // Reserve capacity for assets that will newly move onto desiredMirrorShardId
-      if (desiredMirrorShardId !== observedMirrorShardId) {
-        projectedUsageByShard[desiredMirrorShardId] =
-          (projectedUsageByShard[desiredMirrorShardId] || 0) + Math.max(0, Number(asset.sizeBytes || 0));
-      }
-    }
-
-    if (isUnprotected) unprotectedCount += 1;
-    else if (needsMigration) migrationsNeeded += 1;
-    else alignedCount += 1;
-
-    placements.push({
-      assetId: asset.assetId,
-      logicalPath: asset.logicalPath,
-      category: asset.classificationCategory,
-      sizeBytes: Number(asset.sizeBytes || 0),
-      observedMirrorShardId,
-      desiredMirrorShardId,
-      needsMigration,
-      isUnprotected,
-      rankedCandidateShardIds: decision.rankedCandidates.map((s) => s.shardId),
-      ineligibleShards: decision.ineligibleShards,
-      capacityVerified: decision.selectedCapacityVerified,
-      score: decision.selectedScore,
-    });
-  }
-
-  const failureDomainByCategory = {};
-  for (const cat of HYDRA_CATEGORIES) {
-    const catMirrors = (mirrorShards || []).filter((s) => s && s.role === 'mirror' && s.category === cat);
-    failureDomainByCategory[cat] = evaluateMirrorFailureDomainDiversity(catMirrors);
-  }
-
-  return {
-    algorithm: HYDRA_PLACEMENT_ALGORITHM,
-    totalActiveAssets: activeAssets.length,
-    alignedCount,
-    migrationsNeeded,
-    unprotectedCount,
-    distributionByShard,
-    failureDomainByCategory,
-    placements,
-  };
+  return planStorageDistribution({
+    ...input,
+    gitSizeLimitBytes: input?.gitSizeLimitBytes ?? HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
+  });
 }
