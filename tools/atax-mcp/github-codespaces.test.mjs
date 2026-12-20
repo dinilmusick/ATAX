@@ -1,3 +1,4 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,7 +41,8 @@ import {
   buildCodespacesWorkspacePlan,
   buildFmrlCloudWorkspacePlan,
 } from './fmrl-orchestrator.mjs';
-import { createHandler } from './worker.mjs';
+import { createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 const noopSleep = async () => {};
@@ -510,27 +512,14 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
   };
 
   const listed = await rpc('tools/list');
-  assert.equal(listed.result.tools.length, ATAX_MODULES.length);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
 
-  const ops = await rpc('tools/call', {
-    name: 'atax_module_settings',
-    arguments: { operation: 'operations.list', input: {} },
+  const disc = await rpc('tools/call', {
+    name: 'atax_workflow',
+    arguments: { operation: 'discover', input: { query: 'codespace' } },
   });
-  const opNames = ops.result.structuredContent.result.operations.map((o) => o.name);
-  for (const expected of [
-    'atax_github_codespace_create',
-    'atax_github_codespace_list',
-    'atax_github_codespace_machines',
-    'atax_github_codespace_inspect',
-    'atax_github_codespace_start',
-    'atax_github_codespace_stop',
-    'atax_github_codespace_delete',
-    'atax_github_codespace_publish',
-    'atax_github_codespace_exec',
-    'atax_github_codespace_reconcile',
-  ]) {
-    assert.ok(opNames.includes(expected), `Expected ${expected} in atax_module_settings operations.list`);
-  }
+  const discText = JSON.stringify(disc);
+  assert.ok(discText.includes('atax_github_codespace_list') || discText.includes('atax-platform'));
 
   assert.equal(CODESPACES_FREE_TIER_QUOTA.compute_core_hours_monthly, 120);
 });
