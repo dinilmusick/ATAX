@@ -51,10 +51,8 @@ test('legacy guard: zero production callers of weighted-rotation selectors or ro
     if (/\b(selectWeightedAccount|rankWeightedAccounts)\b/.test(content)) {
       violations.push(`${rel}: references legacy weighted selector`);
     }
-    if (rel !== 'tools/atax-mcp/gravity-router.mjs' && rel !== 'tools/atax-mcp/gravity-router.d.mts') {
-      if (/\brouteComputeExecution\s*\(/.test(content)) {
-        violations.push(`${rel}: calls legacy routeComputeExecution()`);
-      }
+    if (/\brouteComputeExecution\b/.test(content)) {
+      violations.push(`${rel}: references deleted legacy routeComputeExecution`);
     }
   }
 
