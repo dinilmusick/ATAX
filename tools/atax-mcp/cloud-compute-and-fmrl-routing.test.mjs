@@ -16,9 +16,9 @@ import { discoverProviderIdentity } from './provider-identity.mjs';
 import { fetchProviderUsageSnapshot } from './provider-adapters.mjs';
 import {
   computeGrossProviderPools,
-  routeComputeExecution,
   selectBestAccountForCapability,
 } from './gravity-router.mjs';
+import { routeFernaComputeViaGravity } from './gravity-resource-sources.mjs';
 import {
   createAccountRotatorState,
   harvestProviderResponseHeaders,
@@ -189,11 +189,11 @@ test('Identity probes and honest usage fetchers work for new providers without f
   assert.equal(ociProbe.verifiedIdentity, 'oci-free-tenancy');
 });
 
-test('Graceful availability filtering skips unconfigured providers (0 accounts) without throwing or blocking', () => {
+test('Graceful availability filtering skips unconfigured providers (0 accounts) without throwing or blocking', async () => {
   // Empty account list never throws
-  const emptyCompute = routeComputeExecution([], { capability: 'compute' }, NOW);
+  const emptyCompute = await routeFernaComputeViaGravity([], { capability: 'compute' }, NOW);
   assert.equal(emptyCompute.selected, null);
-  assert.deepEqual(emptyCompute.gross_provider_pools, {});
+  assert.equal(emptyCompute.status, 'no_eligible_resource');
 
   const emptyPlan = buildFmrlCloudWorkspacePlan([], { repository: 'dinilmusick/ATAX', nowMs: NOW });
   assert.equal(emptyPlan.readyPlanesCount, 0);
@@ -201,12 +201,10 @@ test('Graceful availability filtering skips unconfigured providers (0 accounts) 
 
   // Only 1 provider configured (e.g. e2b): all other unconfigured providers are cleanly skipped
   const singleAcc = [makeAccount('e2b', 'E2B_MAIN', { remaining: 95, total: 100 })];
-  const routed = routeComputeExecution(singleAcc, { capability: 'compute' }, NOW);
+  const routed = await routeFernaComputeViaGravity(singleAcc, { capability: 'compute' }, NOW);
   assert.equal(routed.selected.provider, 'e2b');
   assert.equal(routed.selected.alias, 'E2B_MAIN');
-  assert.equal(routed.service_tier, 'cloud_sandbox');
-  assert.equal(routed.cloud_first_applied, true);
-  assert.equal(routed.local_compute_minimized, true);
+  assert.equal(routed.selected.service_tier, 'cloud_sandbox');
 });
 
 test('Gross usage aggregation across multiple accounts rewards abundant multi-account pools and rotates across all accounts', () => {
@@ -258,7 +256,7 @@ test('Gross usage aggregation across multiple accounts rewards abundant multi-ac
   assert.equal(pools.e2b.eligible_accounts, 1);
 });
 
-test('Service-type scarcity routing protects scarce interactive cloud and minimizes local compute', () => {
+test('Service-type scarcity routing protects scarce interactive cloud and minimizes local compute', async () => {
   // 1. Compute / container selection: Tier 1 abundant_serverless > Tier 2 cloud_sandbox > Tier 3 scarce_interactive_cloud > Tier 4 local_compute
   const mixedCompute = [
     makeAccount('local_daemon', 'MAC_MINI', { remaining: 100, total: 100 }),
@@ -266,42 +264,37 @@ test('Service-type scarcity routing protects scarce interactive cloud and minimi
     makeAccount('modal', 'MODAL_1', { remaining: 30, total: 30 }),
     makeAccount('snapdeploy', 'SNAP_1', { remaining: 100, total: 100 }),
   ];
-  const tier1Pick = routeComputeExecution(mixedCompute, { capability: 'compute' }, NOW);
+  const tier1Pick = await routeFernaComputeViaGravity(mixedCompute, { capability: 'compute' }, NOW);
   assert.equal(tier1Pick.selected.provider, 'snapdeploy');
-  assert.equal(tier1Pick.service_tier, 'abundant_serverless');
-  assert.equal(tier1Pick.cloud_first_applied, true);
-  assert.equal(tier1Pick.local_compute_minimized, true);
+  assert.equal(tier1Pick.selected.service_tier, 'abundant_serverless');
 
   // Without Tier 1 -> picks Tier 2 cloud_sandbox (Modal) over Tier 3 Oracle Cloud and Tier 4 local_daemon
-  const tier2Pick = routeComputeExecution(mixedCompute.filter((a) => a.provider !== 'snapdeploy'), { capability: 'compute' }, NOW);
+  const tier2Pick = await routeFernaComputeViaGravity(mixedCompute.filter((a) => a.provider !== 'snapdeploy'), { capability: 'compute' }, NOW);
   assert.equal(tier2Pick.selected.provider, 'modal');
-  assert.equal(tier2Pick.service_tier, 'cloud_sandbox');
+  assert.equal(tier2Pick.selected.service_tier, 'cloud_sandbox');
 
   // Without Tier 1 & Tier 2 -> picks Tier 3 scarce_interactive_cloud (Oracle Cloud) over Tier 4 local_daemon
-  const tier3Pick = routeComputeExecution(
+  const tier3Pick = await routeFernaComputeViaGravity(
     mixedCompute.filter((a) => a.provider !== 'snapdeploy' && a.provider !== 'modal'),
     { capability: 'compute' },
     NOW,
   );
   assert.equal(tier3Pick.selected.provider, 'oracle_cloud');
-  assert.equal(tier3Pick.service_tier, 'scarce_interactive_cloud');
-  assert.equal(tier3Pick.local_compute_minimized, true);
+  assert.equal(tier3Pick.selected.service_tier, 'scarce_interactive_cloud');
 
   // 2. Interactive cloud_shell: Tier 2 Daytona beats Tier 3 scarce Google Cloud Shell
   const shellAccounts = [
     makeAccount('google_cloud', 'GCP_1', { remaining: 50, total: 50 }),
     makeAccount('daytona', 'DAYTONA_1', { remaining: 200, total: 200 }),
   ];
-  const shellPick = routeComputeExecution(shellAccounts, { capability: 'cloud_shell' }, NOW);
+  const shellPick = await routeFernaComputeViaGravity(shellAccounts, { capability: 'cloud_shell' }, NOW);
   assert.equal(shellPick.selected.provider, 'daytona');
-  assert.equal(shellPick.service_tier, 'cloud_sandbox');
+  assert.equal(shellPick.selected.service_tier, 'cloud_sandbox');
 
   // 3. Explicit requiresLocalOnly pins Tier 4 local_daemon even when abundant cloud providers exist
-  const localOnlyPick = routeComputeExecution(mixedCompute, { capability: 'compute', requiresLocalOnly: true }, NOW);
+  const localOnlyPick = await routeFernaComputeViaGravity(mixedCompute, { capability: 'compute', requiresLocalOnly: true }, NOW);
   assert.equal(localOnlyPick.selected.provider, 'local_daemon');
-  assert.equal(localOnlyPick.service_tier, 'local_compute');
-  assert.equal(localOnlyPick.cloud_first_applied, false);
-  assert.equal(localOnlyPick.local_compute_minimized, false);
+  assert.equal(localOnlyPick.selected.service_tier, 'local_compute');
 
   // 4. FMRL local_machine_cli with Daytona + Codespaces + online local worker picks Daytona (Tier 2),
   //    falls back to Codespaces (Tier 3) when Daytona is gone, and only touches local_daemon (Tier 4) when all cloud is gone
