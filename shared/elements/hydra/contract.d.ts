@@ -408,7 +408,10 @@ export interface HydraIneligibleMirrorShard {
 }
 
 export interface HydraMirrorPlacementDecision {
+  engine: 'gravity';
+  profileId: 'hydra_storage_v1';
   algorithm: 'weighted_rendezvous_v1';
+  role?: 'primary' | 'mirror';
   assetIdentity: string;
   category: string;
   selectedShard: HydraShardRecord | null;
@@ -435,6 +438,8 @@ export interface HydraAssetPlacementPlanEntry {
 }
 
 export interface HydraAutonomousDistributionPlan {
+  engine: 'gravity';
+  profileId: 'hydra_storage_v1';
   algorithm: 'weighted_rendezvous_v1';
   totalActiveAssets: number;
   alignedCount: number;
@@ -450,7 +455,7 @@ export declare function evaluateMirrorFailureDomainDiversity(
 ): HydraFailureDomainDiversity;
 
 export declare function selectDeterministicMirrorPlacement(input?: {
-  asset?: { assetId?: string; logicalPath?: string; sizeBytes?: number; classificationCategory?: HydraCategory };
+  asset?: { assetId?: string; logicalPath?: string; sizeBytes?: number; classificationCategory?: HydraCategory; sensitivity?: HydraSensitivity; localOnly?: boolean };
   category?: HydraCategory | null;
   primaryShard?: Partial<HydraShardRecord> | null;
   primaryShards?: Partial<HydraShardRecord>[];
@@ -477,3 +482,16 @@ export declare function planAutonomousMirrorDistribution(input?: {
   requireVerifiedCapacity?: boolean;
   gitSizeLimitBytes?: number;
 }): HydraAutonomousDistributionPlan;
+
+export {
+  GRAVITY_STORAGE_PROFILE_ID,
+  GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+  GRAVITY_STORAGE_ROUTING_PROFILE,
+  evaluateStorageFailureDomainDiversity,
+  evaluateStorageCandidateEligibility,
+  routeStoragePlacement,
+  planStorageDistribution,
+  routeStorageOperation,
+} from '../../../tools/atax-mcp/gravity-router.mjs';
+export declare const HYDRA_ROUTING_ENGINE: 'gravity';
+export declare const HYDRA_ROUTING_PROFILE_ID: 'hydra_storage_v1';
