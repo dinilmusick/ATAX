@@ -212,3 +212,87 @@ test('Terra Burrow CLI exec supports status, same-origin HTTP/curl commands, and
   assert.match((ssrfRes?.body as any).output, /Blocked: target URL must match/);
   assert.equal(calls.length, 2);
 });
+
+test('Terra manages persistent Techne Burrow lifecycle and blocks accidental delete or pause', async () => {
+  const service = new TerraService({
+    repo: new InMemoryTerraRepository(),
+    listConsolidatedAccounts: async () => [],
+  });
+  const runtime = {
+    service,
+    env: { ATAX_DASHBOARD_ORIGIN: 'https://atax.todadjp.workers.dev' },
+  };
+
+  const ensured1 = await dispatchTerraRequest(
+    new Request('https://atax.local/api/terra/burrows/techne/ensure', {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }),
+    runtime
+  );
+  assert.equal(ensured1?.status, 201);
+  const body1 = ensured1?.body as any;
+  assert.equal(body1.created, true);
+  assert.equal(body1.persistent, true);
+  assert.equal(body1.managedBy, 'terra');
+  assert.equal(body1.canonicalExecutor, 'techne');
+  assert.equal(body1.routingEngine, 'gravity');
+  assert.equal(body1.burrow.slug, 'techne-workflow-runtime');
+  assert.equal(body1.burrow.appUrl, 'https://atax.todadjp.workers.dev');
+
+  // Second ensure is idempotent and returns existing Burrow without duplicating
+  const ensured2 = await dispatchTerraRequest(
+    new Request('https://atax.local/api/terra/burrows/techne/ensure', {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }),
+    runtime
+  );
+  assert.equal(ensured2?.status, 200);
+  assert.equal((ensured2?.body as any).created, false);
+  assert.equal((ensured2?.body as any).burrow.id, body1.burrow.id);
+
+  const inspectRes = await dispatchTerraRequest(
+    new Request('https://atax.local/api/terra/burrows/techne', { method: 'GET' }),
+    runtime
+  );
+  assert.equal(inspectRes?.status, 200);
+  assert.equal((inspectRes?.body as any).burrow.id, body1.burrow.id);
+
+  // Pause is blocked with 409 PERSISTENT_BURROW_PROTECTED
+  const pauseRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${body1.burrow.id}/actions`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'pause' }),
+    }),
+    runtime
+  );
+  assert.equal(pauseRes?.status, 409);
+  assert.equal((pauseRes?.body as any).code, 'PERSISTENT_BURROW_PROTECTED');
+
+  // Delete is blocked with 409 PERSISTENT_BURROW_PROTECTED
+  const deleteRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${body1.burrow.id}`, {
+      method: 'DELETE',
+      headers: { Origin: 'https://atax.local' },
+    }),
+    runtime
+  );
+  assert.equal(deleteRes?.status, 409);
+  assert.equal((deleteRes?.body as any).code, 'PERSISTENT_BURROW_PROTECTED');
+
+  // Non-destructive health_check still succeeds
+  const healthRes = await dispatchTerraRequest(
+    new Request(`https://atax.local/api/terra/burrows/${body1.burrow.id}/actions`, {
+      method: 'POST',
+      headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'health_check' }),
+    }),
+    runtime
+  );
+  assert.equal(healthRes?.status, 200);
+  assert.equal((healthRes?.body as any).action, 'health_check');
+});
