@@ -1,4 +1,38 @@
+import {
+  GRAVITY_HARD_EXCLUSIONS,
+  resolveGravityRoutingProfile,
+} from '../../gravity-policy.mjs';
+
 export const TERRA_SHARD_CATEGORIES = Object.freeze(['edge', 'hosting', 'container', 'worker']);
+
+export const TERRA_GRAVITY_ROUTING_POLICY = Object.freeze({
+  engine: 'gravity',
+  domain: 'terra_burrow',
+  element: 'terra',
+  unitName: 'Burrow',
+  hardExclusions: GRAVITY_HARD_EXCLUSIONS,
+  profile: resolveGravityRoutingProfile('terra_burrow').profile,
+});
+
+export const TECHNE_WORKFLOW_BURROW_SPEC = Object.freeze({
+  slug: 'techne-workflow-runtime',
+  name: 'Techne Workflow Runtime',
+  description: 'Persistent, Terra-managed Burrow hosting the Techne Workflow application and runtime. Terra manages Burrow lifecycle, shards, and health; Techne remains the canonical Workflow executor.',
+  role: 'canonical_workflow_executor',
+  managedBy: 'terra',
+  canonicalExecutor: 'techne',
+  routingEngine: 'gravity',
+  persistent: true,
+  systemManaged: true,
+  protectedFromDeletion: true,
+  protectedFromPause: true,
+  uiEnabled: true,
+  capabilitySlug: 'techne-workflow-runtime',
+  capabilityName: 'Techne Workflow Runtime',
+  capabilityEndpointPath: '/api/substrate/workflows',
+  capabilityEndpointMethod: 'POST',
+  linkMode: 'endpoint',
+});
 
 export const TERRA_BURROW_STATUSES = Object.freeze([
   'draft',
@@ -24,6 +58,15 @@ export const TERRA_BURROW_ACTIONS = Object.freeze([
   'pause',
   'resume',
 ]);
+
+export const TERRA_BURROW_LIFECYCLE_POLICY = Object.freeze({
+  ownerElement: 'terra',
+  unitName: 'Burrow',
+  routingEngine: 'gravity',
+  canonicalWorkflowExecutor: 'techne',
+  managedLifecycleActions: TERRA_BURROW_ACTIONS,
+  persistentSystemBurrows: Object.freeze([TECHNE_WORKFLOW_BURROW_SPEC.slug]),
+});
 
 export const TERRA_PROVIDER_CATALOG = Object.freeze({
   cloudflare_workers: Object.freeze({
@@ -283,3 +326,52 @@ export function validateTerraBurrowNode(node) {
   }
   return { valid: errors.length === 0, errors };
 }
+
+export function isPersistentProtectedBurrow(burrow) {
+  if (!burrow || typeof burrow !== 'object') return false;
+  const slug = String(burrow.slug || '').trim().toLowerCase();
+  if (slug === TECHNE_WORKFLOW_BURROW_SPEC.slug) return true;
+  const meta = burrow.metadata && typeof burrow.metadata === 'object' ? burrow.metadata : {};
+  return meta.persistent === true && (meta.protectedFromDeletion === true || meta.systemManaged === true);
+}
+
+export function buildTechneBurrowSeedInput({
+  appUrl = null,
+  coreRepoUrl = 'https://github.com/dinilmusick/ATAX',
+  furnaceId = null,
+} = {}) {
+  const cleanAppUrl = typeof appUrl === 'string' && /^https?:\/\//i.test(appUrl.trim())
+    ? appUrl.trim().replace(/\/+$/, '')
+    : null;
+  return {
+    slug: TECHNE_WORKFLOW_BURROW_SPEC.slug,
+    name: TECHNE_WORKFLOW_BURROW_SPEC.name,
+    description: TECHNE_WORKFLOW_BURROW_SPEC.description,
+    appUrl: cleanAppUrl,
+    uiEnabled: TECHNE_WORKFLOW_BURROW_SPEC.uiEnabled,
+    coreRepoUrl: coreRepoUrl || null,
+    furnaceId: furnaceId || null,
+    status: 'active',
+    controls: {
+      canRedeploy: true,
+      canRestart: true,
+      canPause: false,
+      canOpenUi: Boolean(cleanAppUrl),
+    },
+    metadata: {
+      role: TECHNE_WORKFLOW_BURROW_SPEC.role,
+      managedBy: TECHNE_WORKFLOW_BURROW_SPEC.managedBy,
+      canonicalExecutor: TECHNE_WORKFLOW_BURROW_SPEC.canonicalExecutor,
+      routingEngine: TECHNE_WORKFLOW_BURROW_SPEC.routingEngine,
+      persistent: true,
+      systemManaged: true,
+      protectedFromDeletion: true,
+      protectedFromPause: true,
+    },
+    capabilitySlug: TECHNE_WORKFLOW_BURROW_SPEC.capabilitySlug,
+    capabilityName: TECHNE_WORKFLOW_BURROW_SPEC.capabilityName,
+    capabilityEndpointPath: TECHNE_WORKFLOW_BURROW_SPEC.capabilityEndpointPath,
+    capabilityEndpointMethod: TECHNE_WORKFLOW_BURROW_SPEC.capabilityEndpointMethod,
+  };
+}
+
