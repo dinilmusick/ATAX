@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getProviderGroups,
   PROVIDER_CATALOG,
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
@@ -83,23 +84,7 @@ export function AccountsTilesView({
     [selectedProviderId]
   );
 
-  const groupedProviders = useMemo(() => {
-    const groups: Array<{ label: string; items: ProviderCatalogEntry[] }> = [
-      {
-        label: 'Infrastructure, VCS & CI',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'infra'),
-      },
-      {
-        label: 'Cloud Compute',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'compute'),
-      },
-      {
-        label: 'AI Inference',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'inference'),
-      },
-    ];
-    return groups.filter((g) => g.items.length > 0);
-  }, []);
+  const groupedProviders = useMemo(() => getProviderGroups(), []);
 
   const orderedAccounts = useMemo(() => {
     const withId = accounts.map((account) => ({

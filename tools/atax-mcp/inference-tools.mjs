@@ -4,10 +4,13 @@ import { isOwnerPrincipal, buildUnifiedAccounts, resolveUnifiedCredential } from
 import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
   getAccountUsage,
-  rankWeightedAccounts,
   recordAccountUsage,
-  selectWeightedAccount,
-} from './weighted-rotation.mjs';
+} from './resource-telemetry.mjs';
+import {
+  createAtaxGravityRuntime,
+  GRAVITY_DOMAINS,
+} from '../../shared/gravity/atax-runtime.mjs';
+import { createInferenceResourceSource } from './gravity-resource-sources.mjs';
 
 const AI_PREFIX = 'AI_KEY_';
 const AI_JSON = 'AI_INFERENCE_ACCOUNTS_JSON';
@@ -811,45 +814,88 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     throw new Error('No enabled AI inference accounts configured for the requested provider or group');
   }
 
-  const primary = selectWeightedAccount(candidates);
-  const ordered = [
-    primary,
-    ...rankWeightedAccounts(candidates)
-      .map((x) => x.candidate)
-      .filter((c) => !(c.providerId === primary.providerId && c.alias === primary.alias)),
-  ];
+  const nowMs = Date.now();
+  const runtime = createAtaxGravityRuntime();
+  runtime.discovery.registerSource(
+    createInferenceResourceSource({
+      id: 'atax-neura-inference-source',
+      accounts: candidates,
+      providerEndpoints: AI_PROVIDER_ENDPOINTS,
+      requestedModel: args.model || null,
+      nowMs,
+    })
+  );
+
+  const candidateByKey = new Map(
+    candidates.map((c) => [`${String(c.providerId).toLowerCase()}:${String(c.alias).toUpperCase()}`, c])
+  );
 
   const failoverChain = [];
   let lastError = null;
-  for (const candidate of ordered) {
-    try {
-      const result = await callInferenceProvider(candidate, args, fetcher, env);
-      recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
-      await recordInferenceCapacity(db, result, triggerId, workerId, args.capacityModelId || null);
-      return {
-        ...result,
-        failoverChain: [...failoverChain, `${candidate.providerId}:${candidate.alias}`],
-      };
-    } catch (err) {
-      const rateLimited = Boolean(err?.rateLimited || err?.status === 429);
-      recordAccountUsage(candidate.providerId, candidate.alias, { ok: false, rateLimited });
-      await recordInferenceCapacity(db, {
-        providerId: candidate.providerId,
-        alias: candidate.alias,
-        model: args.model || AI_PROVIDER_ENDPOINTS[candidate.providerId]?.defaultModel,
-        ok: false,
-        httpStatus: err?.status ?? null,
-        rateLimited,
-        remainingRequests: err?.remainingRequests ?? null,
-        remainingTokens: err?.remainingTokens ?? null,
-        resetAt: err?.resetAt ?? null,
-      }, triggerId, workerId, args.capacityModelId || null);
-      failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
-      lastError = err;
-    }
-  }
+  const gravityRequest = {
+    requirements: {
+      ...(args.model ? { model: args.model } : {}),
+    },
+    fallback: { maxAttempts: candidates.length },
+    ...(requestedProvider && requestedAlias
+      ? {
+          pin: {
+            provider: String(requestedProvider).toLowerCase(),
+            account: String(requestedAlias).toUpperCase(),
+          },
+        }
+      : {}),
+  };
 
-  throw lastError || new Error('All AI inference accounts failed');
+  const execResult = await runtime.executeWithFallback(
+    'neura_inference',
+    gravityRequest,
+    async (resource) => {
+      const key = `${String(resource.provider).toLowerCase()}:${String(resource.account).toUpperCase()}`;
+      const candidate = candidateByKey.get(key);
+      if (!candidate) {
+        throw new Error(`Gravity selected unknown inference account ${key}`);
+      }
+      try {
+        const result = await callInferenceProvider(candidate, args, fetcher, env);
+        recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
+        await recordInferenceCapacity(db, result, triggerId, workerId, args.capacityModelId || null);
+        return {
+          ...result,
+          failoverChain: [...failoverChain, `${candidate.providerId}:${candidate.alias}`],
+          gravity: {
+            contractVersion: runtime.contractVersion,
+            profileId: 'neura.inference.v1',
+            domain: GRAVITY_DOMAINS.AI_INFERENCE,
+            selectedResourceId: resource.id,
+          },
+        };
+      } catch (err) {
+        const rateLimited = Boolean(err?.rateLimited || err?.status === 429);
+        recordAccountUsage(candidate.providerId, candidate.alias, { ok: false, rateLimited });
+        await recordInferenceCapacity(db, {
+          providerId: candidate.providerId,
+          alias: candidate.alias,
+          model: args.model || AI_PROVIDER_ENDPOINTS[candidate.providerId]?.defaultModel,
+          ok: false,
+          httpStatus: err?.status ?? null,
+          rateLimited,
+          remainingRequests: err?.remainingRequests ?? null,
+          remainingTokens: err?.remainingTokens ?? null,
+          resetAt: err?.resetAt ?? null,
+        }, triggerId, workerId, args.capacityModelId || null);
+        failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
+        lastError = err;
+        throw err;
+      }
+    },
+    { nowMs }
+  );
+
+  if (execResult.ok && execResult.result) {
+    return execResult.result;
+  }
+  throw lastError || new Error(execResult.error || 'All AI inference accounts failed');
 }
 
 const WORK_SOCKET_TYPE_ENUM = { type: 'string', enum: WORK_SOCKET_TYPES };

@@ -11,7 +11,9 @@ import {
   resolveGithubPullRequest,
   runDirectHttpChecks,
 } from './pr-preview-verify.mjs';
-import { getAccountUsage, recordAccountUsage, selectWeightedAccount } from './weighted-rotation.mjs';
+import { getAccountUsage, recordAccountUsage } from './resource-telemetry.mjs';
+import { createAtaxGravityRuntime, GRAVITY_DOMAINS } from '../../shared/gravity/atax-runtime.mjs';
+import { createAccountPoolResourceSource } from './gravity-resource-sources.mjs';
 import {
   flyControlMachine,
   flyDestroyMachine,
@@ -42,7 +44,7 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
   invoke,
 });
 
-function pickAppRunnerAccount(env, principal, { provider, alias, repo, image } = {}) {
+async function pickAppRunnerAccount(env, principal, { provider, alias, repo, image } = {}) {
   const targetProvider = provider && provider !== 'auto'
     ? String(provider).toLowerCase()
     : image
@@ -69,8 +71,44 @@ function pickAppRunnerAccount(env, principal, { provider, alias, repo, image } =
         : 'No configured Render or Fly.io app-runner compute accounts found'
     );
   }
-  const chosen = candidates.length === 1 ? candidates[0] : selectWeightedAccount(candidates);
-  return { providerId: chosen.providerId, alias: chosen.alias, token: chosen.token };
+  const nowMs = Date.now();
+  const runtime = createAtaxGravityRuntime();
+  runtime.discovery.registerSource(
+    createAccountPoolResourceSource({
+      id: 'atax-terra-app-runner-source',
+      domain: GRAVITY_DOMAINS.HOSTING,
+      accounts: candidates,
+      capability: 'hosting',
+      nowMs,
+    })
+  );
+  const decision = await runtime.route('terra_burrow', {
+    requirements: {
+      ...(targetProvider ? { requiredProviders: [targetProvider] } : {}),
+    },
+  }, { nowMs });
+  const selectedRes = decision.selected?.resource;
+  if (!selectedRes) {
+    throw new Error(decision.reason || 'Gravity terra.burrow.v1 found no eligible app-runner account');
+  }
+  const chosen = candidates.find(
+    (c) => String(c.providerId).toLowerCase() === String(selectedRes.provider).toLowerCase()
+      && String(c.alias).toUpperCase() === String(selectedRes.account).toUpperCase()
+  );
+  if (!chosen) {
+    throw new Error(`Gravity selected unknown app-runner account ${selectedRes.provider}:${selectedRes.account}`);
+  }
+  return {
+    providerId: chosen.providerId,
+    alias: chosen.alias,
+    token: chosen.token,
+    gravity: {
+      contractVersion: runtime.contractVersion,
+      profileId: 'terra.burrow.v1',
+      domain: GRAVITY_DOMAINS.HOSTING,
+      selectedResourceId: selectedRes.id,
+    },
+  };
 }
 
 async function runWithUsageTracking(account, fn) {
@@ -133,7 +171,7 @@ export const appRunnerTools = [
     async (a, _db, p, ctx) => {
       const fetcher = ctx.fetcher || fetch;
       const targets = a.provider && a.alias
-        ? [pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias })]
+        ? [await pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias })]
         : listAllComputeAccounts(ctx.env, p, a.provider ? [a.provider] : APP_RUNNER_PROVIDERS);
 
       const apps = [];
@@ -212,7 +250,7 @@ export const appRunnerTools = [
     }, ['name']),
     async (a, _db, p, ctx) => {
       const fetcher = ctx.fetcher || fetch;
-      const account = pickAppRunnerAccount(ctx.env, p, {
+      const account = await pickAppRunnerAccount(ctx.env, p, {
         provider: a.provider,
         alias: a.alias,
         repo: a.repo,
@@ -250,7 +288,7 @@ export const appRunnerTools = [
     }, ['provider']),
     async (a, _db, p, ctx) => {
       const fetcher = ctx.fetcher || fetch;
-      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const account = await pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
       const result = await runWithUsageTracking(account, () => {
         if (account.providerId === 'render') {
           if (!a.serviceId) throw new Error('serviceId is required for Render status');
@@ -278,7 +316,7 @@ export const appRunnerTools = [
     }, ['provider', 'action']),
     async (a, _db, p, ctx) => {
       const fetcher = ctx.fetcher || fetch;
-      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const account = await pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
       const result = await runWithUsageTracking(account, () => {
         if (account.providerId === 'render') {
           if (!a.serviceId) throw new Error('serviceId is required for Render control');
@@ -313,7 +351,7 @@ export const appRunnerTools = [
     }, ['provider']),
     async (a, _db, p, ctx) => {
       const fetcher = ctx.fetcher || fetch;
-      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const account = await pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
       const result = await runWithUsageTracking(account, () => {
         if (account.providerId === 'render') {
           if (!a.serviceId) throw new Error('serviceId is required for Render destroy');
@@ -386,7 +424,7 @@ export const appRunnerTools = [
       const repoSlug = a.repository.split('/')[1].toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32);
       const previewName = `pr-${pr.number}-${repoSlug}`.replace(/-+/g, '-').slice(0, 50);
       const providerPref = mode === 'fly' || a.image ? 'fly' : 'render';
-      const account = pickAppRunnerAccount(ctx.env, p, {
+      const account = await pickAppRunnerAccount(ctx.env, p, {
         provider: providerPref,
         alias: a.compute_alias,
         repo: a.repository,
@@ -549,7 +587,7 @@ export const appRunnerTools = [
       let teardown = null;
       if (a.teardown_preview && !shouldDispatchBrowser) {
         const tp = a.teardown_preview;
-        const account = pickAppRunnerAccount(ctx.env, p, { provider: tp.provider, alias: tp.alias });
+        const account = await pickAppRunnerAccount(ctx.env, p, { provider: tp.provider, alias: tp.alias });
         teardown = await runWithUsageTracking(account, () =>
           account.providerId === 'render'
             ? renderDeleteService(account.token, fetcher, tp.serviceId)

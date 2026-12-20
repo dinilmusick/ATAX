@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   CAPABILITY_LABELS,
+  getProviderGroups,
   PROVIDER_CATALOG,
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
@@ -129,23 +130,7 @@ export function CapabilityDetailDrawer({
     message: string;
   } | null>(null);
 
-  const groupedProviders = useMemo(() => {
-    const groups: Array<{ label: string; items: ProviderCatalogEntry[] }> = [
-      {
-        label: 'Infrastructure, VCS & CI',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'infra'),
-      },
-      {
-        label: 'Cloud Compute',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'compute'),
-      },
-      {
-        label: 'AI Inference',
-        items: PROVIDER_CATALOG.filter((p) => p.category === 'inference'),
-      },
-    ];
-    return groups.filter((g) => g.items.length > 0);
-  }, []);
+  const groupedProviders = useMemo(() => getProviderGroups(), []);
 
   const resetFormFromAccount = (
     targetEntry: ProviderCatalogEntry | null,

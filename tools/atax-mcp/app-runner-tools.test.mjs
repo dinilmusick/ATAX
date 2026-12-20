@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appRunnerTools } from './app-runner-tools.mjs';
-import { resetAccountUsage } from './weighted-rotation.mjs';
+import { resetAccountUsage } from './resource-telemetry.mjs';
 
 const findTool = (name) => appRunnerTools.find((t) => t.name === name);
 const owner = { id: 'owner', authMethod: 'shared', scopes: ['atax:read', 'atax:write'] };

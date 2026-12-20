@@ -960,56 +960,6 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   };
 }
 
-/**
- * Section 8 Compute Router: evaluates full ComputeRequestContract across compute-capable accounts.
- */
-export function routeComputeExecution(accounts = [], request = {}, nowMs = Date.now()) {
-  const targetCapability = request.capability || 'compute';
-  let result = selectBestAccountForCapability(accounts, targetCapability, request, nowMs);
-  let lowResourceEdgeFallbackUsed = false;
-
-  // If primary compute/container capacity is unavailable (or explicitly requested for a small/trivial workload),
-  // fall back to database-backed edge functions compute (Supabase Edge Functions, Neon, Firebase, Turso).
-  if (
-    !result.selected &&
-    targetCapability === 'compute' &&
-    request.allowLowResourceEdgeFallback !== false &&
-    !request.gpuRequired
-  ) {
-    const edgeFallbackResult = selectBestAccountForCapability(accounts, 'functions', request, nowMs);
-    if (edgeFallbackResult.selected) {
-      result = {
-        ...edgeFallbackResult,
-        reason: `Low-resource database/edge functions fallback selected (${edgeFallbackResult.selected.provider}:${edgeFallbackResult.selected.alias}) because primary compute candidates were unavailable.`,
-      };
-      lowResourceEdgeFallbackUsed = true;
-    }
-  }
-
-  return {
-    ...result,
-    gravityContractVersion: GRAVITY_CONTRACT_VERSION,
-    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
-    lowResourceEdgeFallbackUsed,
-    contractValidated: {
-      runtime: request.runtime ?? 'any',
-      os: request.os ?? 'linux',
-      architecture: request.architecture ?? 'x64',
-      cpu: request.cpu ?? null,
-      memoryMb: request.memoryMb ?? null,
-      diskMb: request.diskMb ?? null,
-      network: request.network ?? 'outbound',
-      timeoutSeconds: request.timeoutSeconds ?? null,
-      persistenceRequired: Boolean(request.persistenceRequired),
-      secretsRequired: Boolean(request.secretsRequired),
-      repositorySourceRequired: Boolean(request.repositorySourceRequired),
-      artifactsRequired: Boolean(request.artifactsRequired),
-      concurrency: request.concurrency ?? 1,
-      securityConstraints: request.securityConstraints ?? {},
-    },
-  };
-}
-
 // ============================================================================
 // Section 9: Dedicated Storage-Routing Profile (Hydra Integration)
 // ============================================================================

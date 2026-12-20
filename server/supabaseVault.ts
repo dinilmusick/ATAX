@@ -14,10 +14,9 @@ import {
   computeCapabilityWeight,
   evaluateCapabilityEligibility,
   normalizeUsageSnapshot,
-  routeCicdExecution,
-  routeComputeExecution,
   type ComputeRequestContract,
 } from '../tools/atax-mcp/gravity-router.mjs';
+import { routeFernaComputeViaGravity } from '../tools/atax-mcp/gravity-resource-sources.mjs';
 import {
   allocateCiExecution,
   executeCiWithFailover,
@@ -1262,7 +1261,7 @@ export function createVaultService(
     }
     return {
       router: 'compute',
-      ...routeComputeExecution(overview.accounts, req),
+      ...(await routeFernaComputeViaGravity(overview.accounts, req)),
     };
   }
 
@@ -1291,7 +1290,7 @@ export function createVaultService(
       const cicdEval = {
         router: 'ci_cd',
         ...allocateCiExecution(overview.accounts, req as Record<string, unknown>),
-      } as ReturnType<typeof routeCicdExecution> & {
+      } as any & {
         router: string;
         ci_execution_provider?: string;
         fmrl_workspace_account?: Record<string, unknown> | null;
@@ -1393,8 +1392,8 @@ export function createVaultService(
 
     const compEval = {
       router: 'compute',
-      ...routeComputeExecution(overview.accounts, req),
-    } as ReturnType<typeof routeComputeExecution> & { router: string };
+      ...(await routeFernaComputeViaGravity(overview.accounts, req)),
+    } as any & { router: string };
     const executionRecordId = compEval.selected
       ? await safeRpc(
           db,

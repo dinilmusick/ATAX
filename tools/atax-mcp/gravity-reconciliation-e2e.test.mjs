@@ -47,10 +47,10 @@ import { NEURA_GRAVITY_ROUTING_POLICY } from '../../shared/neura/contract.mjs';
 import {
   GRAVITY_STORAGE_ROUTING_PROFILE,
   routeCicdExecution,
-  routeComputeExecution,
   routeStorageOperation,
   routeStoragePlacement,
 } from './gravity-router.mjs';
+import { routeFernaComputeViaGravity } from './gravity-resource-sources.mjs';
 import { PROVIDER_MANIFESTS } from './provider-manifests.mjs';
 
 test('pure Gravity Engine invariant: shared/gravity has zero domain/provider coupling while ATAX loads profiles on top', () => {
@@ -258,7 +258,7 @@ test('Gravity Engine routes Ferna Furnaces & Terra Burrows across Daytona/E2B/Sn
 
   // 5. routeComputeExecution falls back to database edge functions when primary compute accounts are exhausted
   const now = Date.now();
-  const computeFallback = routeComputeExecution(
+  const computeFallback = await routeFernaComputeViaGravity(
     [
       {
         provider: 'daytona',

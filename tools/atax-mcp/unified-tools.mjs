@@ -8,9 +8,8 @@ import {
   evaluateCapabilityEligibility,
   computeCapabilityWeight,
   normalizeUsageSnapshot,
-  routeCicdExecution,
-  routeComputeExecution,
 } from './gravity-router.mjs';
+import { routeFernaComputeViaGravity, routeCapabilityViaGravity } from './gravity-resource-sources.mjs';
 import {
   validateBackupPolicy,
   executeBackupSync,
@@ -32,7 +31,6 @@ import {
   executeCiWithFailover,
 } from './ci-allocator.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
-import { selectRotatedAccount } from './account-rotator.mjs';
 import { buildFmrlCloudWorkspacePlan, executeFmrlClosedLoop } from './fmrl-orchestrator.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { getBrainState, mergeCapabilitiesWithStore } from './brain-store.mjs';
@@ -575,7 +573,7 @@ export const unifiedTools = [
           evaluated_at: decision.evaluatedAt,
         };
       }
-      const decision = routeComputeExecution(accounts, req);
+      const decision = await routeFernaComputeViaGravity(accounts, req);
       return {
         router: 'compute',
         capability: decision.capability,
@@ -928,7 +926,7 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const decision = routeComputeExecution(accounts, toRouterRequest(a));
+      const decision = await routeFernaComputeViaGravity(accounts, toRouterRequest(a));
       if (decision.selected) {
         await safeRecordExecution(db, p, {
           router_kind: 'compute',
@@ -975,7 +973,7 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const plan = selectRotatedAccount(accounts, String(a.capability).trim().toLowerCase(), {
+      const plan = await routeCapabilityViaGravity(accounts, String(a.capability).trim().toLowerCase(), {
         provider: a.provider || null,
         allowedProviders: a.allowed_providers || null,
         preferredProviders: a.preferred_providers || null,
@@ -1095,7 +1093,7 @@ export const unifiedTools = [
 
       const intentLower = String(a.intent || '').toLowerCase();
       const intentTokens = intentLower.replace(/[^a-z0-9]+/g, ' ').split(/\s+/).filter((t) => t.length >= 2);
-      const ranked = catalog
+      const scored = catalog
         .map((item) => {
           const cmp = tagSimilarity(queryTags, item.domainTags);
           const hay = `${item.name} ${item.slug} ${item.description} ${item.domainTags.join(' ')}`.toLowerCase();
@@ -1103,7 +1101,15 @@ export const unifiedTools = [
             ? intentTokens.filter((t) => hay.includes(t)).length / intentTokens.length
             : 0;
           const score = Number(Math.min(1, cmp.similarity * 0.65 + lexical * 0.35).toFixed(4));
-          const rotation = selectRotatedAccount(accounts, item.routingCapability, { operationClass: opClass });
+          return { item, cmp, score };
+        })
+        .filter((x) => x.score >= 0.12)
+        .sort((x, y) => y.score - x.score || x.item.name.localeCompare(y.item.name))
+        .slice(0, limit);
+
+      const ranked = await Promise.all(
+        scored.map(async ({ item, cmp, score }) => {
+          const rotation = await routeCapabilityViaGravity(accounts, item.routingCapability, { operationClass: opClass });
           return {
             source: item.source,
             id: item.id,
@@ -1117,10 +1123,8 @@ export const unifiedTools = [
             routedAccount: summarizeCandidate(rotation.selected),
             failoverCount: Math.max(0, rotation.failoverChain.length - 1),
           };
-        })
-        .filter((x) => x.score >= 0.12)
-        .sort((x, y) => y.score - x.score || x.name.localeCompare(y.name))
-        .slice(0, limit);
+        }),
+      );
 
       return {
         operation: 'atax_capability_intent_resolve',

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { resetBrainState } from './brain-store.mjs';
 import { callInferenceProvider, inferenceTools } from './inference-tools.mjs';
-import { resetAccountUsage } from './weighted-rotation.mjs';
+import { resetAccountUsage } from './resource-telemetry.mjs';
 import { agentBridgeTools } from './agent-bridge-tools.mjs';
 
 const token = 'pr1975-verification-token-987654';

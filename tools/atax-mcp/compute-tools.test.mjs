@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {computeTools} from './compute-tools.mjs';
 import {providerTools} from './provider-accounts.mjs';
-import {getAccountUsage, resetAccountUsage} from './weighted-rotation.mjs';
+import {getAccountUsage, resetAccountUsage} from './resource-telemetry.mjs';
 
 const findCompute=(name)=>computeTools.find(x=>x.name===name);
 const owner={id:'owner',authMethod:'shared'};
