@@ -59,10 +59,17 @@ export const GRAVITY_REPO_HOST_CI_PROVIDERS = Object.freeze([
   'github_actions',
   'github_actions_direct',
   'gitlab_ci',
+  'gitea',
+  'gitea_actions',
+  'gitea_ci',
   'circleci',
   'buildkite',
   'buildkite_cloud',
   'buildkite_remote_agent',
+  'semaphore',
+  'semaphore_ci',
+  'appveyor',
+  'appveyor_ci',
   'azure_devops',
   'bitbucket_pipelines',
   'external_ci',
@@ -138,7 +145,13 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'buildkite_remote_agent',
       'circleci',
       'buildkite_cloud',
+      'buildkite',
+      'semaphore',
+      'appveyor',
+      'azure_devops',
       'gitlab_ci',
+      'gitea_actions',
+      'gitea',
       'github_actions_direct',
       'daytona',
       'e2b',
@@ -225,6 +238,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     unitName: 'Hydrive',
     providerPreferenceOrder: Object.freeze([
       'github',
+      'gitea',
       'r2',
       's3',
       'supabase',
@@ -350,6 +364,21 @@ export function evaluateGravityHardExclusions({
         minPrRunsBeforeDelete: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinPrRunsBeforeDelete,
         lifecycleStrategy: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolLifecycleStrategy,
       },
+    };
+  }
+
+  const domainProfile = GRAVITY_DOMAIN_PROFILES[normalizedDomain];
+  if (
+    domainProfile &&
+    Array.isArray(domainProfile.excludedProviders) &&
+    domainProfile.excludedProviders.includes(normalizedProvider)
+  ) {
+    return {
+      allowed: false,
+      code: 'GRAVITY_HARD_EXCLUSION_DOMAIN_PROVIDER',
+      reason: `Gravity hard exclusion: provider "${normalizedProvider}" is excluded from domain "${normalizedDomain}".`,
+      requiresExplicitUserApproval: false,
+      retentionPolicy: null,
     };
   }
 
