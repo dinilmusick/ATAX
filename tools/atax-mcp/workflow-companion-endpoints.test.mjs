@@ -11,6 +11,7 @@ import {
   PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+  PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
   parseWorkflowHistoryDuration,
 } from '../../shared/techne-workflow-contract.mjs';
 
@@ -91,18 +92,19 @@ function makeTestHarness(extraEnv = {}) {
   return { rpc, callTool, bindSession };
 }
 
-test('tools/list exposes exact 5-tool public workflow surface and nothing else', async () => {
+test('tools/list exposes exact 6-tool public workflow + working brain surface and nothing else', async () => {
   const { rpc } = makeTestHarness();
   const listed = await rpc('tools/list', {});
   const names = listed.result.tools.map((t) => t.name);
   assert.deepEqual(names, [...PUBLIC_MCP_TOOL_NAMES]);
-  assert.equal(names.length, 5);
+  assert.equal(names.length, 6);
   assert.deepEqual(names, [
     'atax_workflow',
     'atax_workflow_debug',
     'atax_workflow_nodes',
     'atax_workflow_handle_suggest',
     'atax_workflow_run_history',
+    'atax_working_brain_load',
   ]);
 });
 
@@ -292,4 +294,55 @@ test('atax_workflow_run_history returns recent runs with 5m default and enforces
     duration: '31d',
   });
   assert.equal(tooLong.isError, true);
+});
+
+test('atax_working_brain_load bootstraps session Working Brain selection and returns focal-viewport context without dumping full brain', async () => {
+  const { callTool } = makeTestHarness();
+
+  // First contact before any Working Brain is selected must succeed (bootstrap exempt) and list options without dumping a brain
+  const firstContact = await callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, {});
+  assert.ok(!firstContact.isError, `First-contact call should not fail: ${JSON.stringify(firstContact)}`);
+  const firstPayload = firstContact.structuredContent.result;
+  assert.equal(firstPayload.loaded, false);
+  assert.equal(firstPayload.selection_required, true);
+  assert.equal(firstPayload.context_mode, 'focal_viewport');
+  assert.equal(firstPayload.full_brain_dumped, false);
+
+  // Create and load a topic-specific Working Brain for this MCP session
+  const created = await callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, {
+    create: {
+      name: 'Second Brain Focal Test',
+      description: 'Verifies session Working Brain loading with focal-viewport retrieval.',
+      domain_tags: ['second-brain', 'focal-viewport'],
+    },
+  });
+  assert.ok(!created.isError, `Expected create+load to succeed: ${JSON.stringify(created)}`);
+  const loadedPayload = created.structuredContent.result;
+  assert.equal(loadedPayload.loaded, true);
+  assert.equal(loadedPayload.context_mode, 'focal_viewport');
+  assert.equal(loadedPayload.full_brain_dumped, false);
+  assert.ok(loadedPayload.working_brain_id);
+  assert.equal(loadedPayload.working_brain.name, 'Second Brain Focal Test');
+  assert.equal(loadedPayload.working_brain.definition, undefined, 'full brain definition must never be dumped');
+  assert.equal(loadedPayload.session_binding.working_brain_id, loadedPayload.working_brain_id);
+  assert.equal(loadedPayload.viewport.mode, 'focal_viewport');
+  assert.ok(loadedPayload.viewport.navigation);
+
+  // Subsequent focal-viewport jump/get on the already-bound Working Brain works without re-specifying ID
+  const jumped = await callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, {
+    query: 'focal-viewport',
+    max_neighbors: 4,
+  });
+  assert.ok(!jumped.isError, `Focal viewport jump failed: ${JSON.stringify(jumped)}`);
+  assert.equal(jumped.structuredContent.result.loaded, true);
+  assert.equal(jumped.structuredContent.result.navigation_action, 'jump');
+  assert.equal(jumped.structuredContent.result.viewport.mode, 'focal_viewport');
+  assert.equal(jumped.structuredContent.result.full_brain_dumped, false);
+
+  // Read-only principal cannot create a new Working Brain via atax_working_brain_load
+  const roHarness = makeTestHarness({ MCP_SHARED_SCOPES: 'atax:read' });
+  const deniedCreate = await roHarness.callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, {
+    create: { name: 'Should Fail', description: 'Read-only principal cannot create.' },
+  });
+  assert.equal(deniedCreate.isError, true);
 });
