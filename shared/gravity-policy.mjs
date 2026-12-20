@@ -1,20 +1,42 @@
 /**
- * Canonical Gravity Engine Routing Policy & Hard Exclusions (ATAX 3.0).
+ * Canonical Gravity Engine Domain Profiles, Hard Exclusions & Registry (ATAX 3.0).
  *
- * Gravity is the standalone shared provider-routing engine for ATAX across
- * Ferna Furnaces (dev/CI/container/worker), Terra Burrows (edge/hosting/runtime),
- * Neura inference, and Hydra storage.
+ * Architectural invariant:
+ * - `shared/gravity/` (`gravity.v1`) is the standalone, pure, provider-independent
+ *   Gravity routing engine and MUST NOT be directly edited with domain or provider
+ *   coupling.
+ * - All ATAX domain routing — Ferna Furnaces (`ferna.furnace.v1`), Terra Burrows
+ *   (`terra.burrow.v1`), Neura AI Inference (`neura.inference.v1`), Neura
+ *   Intelligence (`neura.intelligence.v1`), and Hydra Storage (`hydra.storage.v1`)
+ *   — is loaded as profiles ON TOP OF `shared/gravity/index.mjs`.
  *
  * Enforces:
  * - Repository-host CI providers MUST NEVER be used as general Techne workflow compute.
  * - FMRL is retired as a general module/router and retained ONLY as an explicitly
  *   user-approved, strongly fenced last-resort Furnace fallback.
+ * - Dual-use cloud sandbox & deployment platforms (Daytona, E2B, SnapDeploy) are
+ *   available to BOTH Ferna Furnaces (dev/compute sandboxes) and Terra Burrows
+ *   (deployment/runtime).
+ * - Database-backed edge function compute (Supabase Edge Functions, Neon serverless
+ *   edge compute, Firebase Functions, Turso Edge) is included in BOTH Ferna and
+ *   Terra profiles for lightweight/trivial tasks and low-resource fallback.
  * - Preserves 3-day (72h / 4,320 min) Codespace deletion retention protection and
  *   7-day (168h) AND 2,000-PR-run FMRL pool retention lock.
  * - Preserves weighted multi-account distribution and strict account isolation.
  *
  * Runtime-agnostic (Cloudflare Workers + Node + Browser).
  */
+
+import {
+  EXCLUSION_CODES,
+  FALLBACK_STRATEGIES,
+  GRAVITY_CONTRACT_VERSION,
+  GRAVITY_DOMAINS,
+  createGravityEngine,
+  createProfileRegistry,
+} from './gravity/index.mjs';
+
+export { GRAVITY_CONTRACT_VERSION, GRAVITY_DOMAINS };
 
 export const GRAVITY_ENGINE_VERSION = '3.0.0';
 
@@ -24,6 +46,14 @@ export const GRAVITY_ROUTING_DOMAINS = Object.freeze([
   'neura_inference',
   'hydra_storage',
 ]);
+
+export const GRAVITY_DOMAIN_PROFILE_IDS = Object.freeze({
+  ferna_furnace: 'ferna.furnace.v1',
+  terra_burrow: 'terra.burrow.v1',
+  neura_inference: 'neura.inference.v1',
+  neura_intelligence: 'neura.intelligence.v1',
+  hydra_storage: 'hydra.storage.v1',
+});
 
 export const GRAVITY_REPO_HOST_CI_PROVIDERS = Object.freeze([
   'github_actions',
@@ -39,6 +69,39 @@ export const GRAVITY_REPO_HOST_CI_PROVIDERS = Object.freeze([
   'fmrl_bridge',
   'fmrl_disposable_public_bridge',
 ]);
+
+/**
+ * Dual-use cloud sandbox & deployment platforms usable in BOTH Ferna Furnaces
+ * (app development, builds, compute sandboxes) and Terra Burrows (app hosting/runtime).
+ */
+export const GRAVITY_CLOUD_SANDBOX_PROVIDERS = Object.freeze([
+  'daytona',
+  'e2b',
+  'snapdeploy',
+  'modal',
+  'codespaces',
+  'docker',
+]);
+
+/**
+ * Database-backed edge function / lightweight serverless compute providers
+ * available in BOTH Ferna Furnaces and Terra Burrows for small/trivial tasks
+ * or when primary compute/hosting capacity is running low.
+ */
+export const GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS = Object.freeze([
+  'supabase_edge_functions',
+  'neon_edge_compute',
+  'firebase_functions',
+  'turso_edge',
+]);
+
+export const GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY = Object.freeze({
+  enabled: true,
+  providers: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
+  applicableDomains: Object.freeze(['ferna_furnace', 'terra_burrow']),
+  useCases: Object.freeze(['low_resource_fallback', 'small_trivial_tasks', 'lightweight_http_or_script']),
+  preferPrimaryBeforeFallback: true,
+});
 
 export const GRAVITY_HARD_EXCLUSIONS = Object.freeze({
   forbidRepoHostCiForGeneralTechneCompute: true,
@@ -65,6 +128,9 @@ export const GRAVITY_RETENTION_PROTECTIONS = Object.freeze({
 export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
   ferna_furnace: Object.freeze({
     domain: 'ferna_furnace',
+    gravityDomain: GRAVITY_DOMAINS.COMPUTE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
     ownerModule: 'ferna',
     unitName: 'Furnace',
     providerPreferenceOrder: Object.freeze([
@@ -74,8 +140,21 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'buildkite_cloud',
       'gitlab_ci',
       'github_actions_direct',
+      'daytona',
+      'e2b',
+      'snapdeploy',
+      'modal',
+      'codespaces',
+      'docker',
+      'supabase_edge_functions',
+      'neon_edge_compute',
+      'firebase_functions',
+      'turso_edge',
       'fmrl_disposable_public_bridge',
     ]),
+    cloudSandboxProviders: GRAVITY_CLOUD_SANDBOX_PROVIDERS,
+    databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
+    lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
     fmrlFallbackPolicy: Object.freeze({
       retiredAsGeneralRouter: true,
       allowedOnlyAsLastResortFurnaceFallback: true,
@@ -90,26 +169,42 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
   }),
   terra_burrow: Object.freeze({
     domain: 'terra_burrow',
+    gravityDomain: GRAVITY_DOMAINS.HOSTING,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
     ownerModule: 'terra',
     unitName: 'Burrow',
     providerPreferenceOrder: Object.freeze([
       'cloudflare_workers',
       'cloudflare_pages',
       'vercel',
+      'snapdeploy',
       'fly_io',
       'render',
       'railway',
       'deno_deploy',
       'cloud_run',
+      'daytona',
+      'e2b',
       'docker',
       'atax_remote',
       'vps',
+      'supabase_edge_functions',
+      'neon_edge_compute',
+      'firebase_functions',
+      'turso_edge',
     ]),
+    cloudSandboxProviders: Object.freeze(['daytona', 'e2b', 'snapdeploy', 'docker']),
+    databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
+    lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
     excludedProviders: GRAVITY_REPO_HOST_CI_PROVIDERS,
     accountDistribution: 'weighted_multi_account_rotation',
   }),
   neura_inference: Object.freeze({
     domain: 'neura_inference',
+    gravityDomain: GRAVITY_DOMAINS.AI_INFERENCE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_inference,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
     ownerModule: 'neura',
     unitName: 'Intelligence',
     providerPreferenceOrder: Object.freeze([
@@ -123,6 +218,9 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
   }),
   hydra_storage: Object.freeze({
     domain: 'hydra_storage',
+    gravityDomain: GRAVITY_DOMAINS.STORAGE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
     ownerModule: 'hydra',
     unitName: 'Hydrive',
     providerPreferenceOrder: Object.freeze([
@@ -153,6 +251,23 @@ export function isRepoHostCiProvider(provider) {
 export function isFmrlProvider(provider) {
   const key = normalizeGravityProviderKey(provider);
   return key === 'fmrl' || key === 'github_fmrl' || key === 'fmrl_bridge' || key === 'fmrl_disposable_public_bridge';
+}
+
+export function isCloudSandboxProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return Boolean(key) && GRAVITY_CLOUD_SANDBOX_PROVIDERS.includes(key);
+}
+
+export function isDatabaseEdgeFunctionProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return (
+    Boolean(key) &&
+    (GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS.includes(key) ||
+      key === 'supabase' ||
+      key === 'neon' ||
+      key === 'firebase' ||
+      key === 'turso')
+  );
 }
 
 /**
@@ -247,12 +362,149 @@ export function evaluateGravityHardExclusions({
   };
 }
 
+/**
+ * Registers ATAX domain profiles (`ferna.furnace.v1`, `terra.burrow.v1`,
+ * `neura.inference.v1`, `neura.intelligence.v1`, `hydra.storage.v1`) on top of
+ * the pure `shared/gravity/` (`gravity.v1`) ProfileRegistry without modifying
+ * the Gravity Engine core.
+ */
+export function createAtaxGravityProfileRegistry() {
+  const registry = createProfileRegistry();
+
+  registry.extend('compute.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Ferna Furnace profile loaded on Gravity Engine: CI/CD, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Codespaces, Docker), and low-resource database edge functions (Supabase, Neon, Firebase, Turso), with fenced last-resort FMRL.',
+    hardExclusions: {
+      customRules: [
+        {
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Blocked by canonical Ferna Furnace Gravity hard exclusion (repo-host CI for general Techne compute or unfenced FMRL).',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            const gate = evaluateGravityHardExclusions({
+              domain: 'ferna_furnace',
+              provider: providerKey,
+              isGeneralTechneCompute: req.isGeneralTechneCompute === true,
+              furnaceContext: req.furnaceContext !== false,
+              userApprovedFmrlFallback: req.userApprovedFmrlFallback === true,
+              explicitUserApproval: req.explicitUserApproval === true,
+              primaryProvidersExhausted: req.primaryProvidersExhausted === true,
+              repository: String(req.repository || ''),
+            });
+            return !gate.allowed;
+          },
+        },
+        {
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Database edge function provider excluded because disallowLowResourceEdgeFallback=true.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            return req.disallowLowResourceEdgeFallback === true && isDatabaseEdgeFunctionProvider(providerKey);
+          },
+        },
+      ],
+    },
+    defaultFallback: {
+      strategies: [
+        FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+        FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+      ],
+      maxAttempts: 4,
+    },
+  });
+
+  registry.extend('hosting.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Terra Burrow profile loaded on Gravity Engine: edge/hosting platforms, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Docker), remote workers, and low-resource database edge functions (Supabase, Neon, Firebase, Turso).',
+    hardExclusions: {
+      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
+      customRules: [
+        {
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Database edge function provider excluded because disallowLowResourceEdgeFallback=true.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            return req.disallowLowResourceEdgeFallback === true && isDatabaseEdgeFunctionProvider(providerKey);
+          },
+        },
+      ],
+    },
+    defaultFallback: {
+      strategies: [
+        FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+        FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+      ],
+      maxAttempts: 4,
+    },
+  });
+
+  registry.extend('ai_inference.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.neura_inference,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Neura AI Inference profile loaded on Gravity Engine: routes LLM inference across configured AI providers with health, quota, cost, and latency scoring.',
+    hardExclusions: {
+      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
+    },
+  });
+
+  registry.extend('intelligence.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.neura_intelligence,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Neura Intelligence Spec profile loaded on Gravity Engine: enforces minimum intelligence thresholds and multi-dimensional reasoning/coding/planning floors.',
+    hardExclusions: {
+      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
+    },
+  });
+
+  registry.extend('storage.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Hydra Storage profile loaded on Gravity Engine: durable git/bucket/database/physical storage routing with CI/ephemeral/FMRL providers hard-excluded.',
+    hardExclusions: {
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        'fmrl',
+        'fmrl_disposable_workspace',
+        'cloud_shell',
+        'ephemeral_ci',
+      ],
+    },
+  });
+
+  return registry;
+}
+
+/**
+ * Instantiates the pure `shared/gravity/` engine pre-loaded with all ATAX
+ * domain profiles (Ferna, Terra, Neura AI Inference, Neura Intelligence, Hydra).
+ */
+export function createAtaxGravityEngine(options = {}) {
+  const profiles = options.profiles ?? createAtaxGravityProfileRegistry();
+  return createGravityEngine({
+    ...options,
+    profiles,
+  });
+}
+
 export function resolveGravityRoutingProfile(domain = 'ferna_furnace') {
   const key = String(domain || 'ferna_furnace').trim().toLowerCase();
   const profile = GRAVITY_DOMAIN_PROFILES[key] || GRAVITY_DOMAIN_PROFILES.ferna_furnace;
   return {
     engine: 'gravity',
+    contractVersion: GRAVITY_CONTRACT_VERSION,
     version: GRAVITY_ENGINE_VERSION,
+    gravityDomain: profile.gravityDomain,
+    gravityProfileId: profile.gravityProfileId,
     profile,
     hardExclusions: GRAVITY_HARD_EXCLUSIONS,
     retentionProtections: GRAVITY_RETENTION_PROTECTIONS,
