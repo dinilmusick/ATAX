@@ -233,3 +233,36 @@ Credential expiry is part of the provider-account lifecycle and applies to both 
 - Alerts fire once at each configured threshold, remain durable across Worker restarts, and do not duplicate under concurrent evaluation.
 - Changing expiry, rotating credentials, revoking credentials, and deleting accounts correctly reconcile outstanding alerts.
 - Tests cover UTC/local-date boundaries, leap days, DST transitions, null expiry, already-expired dates, concurrent updates, stale credential versions, authorization failures, and secret redaction.
+
+
+## Repository audit snapshot (2026-12-20)
+
+This section records what was verified in the current branch and must not be read as acceptance evidence for production routing.
+
+### Existing foundations found
+
+- A standalone provider-independent Gravity Engine exists under `shared/gravity/` with a profile registry and routing domains for compute, AI inference, intelligence, hosting, and storage.
+- `shared/gravity-policy.mjs` declares domain profiles for Ferna Furnace, Terra Burrow, Neura AI inference, Neura intelligence, and Hydra storage, including hard exclusions and fallback policy metadata.
+- Hydra's production service imports and calls `routeStorageOperation` and `routeStoragePlacement` from `tools/atax-mcp/gravity-router.mjs`; this is a concrete production integration, though the legacy storage selector should still be assessed against the canonical engine contract and Hydra integrity invariants.
+- Ferna and Terra expose Gravity policy/profile metadata in their shared element contracts and workflow adapters.
+- Existing AI inference has weighted account rotation and provider failover in `executeWeightedInference`.
+
+### Critical gaps verified
+
+- `executeWeightedInference` in `tools/atax-mcp/inference-tools.mjs` builds inference candidates and chooses them using `selectWeightedAccount` and `rankWeightedAccounts` from `weighted-rotation.mjs`. It does not invoke `createAtaxGravityEngine`, `routeComputeExecution`, or a Gravity inference decision. The Neura inference profile is declared and registered in `shared/gravity-policy.mjs`, but this is not proof that production inference uses it.
+- `createAtaxGravityEngine` is defined in `shared/gravity-policy.mjs`; repository search found its use in Gravity reconciliation tests, not a production request path. The current compute production call sites found in `server/supabaseVault.ts` and `tools/atax-mcp/unified-tools.mjs` call `routeComputeExecution`, whose implementation directly uses `selectBestAccountForCapability` and its own fallback selection. It stamps a Gravity profile ID on the result but does not dispatch through the standalone engine's profile registry.
+- Ferna and Terra profile declarations and workflow adapters are not sufficient proof that every provisioning, execution, deployment, runtime lifecycle, and fallback operation obtains and obeys a real Gravity decision. Each production service call path and provider adapter still needs tracing and integration tests.
+- Provider profile preferences include provider identifiers that differ from some canonical account/provider manifest identifiers. These mappings and adapters must be reconciled explicitly; a preference string alone does not create a routable resource.
+- The current PR changes only provider catalog UI grouping and documentation. It does not modify Gravity engine dispatch, provider discovery, AI inference selection, Ferna/Terra production dispatch, Hydra storage routing, or credential expiry implementation.
+
+### Required next implementation work
+
+1. Make the standalone Gravity engine and its profile registry the actual decision authority for compute, hosting, AI inference, and storage. Keep workload-specific profiles but remove parallel selectors from production paths.
+2. Migrate AI inference account selection and rotation into the Neura inference Gravity profile. Preserve model compatibility, provider/account health, usage and quota freshness, cost/latency scoring, 429 cooldowns, weighted distribution, account isolation, and safe failover. Persist decision provenance and distinguish provider-level from account-level failures.
+3. Trace every Ferna Furnace and Terra Burrow lifecycle operation from public service entrypoint to adapter dispatch. Require a Gravity decision before each provider operation; prohibit direct-worker or first-account bypasses except explicit, documented local-only constraints represented in the profile.
+4. Reconcile provider IDs, capability contracts, discovered resources, and adapter registrations across the canonical provider manifest and each domain profile. Missing adapters or unverified capabilities must be ineligible, not merely preferred.
+5. Verify Hydra storage placement and operations use the same canonical Gravity engine contract without weakening Hydra's last-known-good replica, checksum, independent-provider, or restore protections.
+6. Add production-path integration and failure-injection tests proving the engine was invoked, the correct profile was used, the selected provider/account was the one dispatched, and fallback re-ran the Gravity decision. Tests using mocked resources must be labelled as mocked; live provider verification must be reported separately.
+7. Implement the previously specified credential-expiry data model, UI/MCP operations, durable alerts, and lifecycle reconciliation; these are currently specification only.
+
+**Audit conclusion:** The repository has meaningful Gravity foundations and several domain policies, but the requested end-to-end hardening is not complete. In particular, AI inference rotation is not yet Gravity-routed in production. Do not merge or describe this PR as completing shared Gravity hardening until the production paths and acceptance tests above are implemented and verified.
