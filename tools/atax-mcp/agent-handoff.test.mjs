@@ -1,3 +1,4 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -22,7 +23,8 @@ import {
   listAvailableModelsForSocket,
 } from './agent-handoff-service.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
-import { TOOLS, byName, createHandler } from './worker.mjs';
+import { TOOLS, byName, createHandler as _rawCreateHandler } from './worker.mjs';
+const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 
 function makeMockCatalog() {
