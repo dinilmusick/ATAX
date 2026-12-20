@@ -1,17 +1,24 @@
 import {
+  GRAVITY_CONTRACT_VERSION,
+  GRAVITY_DOMAIN_PROFILE_IDS,
   GRAVITY_HARD_EXCLUSIONS,
   resolveGravityRoutingProfile,
 } from '../../gravity-policy.mjs';
 
 export const TERRA_SHARD_CATEGORIES = Object.freeze(['edge', 'hosting', 'container', 'worker']);
 
+const TERRA_RESOLVED_GRAVITY = resolveGravityRoutingProfile('terra_burrow');
+
 export const TERRA_GRAVITY_ROUTING_POLICY = Object.freeze({
   engine: 'gravity',
+  contractVersion: GRAVITY_CONTRACT_VERSION,
+  gravityDomain: TERRA_RESOLVED_GRAVITY.gravityDomain,
+  gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow,
   domain: 'terra_burrow',
   element: 'terra',
   unitName: 'Burrow',
   hardExclusions: GRAVITY_HARD_EXCLUSIONS,
-  profile: resolveGravityRoutingProfile('terra_burrow').profile,
+  profile: TERRA_RESOLVED_GRAVITY.profile,
 });
 
 export const TECHNE_WORKFLOW_BURROW_SPEC = Object.freeze({
@@ -96,6 +103,46 @@ export const TERRA_PROVIDER_CATALOG = Object.freeze({
     supportsDualUse: false,
     description: 'Distributed edge runtime for TypeScript apps.',
   }),
+  supabase_edge_functions: Object.freeze({
+    id: 'supabase_edge_functions',
+    label: 'Supabase Edge Functions',
+    category: 'edge',
+    vaultProviders: Object.freeze(['supabase']),
+    defaultUnit: 'invocations',
+    supportsDualUse: true,
+    lowResourceFallback: true,
+    description: 'Database-backed serverless Deno edge functions usable in both Ferna & Terra for lightweight deployments, trivial tasks, and low-resource fallback.',
+  }),
+  neon_edge_compute: Object.freeze({
+    id: 'neon_edge_compute',
+    label: 'Neon Serverless Compute',
+    category: 'edge',
+    vaultProviders: Object.freeze(['neon']),
+    defaultUnit: 'compute_hours',
+    supportsDualUse: true,
+    lowResourceFallback: true,
+    description: 'Database-backed Neon serverless compute usable in both Ferna & Terra for lightweight tasks and low-resource fallback.',
+  }),
+  firebase_functions: Object.freeze({
+    id: 'firebase_functions',
+    label: 'Firebase Cloud Functions',
+    category: 'edge',
+    vaultProviders: Object.freeze(['firebase']),
+    defaultUnit: 'invocations',
+    supportsDualUse: true,
+    lowResourceFallback: true,
+    description: 'Database-backed Firebase serverless functions usable in both Ferna & Terra for lightweight tasks and low-resource fallback.',
+  }),
+  turso_edge: Object.freeze({
+    id: 'turso_edge',
+    label: 'Turso Edge Compute',
+    category: 'edge',
+    vaultProviders: Object.freeze(['turso']),
+    defaultUnit: 'requests',
+    supportsDualUse: true,
+    lowResourceFallback: true,
+    description: 'Database-backed Turso edge compute usable in both Ferna & Terra for small/trivial tasks and low-resource fallback.',
+  }),
   vercel: Object.freeze({
     id: 'vercel',
     label: 'Vercel',
@@ -140,6 +187,33 @@ export const TERRA_PROVIDER_CATALOG = Object.freeze({
     defaultUnit: 'hours',
     supportsDualUse: false,
     description: 'Global app VMs close to users.',
+  }),
+  snapdeploy: Object.freeze({
+    id: 'snapdeploy',
+    label: 'SnapDeploy',
+    category: 'hosting',
+    vaultProviders: Object.freeze(['snapdeploy']),
+    defaultUnit: 'instance_hours',
+    supportsDualUse: true,
+    description: 'Serverless container cloud platform usable in both Terra Burrows (app deployment) and Ferna Furnaces (app dev & compute).',
+  }),
+  daytona: Object.freeze({
+    id: 'daytona',
+    label: 'Daytona Sandbox Runtime',
+    category: 'container',
+    vaultProviders: Object.freeze(['daytona']),
+    defaultUnit: 'credits_usd',
+    supportsDualUse: true,
+    description: 'Cloud sandbox & preview app runtime usable in both Terra Burrows (deployment/runtime) and Ferna Furnaces (app dev & compute).',
+  }),
+  e2b: Object.freeze({
+    id: 'e2b',
+    label: 'E2B Sandbox Runtime',
+    category: 'container',
+    vaultProviders: Object.freeze(['e2b']),
+    defaultUnit: 'credits_usd',
+    supportsDualUse: true,
+    description: 'Isolated cloud VM/sandbox runtime usable in both Terra Burrows (deployment/runtime) and Ferna Furnaces (app dev & compute).',
   }),
   docker: Object.freeze({
     id: 'docker',
@@ -198,6 +272,10 @@ export function normalizeTerraProvider(rawProvider, categoryHint = null) {
   if (key === 'dockerhub') return 'docker';
   if (key === 'gcp' || key === 'google_cloud') return 'cloud_run';
   if (key === 'remote' || key === 'local_worker' || key === 'remote_worker') return 'atax_remote';
+  if (key === 'supabase' || key === 'supabase_edge' || key === 'supabase_functions') return 'supabase_edge_functions';
+  if (key === 'neon' || key === 'neon_edge' || key === 'neon_serverless') return 'neon_edge_compute';
+  if (key === 'firebase' || key === 'firebase_cloud_functions') return 'firebase_functions';
+  if (key === 'turso') return 'turso_edge';
   return null;
 }
 
