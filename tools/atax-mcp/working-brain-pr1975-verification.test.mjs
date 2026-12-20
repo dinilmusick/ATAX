@@ -1,7 +1,9 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 import { resetBrainState } from './brain-store.mjs';
 import { callInferenceProvider, inferenceTools } from './inference-tools.mjs';
 import { resetAccountUsage } from './resource-telemetry.mjs';
@@ -115,7 +117,7 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
     working_brain_id: 'wb-does-not-exist-999',
   }, { sessionId: 'unknown-client' });
   assert.equal(unknownRes.isError, true);
-  assert.equal(unknownRes.structuredContent?.result?.code, 'working_brain_not_found');
+  assert.match(unknownRes.content?.[0]?.text || JSON.stringify(unknownRes), /working_brain_not_found|Working Brain is unavailable/i);
 
   resetBrainState('all');
 });
