@@ -1016,7 +1016,7 @@ export function createCapabilityWorkflowService({
     return input;
   }
 
-  async function discoverCapabilities({ db, principal, category = 'all', query = '', capabilityId = null }) {
+  async function discoverCapabilities({ db, principal, category = 'all', query = '', capabilityId = null, moduleCategory = null, includeModuleNodes = true }) {
     const q = String(query || '').trim().toLowerCase();
     const tokens = tokenizeDiscoveryQuery(q);
     const wantStock = category === 'all' || category === 'stock';
@@ -1143,9 +1143,9 @@ export function createCapabilityWorkflowService({
       const topAccountRouting = topRankedEndpoint.accountRouting ?? buildEndpointAccountRouting(topRankedEndpoint);
       const topConnectorPreference = topRankedEndpoint.connectorPreference ?? buildEndpointConnectorPreference(topRankedEndpoint);
       recommendedWorkflow = {
-        mcpEndpoint: 'atax_capabilities',
-        composeOperation: 'atax_workflow_compose',
-        executeOperation: 'atax_workflow_execute',
+        mcpEndpoint: 'atax_workflow',
+        composeOperation: 'compose',
+        executeOperation: 'execute',
         ...(topAccountRouting ? { accountRouting: topAccountRouting } : {}),
         ...(topConnectorPreference ? { connectorPreference: topConnectorPreference } : {}),
         definition: {
@@ -1167,10 +1167,48 @@ export function createCapabilityWorkflowService({
       };
     }
 
+    let moduleNodes = null;
+    if (includeModuleNodes !== false && adapterRegistry && typeof adapterRegistry.listNodeKinds === 'function') {
+      const catFilter = moduleCategory ? String(moduleCategory).trim().toLowerCase() : null;
+      const registeredKinds = adapterRegistry.listNodeKinds();
+      const grouped = new Map();
+      for (const kind of registeredKinds) {
+        const adapter = adapterRegistry.getByNodeKind(kind);
+        if (!adapter) continue;
+        const modCat = String(adapter.category || adapter.moduleCategory || 'techne').toLowerCase();
+        if (catFilter && modCat !== catFilter) continue;
+        const opsForKind = Array.isArray(adapter.operations?.[kind])
+          ? adapter.operations[kind]
+          : Array.isArray(adapter.operations)
+            ? adapter.operations
+            : Object.keys(adapter.operations || {});
+        if (q) {
+          const hay = `${modCat} ${kind} ${opsForKind.join(' ')}`.toLowerCase();
+          if (!tokens.some((tok) => hay.includes(tok)) && !hay.includes(q)) continue;
+        }
+        if (!grouped.has(modCat)) {
+          grouped.set(modCat, { category: modCat, adapters: [] });
+        }
+        grouped.get(modCat).adapters.push({
+          nodeKind: kind,
+          moduleCategory: modCat,
+          operations: opsForKind,
+          portSpec: adapter.portSpec?.[kind] || adapter.portSpec || {},
+        });
+      }
+      const categoryEntries = Array.from(grouped.values()).sort((a, b) => a.category.localeCompare(b.category));
+      moduleNodes = {
+        categories: categoryEntries,
+        totalAdapters: categoryEntries.reduce((acc, c) => acc + c.adapters.length, 0),
+        nodeKinds: categoryEntries.flatMap((c) => c.adapters.map((a) => a.nodeKind)),
+      };
+    }
+
     return {
       categories: ['stock', 'custom'],
       count: formattedCapabilities.length,
       executionContract,
+      ...(moduleNodes ? { moduleNodes } : {}),
       ...(recommendedWorkflow ? { recommendedWorkflow } : {}),
       capabilities: formattedCapabilities,
     };
@@ -2810,6 +2848,11 @@ export function createCapabilityWorkflowService({
       resolvedRevisions: validation.transitiveGraph?.resolvedRevisions || null,
     });
     run.finalOutputSummary = receipt.finalOutputSummary;
+    Object.defineProperty(receipt, Symbol.for('atax.techne.finalOutput'), {
+      value: finalOutput,
+      enumerable: false,
+      configurable: true,
+    });
 
     await store.recordRun(db, run);
 
