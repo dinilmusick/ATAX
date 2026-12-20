@@ -24,7 +24,19 @@ export {
   type ProviderMetadataFieldSpec,
 };
 
-export type ProviderCategory = 'infra' | 'compute' | 'inference';
+export type ProviderCategory =
+  | 'repo_ci'
+  | 'ci'
+  | 'compute'
+  | 'storage_database'
+  | 'inference'
+  | 'communications';
+
+export interface ProviderGroup {
+  id: ProviderCategory;
+  label: string;
+  items: ProviderCatalogEntry[];
+}
 
 export interface ProviderCatalogEntry {
   id: string;
@@ -45,19 +57,54 @@ export interface ProviderCatalogEntry {
   manifest: ProviderManifest;
 }
 
+const REPO_CI_GROUP_IDS = new Set(['github', 'gitlab', 'bitbucket', 'gitea']);
+
+const CI_GROUP_IDS = new Set([
+  'circleci',
+  'azure_devops',
+  'appveyor',
+  'semaphore',
+  'buildkite',
+]);
+
 const COMPUTE_GROUP_IDS = new Set([
-  'fly',
+  'cloudflare',
+  'vercel',
   'render',
+  'local_daemon',
+  'google_cloud',
+  'fly',
   'northflank',
   'railway',
   'koyeb',
-  'google_cloud',
+  'modal',
+  'blaxel',
+  'daytona',
+  'e2b',
+  'snapdeploy',
+  'oracle_cloud',
 ]);
 
+const STORAGE_DATABASE_GROUP_IDS = new Set([
+  'neon',
+  'supabase',
+  'turso',
+  'backblaze_b2',
+  'tigris',
+  'firebase',
+]);
+
+const COMMUNICATIONS_GROUP_IDS = new Set(['gmail', 'meta']);
+
 function deriveCategory(manifest: ProviderManifest): ProviderCategory {
-  if (INFERENCE_PROVIDER_IDS.has(manifest.provider_id)) return 'inference';
-  if (COMPUTE_GROUP_IDS.has(manifest.provider_id)) return 'compute';
-  return 'infra';
+  const id = manifest.provider_id;
+  if (REPO_CI_GROUP_IDS.has(id)) return 'repo_ci';
+  if (CI_GROUP_IDS.has(id)) return 'ci';
+  if (INFERENCE_PROVIDER_IDS.has(id)) return 'inference';
+  if (COMPUTE_GROUP_IDS.has(id)) return 'compute';
+  if (STORAGE_DATABASE_GROUP_IDS.has(id)) return 'storage_database';
+  if (COMMUNICATIONS_GROUP_IDS.has(id)) return 'communications';
+  throw new Error(`Provider "${id}" is missing an explicit UI category.`);
 }
 
 export const PROVIDER_CATALOG: ProviderCatalogEntry[] = PROVIDER_IDS.map((id) => {
@@ -82,9 +129,30 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = PROVIDER_IDS.map((id) =>
   };
 });
 
+export const PROVIDER_GROUPS: ReadonlyArray<Pick<ProviderGroup, 'id' | 'label'>> = [
+  { id: 'repo_ci', label: 'Repo & CI' },
+  { id: 'ci', label: 'CI' },
+  { id: 'compute', label: 'Cloud Compute' },
+  { id: 'storage_database', label: 'Storage & Databases' },
+  { id: 'inference', label: 'AI & Inference' },
+  { id: 'communications', label: 'Communications & Social' },
+];
+
+export function getProviderGroups(): ProviderGroup[] {
+  return PROVIDER_GROUPS
+    .map((group) => ({
+      ...group,
+      items: PROVIDER_CATALOG.filter((provider) => provider.category === group.id),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
 export const COMPUTE_PROVIDERS = PROVIDER_CATALOG.filter((p) => p.category === 'compute');
 export const INFERENCE_PROVIDERS = PROVIDER_CATALOG.filter((p) => p.category === 'inference');
-export const INFRA_PROVIDERS = PROVIDER_CATALOG.filter((p) => p.category === 'infra');
+// Backward-compatible aggregate for callers that previously treated infrastructure as one group.
+export const INFRA_PROVIDERS = PROVIDER_CATALOG.filter(
+  (p) => p.category === 'repo_ci' || p.category === 'ci'
+);
 
 export function normalizeGroupAlias(raw: string): string {
   return raw
