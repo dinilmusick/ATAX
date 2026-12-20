@@ -188,7 +188,9 @@ The provider-account create and edit selectors must share one canonical category
 - **Repo & CI:** GitHub, GitLab, Bitbucket, and Gitea.
 - **CI:** CircleCI, Azure DevOps, AppVeyor, Semaphore, and Buildkite.
 - **Cloud Compute:** cloud runtimes and execution providers, including Cloudflare, Vercel, Daytona, E2B, SnapDeploy, Modal, Blaxel, Fly, Railway, Render, Northflank, Koyeb, Google Cloud, and Oracle Cloud.
-- **Storage & Databases:** Backblaze B2, Tigris, Neon, Supabase, Turso, and Firebase.
+- **Storage:** Backblaze B2 and Tigris.
+- **Databases:** Neon and Turso.
+- **Backend Platforms:** Supabase and Firebase.
 - **AI & Inference:** inference-only providers.
 - **Platform Integrations:** Google, Gmail, and Meta.
 
