@@ -13,6 +13,22 @@
  */
 
 export const PUBLIC_MCP_WORKFLOW_TOOL_NAME = 'atax_workflow';
+export const PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME = 'atax_workflow_debug';
+export const PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME = 'atax_workflow_nodes';
+export const PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME = 'atax_workflow_handle_suggest';
+export const PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME = 'atax_workflow_run_history';
+export const PUBLIC_MCP_TOOL_NAMES = Object.freeze([
+  PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
+]);
+export const DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES = 5;
+export const DEFAULT_WORKFLOW_RUN_HISTORY_MS = DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES * 60 * 1000;
+export const MAX_WORKFLOW_RUN_HISTORY_DAYS = 30;
+export const MAX_WORKFLOW_RUN_HISTORY_MINUTES = MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60;
+export const MAX_WORKFLOW_RUN_HISTORY_MS = MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60 * 60 * 1000;
 export const SINGLE_MCP_WORKFLOW_OPERATIONS = Object.freeze([
   'operations.list',
   'discover',
@@ -865,5 +881,379 @@ export function saveGoalWorkflowInstanceBackToPreset({
   return {
     updatedPreset,
     updatedInstance,
+  };
+}
+
+/**
+ * Canonical input/output handle specifications for workflow node kinds.
+ * Used by both `atax_workflow_nodes` and `atax_workflow_handle_suggest`.
+ */
+export const WORKFLOW_NODE_HANDLE_SPECS = Object.freeze({
+  capability_endpoint: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object', 'capability_output', 'script_output', 'brain_context', 'furnace_output', 'terra_deployment', 'hydra_asset']), description: 'Primary endpoint input payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'Endpoint execution result' }),
+    ]),
+  }),
+  [WORKFLOW_INVOKE_NODE_KIND]: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object']), description: 'Nested workflow runtime inputs' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['any', 'capability_output', 'object']), description: 'Nested workflow terminal output' }),
+    ]),
+  }),
+  [LEGACY_SUBWORKFLOW_NODE_KIND]: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object']), description: 'Nested workflow runtime inputs' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['any', 'capability_output', 'object']), description: 'Nested workflow terminal output' }),
+    ]),
+  }),
+  branch: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any']), description: 'Value or object to evaluate' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'true', direction: 'output', dataTypes: Object.freeze(['any']), description: 'Taken when branch condition passes' }),
+      Object.freeze({ id: 'false', direction: 'output', dataTypes: Object.freeze(['any']), description: 'Taken when branch condition fails' }),
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['any']), description: 'Branch evaluation summary' }),
+    ]),
+  }),
+  eval: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any']), description: 'Value or object to assert' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'pass', direction: 'output', dataTypes: Object.freeze(['any']), description: 'Emitted when assertion passes' }),
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['any']), description: 'Evaluation result' }),
+    ]),
+  }),
+  script: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any']), description: 'Incoming data for script transform' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['script_output', 'any']), description: 'Transformed script output' }),
+    ]),
+  }),
+  hydra_drive: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'brain_context', 'furnace_artifact', 'capability_output', 'script_output']), description: 'Asset content, path, or storage parameters' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'hydra_file', 'hydra_script', 'hydra_media', 'hydra_document']), description: 'Hydra drive asset result' }),
+      Object.freeze({ id: 'repo', direction: 'output', dataTypes: Object.freeze(['hydra_repo', 'repo_ref']), description: 'Repository reference output' }),
+      Object.freeze({ id: 'artifact', direction: 'output', dataTypes: Object.freeze(['hydra_asset', 'hydra_file', 'hydra_folder']), description: 'Stored file or folder artifact' }),
+    ]),
+  }),
+  storage_volume: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'capability_output', 'script_output', 'furnace_artifact']), description: 'Volume operation parameters and payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['storage_object', 'hydra_file', 'any']), description: 'Storage volume operation result' }),
+    ]),
+  }),
+  ferna_furnace: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'hydra_file', 'hydra_script', 'repo_ref', 'brain_context', 'capability_output', 'script_output']), description: 'Build/compute source input' }),
+      Object.freeze({ id: 'repo', direction: 'input', dataTypes: Object.freeze(['hydra_repo', 'repo_ref']), description: 'Repository reference to attach or build' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['furnace_output', 'furnace_artifact', 'repo_ref']), description: 'Furnace build/execution output' }),
+      Object.freeze({ id: 'artifact', direction: 'output', dataTypes: Object.freeze(['furnace_artifact']), description: 'Built deployable artifact reference' }),
+    ]),
+  }),
+  terra_burrow: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['hydra_asset', 'hydra_repo', 'hydra_folder', 'furnace_output', 'furnace_artifact', 'brain_context', 'capability_output']), description: 'Deployment input or runtime action payload' }),
+      Object.freeze({ id: 'artifact', direction: 'input', dataTypes: Object.freeze(['furnace_artifact', 'hydra_repo', 'hydra_folder']), description: 'Deployable repo, folder, or furnace artifact' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['terra_deployment', 'app_url']), description: 'Terra Burrow deployment result' }),
+      Object.freeze({ id: 'url', direction: 'output', dataTypes: Object.freeze(['app_url', 'string']), description: 'Live deployed application URL' }),
+    ]),
+  }),
+  brain_context: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'hydra_asset', 'furnace_output', 'terra_deployment', 'capability_output']), description: 'Context query or memory payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['brain_context', 'context_bundle']), description: 'Retrieved Working Brain context' }),
+    ]),
+  }),
+  neura_brain_context: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'hydra_asset', 'furnace_output', 'terra_deployment', 'capability_output']), description: 'Neura Brain query or memory payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['brain_context', 'context_bundle']), description: 'Neura Brain focal context bundle' }),
+    ]),
+  }),
+  neura_model_rank: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'brain_context', 'capability_output']), description: 'Task criteria for model ranking' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['model_selection', 'object']), description: 'Ranked model selection' }),
+    ]),
+  }),
+  neura_llm_inference: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'brain_context', 'context_bundle', 'model_selection', 'string', 'object']), description: 'Prompt and inference inputs' }),
+      Object.freeze({ id: 'context', direction: 'input', dataTypes: Object.freeze(['brain_context', 'context_bundle', 'string']), description: 'Context bundle injected into prompt' }),
+      Object.freeze({ id: 'model', direction: 'input', dataTypes: Object.freeze(['model_selection', 'string']), description: 'Selected model or ranking output' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['llm_output', 'text', 'object', 'capability_output']), description: 'LLM completion output' }),
+    ]),
+  }),
+  neura_intelligence: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'brain_context', 'context_bundle', 'model_selection', 'string', 'object']), description: 'Composed intelligence inputs' }),
+      Object.freeze({ id: 'context', direction: 'input', dataTypes: Object.freeze(['brain_context', 'context_bundle', 'string']), description: 'Context bundle' }),
+      Object.freeze({ id: 'model', direction: 'input', dataTypes: Object.freeze(['model_selection', 'string']), description: 'Model selection' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['llm_output', 'brain_context', 'object', 'capability_output']), description: 'Composed Brain + LLM intelligence output' }),
+    ]),
+  }),
+  agora_message: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'llm_output', 'terra_deployment', 'furnace_output', 'brain_context', 'capability_output', 'string', 'object']), description: 'Message content or thread payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['agora_message_receipt', 'object']), description: 'Agora messaging receipt' }),
+    ]),
+  }),
+  agora_approval: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object']), description: 'Approval request payload' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['agora_approval_result', 'boolean', 'object']), description: 'Approval status result' }),
+      Object.freeze({ id: 'approved', direction: 'output', dataTypes: Object.freeze(['agora_approval_result', 'any']), description: 'Emitted when approved' }),
+      Object.freeze({ id: 'rejected', direction: 'output', dataTypes: Object.freeze(['agora_approval_result', 'any']), description: 'Emitted when rejected' }),
+    ]),
+  }),
+  work_socket: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object', 'brain_context', 'capability_output']), description: 'WorkSocket operation inputs' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'WorkSocket operation result' }),
+    ]),
+  }),
+  techne_core: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object']), description: 'Techne core operation inputs' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'Techne core operation result' }),
+    ]),
+  }),
+  techne_deployment: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object']), description: 'Deployment inspection inputs' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'Deployment status or list' }),
+    ]),
+  }),
+});
+
+/**
+ * Resolve input and output handles for a workflow node or nodeKind.
+ */
+export function getWorkflowNodeHandles(nodeOrKind, { endpoint = null, adapterRegistry = null } = {}) {
+  const isNodeObj = isObj(nodeOrKind);
+  const kind = isNodeObj ? (nodeOrKind.kind || 'capability_endpoint') : String(nodeOrKind || 'capability_endpoint').trim();
+  const base = WORKFLOW_NODE_HANDLE_SPECS[kind];
+  let inputs = base ? base.inputs.map((h) => ({ ...h, dataTypes: [...h.dataTypes] })) : [
+    { id: 'in', direction: 'input', dataTypes: ['any'], description: 'Default input handle' },
+  ];
+  let outputs = base ? base.outputs.map((h) => ({ ...h, dataTypes: [...h.dataTypes] })) : [
+    { id: 'out', direction: 'output', dataTypes: ['any'], description: 'Default output handle' },
+  ];
+
+  // Merge adapter portSpec if registered
+  if (adapterRegistry && typeof adapterRegistry.getByNodeKind === 'function') {
+    const adapter = adapterRegistry.getByNodeKind(kind);
+    const portSpec = adapter?.portSpec?.[kind] || adapter?.portSpec;
+    if (isObj(portSpec)) {
+      if (Array.isArray(portSpec.accepts) && portSpec.accepts.length > 0 && inputs[0]) {
+        inputs[0].dataTypes = Array.from(new Set([...inputs[0].dataTypes, ...portSpec.accepts]));
+      }
+      if (Array.isArray(portSpec.emits) && portSpec.emits.length > 0 && outputs[0]) {
+        outputs[0].dataTypes = Array.from(new Set([...outputs[0].dataTypes, ...portSpec.emits]));
+      }
+    }
+  }
+
+  // Enrich capability_endpoint with field-level input handles from endpoint inputSchema
+  if (kind === 'capability_endpoint' && isObj(endpoint?.inputSchema?.properties)) {
+    const reqSet = new Set(Array.isArray(endpoint.inputSchema.required) ? endpoint.inputSchema.required : []);
+    for (const [fieldName, fieldSpec] of Object.entries(endpoint.inputSchema.properties)) {
+      if (inputs.some((h) => h.id === fieldName)) continue;
+      const fieldType = typeof fieldSpec?.type === 'string' ? fieldSpec.type : 'any';
+      inputs.push({
+        id: fieldName,
+        direction: 'input',
+        dataTypes: fieldType === 'any' ? ['any'] : [fieldType, 'any'],
+        required: reqSet.has(fieldName),
+        description: typeof fieldSpec?.description === 'string' ? fieldSpec.description.slice(0, 160) : `Input field "${fieldName}"`,
+      });
+    }
+  }
+
+  return { inputs, outputs };
+}
+
+/**
+ * Evaluate compatibility between an output handle's dataTypes and an input handle's dataTypes.
+ */
+export function areHandleTypesCompatible(outputTypes = [], inputTypes = []) {
+  const outSet = new Set(Array.isArray(outputTypes) ? outputTypes : ['any']);
+  const inSet = new Set(Array.isArray(inputTypes) ? inputTypes : ['any']);
+  const exactMatches = [];
+  for (const t of outSet) {
+    if (t !== 'any' && inSet.has(t)) exactMatches.push(t);
+  }
+  if (exactMatches.length > 0) {
+    const domainSpecific = exactMatches.some((t) => !['object', 'string', 'number', 'integer', 'boolean', 'array', 'null', 'capability_output'].includes(t));
+    return {
+      compatible: true,
+      strength: domainSpecific ? 'strong' : 'compatible',
+      score: domainSpecific ? 100 + exactMatches.length * 10 : 70 + exactMatches.length * 5,
+      matchedTypes: exactMatches,
+    };
+  }
+  if (outSet.has('any') || inSet.has('any')) {
+    return {
+      compatible: true,
+      strength: 'wildcard',
+      score: 40,
+      matchedTypes: ['any'],
+    };
+  }
+  return { compatible: false, strength: 'incompatible', score: 0, matchedTypes: [] };
+}
+
+/**
+ * Parse workflow run-history duration parameter.
+ * Default: 5 minutes. Maximum: 30 days.
+ */
+export function parseWorkflowHistoryDuration({
+  duration = null,
+  durationMinutes = null,
+  durationSeconds = null,
+  durationHours = null,
+  durationDays = null,
+} = {}) {
+  const hasExplicit =
+    (typeof duration === 'string' && duration.trim() !== '') ||
+    (durationMinutes !== null && durationMinutes !== undefined) ||
+    (durationSeconds !== null && durationSeconds !== undefined) ||
+    (durationHours !== null && durationHours !== undefined) ||
+    (durationDays !== null && durationDays !== undefined);
+
+  if (!hasExplicit) {
+    return {
+      duration: `${DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES}m`,
+      durationMs: DEFAULT_WORKFLOW_RUN_HISTORY_MS,
+      defaultApplied: true,
+      maxDurationDays: MAX_WORKFLOW_RUN_HISTORY_DAYS,
+    };
+  }
+
+  let ms = null;
+  let normalizedLabel = null;
+
+  if (typeof duration === 'string' && duration.trim() !== '') {
+    const raw = duration.trim().toLowerCase();
+    const match = raw.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/);
+    if (!match) {
+      const err = new Error(`INVALID_DURATION: Invalid history duration "${duration}". Use formats like "5m", "30m", "2h", "7d", or "30d" (max 30 days).`);
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    const amount = Number(match[1]);
+    const unit = match[2];
+    if (!Number.isFinite(amount) || amount <= 0) {
+      const err = new Error('INVALID_DURATION: History duration must be greater than 0.');
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    if (unit.startsWith('s')) {
+      ms = Math.round(amount * 1000);
+      normalizedLabel = `${amount}s`;
+    } else if (unit.startsWith('m')) {
+      ms = Math.round(amount * 60 * 1000);
+      normalizedLabel = `${amount}m`;
+    } else if (unit.startsWith('h')) {
+      ms = Math.round(amount * 60 * 60 * 1000);
+      normalizedLabel = `${amount}h`;
+    } else {
+      ms = Math.round(amount * 24 * 60 * 60 * 1000);
+      normalizedLabel = `${amount}d`;
+    }
+  } else if (durationDays !== null && durationDays !== undefined) {
+    const v = Number(durationDays);
+    if (!Number.isFinite(v) || v <= 0) {
+      const err = new Error('INVALID_DURATION: durationDays must be a positive number.');
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    ms = Math.round(v * 24 * 60 * 60 * 1000);
+    normalizedLabel = `${v}d`;
+  } else if (durationHours !== null && durationHours !== undefined) {
+    const v = Number(durationHours);
+    if (!Number.isFinite(v) || v <= 0) {
+      const err = new Error('INVALID_DURATION: durationHours must be a positive number.');
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    ms = Math.round(v * 60 * 60 * 1000);
+    normalizedLabel = `${v}h`;
+  } else if (durationMinutes !== null && durationMinutes !== undefined) {
+    const v = Number(durationMinutes);
+    if (!Number.isFinite(v) || v <= 0) {
+      const err = new Error('INVALID_DURATION: durationMinutes must be a positive number.');
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    ms = Math.round(v * 60 * 1000);
+    normalizedLabel = `${v}m`;
+  } else if (durationSeconds !== null && durationSeconds !== undefined) {
+    const v = Number(durationSeconds);
+    if (!Number.isFinite(v) || v <= 0) {
+      const err = new Error('INVALID_DURATION: durationSeconds must be a positive number.');
+      err.code = 'INVALID_DURATION';
+      throw err;
+    }
+    ms = Math.round(v * 1000);
+    normalizedLabel = `${v}s`;
+  }
+
+  if (!Number.isFinite(ms) || ms < 1000) {
+    const err = new Error('INVALID_DURATION: History duration must be at least 1 second.');
+    err.code = 'INVALID_DURATION';
+    throw err;
+  }
+  if (ms > MAX_WORKFLOW_RUN_HISTORY_MS) {
+    const err = new Error(`DURATION_EXCEEDS_MAX: History duration cannot exceed ${MAX_WORKFLOW_RUN_HISTORY_DAYS} days (${MAX_WORKFLOW_RUN_HISTORY_MINUTES} minutes).`);
+    err.code = 'DURATION_EXCEEDS_MAX';
+    throw err;
+  }
+
+  return {
+    duration: normalizedLabel,
+    durationMs: ms,
+    defaultApplied: false,
+    maxDurationDays: MAX_WORKFLOW_RUN_HISTORY_DAYS,
   };
 }
