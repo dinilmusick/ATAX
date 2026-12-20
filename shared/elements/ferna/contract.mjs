@@ -1,15 +1,35 @@
+import {
+  GRAVITY_HARD_EXCLUSIONS,
+  GRAVITY_RETENTION_PROTECTIONS,
+  resolveGravityRoutingProfile,
+} from '../../gravity-policy.mjs';
+
 export const FERNA_SHARD_CATEGORIES = Object.freeze(['ci', 'container', 'worker']);
+
+export const FERNA_GRAVITY_ROUTING_POLICY = Object.freeze({
+  engine: 'gravity',
+  domain: 'ferna_furnace',
+  element: 'ferna',
+  unitName: 'Furnace',
+  hardExclusions: GRAVITY_HARD_EXCLUSIONS,
+  retentionProtections: GRAVITY_RETENTION_PROTECTIONS,
+  profile: resolveGravityRoutingProfile('ferna_furnace').profile,
+});
 
 export const FERNA_FMRL_POLICY = Object.freeze({
   element: 'ferna',
   unitName: 'Furnace',
+  routingEngine: 'gravity',
   fmrlIncludedInFurnace: true,
+  fmrlRetiredAsGeneralRouter: true,
+  fmrlRequiresExplicitUserApproval: true,
+  fmrlStronglyFencedFurnaceFallbackOnly: true,
   disposablePublicBridgePolicy: 'last_resort_only',
   disposablePublicRepoLastDitchOnly: true,
-  fmrlPoolMinRetentionDays: 7,
-  fmrlPoolMinRetentionHours: 168,
-  fmrlPoolMinPrRunsBeforeDelete: 2000,
-  fmrlPoolLifecycleStrategy: 'retain_min_7d_and_2000_pr_runs',
+  fmrlPoolMinRetentionDays: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinRetentionDays,
+  fmrlPoolMinRetentionHours: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinRetentionHours,
+  fmrlPoolMinPrRunsBeforeDelete: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinPrRunsBeforeDelete,
+  fmrlPoolLifecycleStrategy: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolLifecycleStrategy,
   preferredCiProviders: Object.freeze(['buildkite', 'circleci', 'github_actions', 'gitlab_ci']),
   ciPreferenceOrder: Object.freeze([
     'local_runtime',
@@ -20,10 +40,10 @@ export const FERNA_FMRL_POLICY = Object.freeze({
     'github_actions_direct',
     'fmrl_disposable_public_bridge',
   ]),
-  codespaceMinDeleteAgeDays: 3,
-  codespaceMinDeleteAgeHours: 72,
-  codespaceMinDeleteAgeMinutes: 4320,
-  codespaceLifecycleStrategy: 'stop_after_work_delete_after_72h',
+  codespaceMinDeleteAgeDays: GRAVITY_RETENTION_PROTECTIONS.codespaceMinDeleteAgeDays,
+  codespaceMinDeleteAgeHours: GRAVITY_RETENTION_PROTECTIONS.codespaceMinDeleteAgeHours,
+  codespaceMinDeleteAgeMinutes: GRAVITY_RETENTION_PROTECTIONS.codespaceMinDeleteAgeMinutes,
+  codespaceLifecycleStrategy: GRAVITY_RETENTION_PROTECTIONS.codespaceLifecycleStrategy,
 });
 
 export const FERNA_FURNACE_STATUSES = Object.freeze([
@@ -86,17 +106,20 @@ export const FERNA_PROVIDER_CATALOG = Object.freeze({
   }),
   fmrl_bridge: Object.freeze({
     id: 'fmrl_bridge',
-    label: 'FMRL Public CI Bridge (Last Resort)',
+    label: 'FMRL Public CI Bridge (Explicit User-Approved Last Resort)',
     category: 'ci',
     vaultProviders: Object.freeze(['github']),
     defaultUnit: 'runs',
     supportsDualUse: false,
     lastResortOnly: true,
+    retiredAsGeneralRouter: true,
+    requiresExplicitUserApproval: true,
+    fencedToFurnaceOnly: true,
     preferenceRank: 999,
     minRetentionDays: 7,
     minRetentionHours: 168,
     minPrRunsBeforeDelete: 2000,
-    description: 'Last-ditch public FMRL-* CI bridge inside Furnace. Lowest preference — only use after ATAX Remote Buildkite agents, CircleCI, Buildkite cloud, and direct GitHub Actions across all accounts are exhausted. Retained for at least 7 days AND 2,000 PR runs before deletion.',
+    description: 'Retired as a general router; retained strictly as an explicitly user-approved, strongly fenced last-resort public FMRL-* CI bridge inside Ferna Furnaces. Only permitted after all eligible Gravity-routed CI providers across all accounts are exhausted. Retained for at least 7 days AND 2,000 PR runs before deletion.',
   }),
   docker: Object.freeze({
     id: 'docker',
@@ -304,3 +327,45 @@ export function validateFernaFurnaceNode(node) {
   }
   return { valid: errors.length === 0, errors };
 }
+
+export const FERNA_DEV_CAPABILITY_PATTERNS = Object.freeze([
+  /\bferna\b/,
+  /\bfurnace\b/,
+  /\bbuildkite\b/,
+  /\bcircleci\b/,
+  /\bgitlab[-_\s]?ci\b/,
+  /\bcodespaces?\b/,
+  /\bgithub[-_\s]?(?:actions|ci|repo|pr|branch|pull[-_\s]?request|commit|code)\b/,
+  /\b(?:ci[-_/\s]?cd|continuous[-_\s]?integration)\b/,
+  /\b(?:dev[-_\s]?env|development[-_\s]?environment|software[-_\s]?dev(?:elopment)?|code[-_\s]?build|compile|linter|typecheck|unit[-_\s]?test|repo[-_\s]?tool|skipo)\b/,
+  /\batax_(?:ferna|ci|buildkite|github_(?:branch|file|pull_request|commit|codespace|workflow|check_runs|job_logs)|compute_local)\b/,
+]);
+
+/**
+ * Classifies whether a stock or user-defined capability (skills, scripts,
+ * repositories, CI, build/compile/test tooling) belongs under Ferna-category
+ * Workflow nodes.
+ */
+export function isSoftwareDevelopmentCapability(capability) {
+  if (!capability || typeof capability !== 'object') return false;
+  const slug = String(capability.slug || capability.id || '').toLowerCase();
+  const name = String(capability.name || '').toLowerCase();
+  const description = String(capability.description || '').toLowerCase();
+  const category = String(capability.moduleCategory || capability.workflowModuleCategory || '').toLowerCase();
+  if (category === 'ferna') return true;
+  if (['agora', 'neura', 'hydra', 'terra'].includes(category)) return false;
+
+  const haystack = `${slug} ${name} ${description}`;
+  if (FERNA_DEV_CAPABILITY_PATTERNS.some((re) => re.test(haystack))) {
+    return true;
+  }
+  const hasRepos = Array.isArray(capability.repos) && capability.repos.length > 0;
+  const hasScripts = Array.isArray(capability.scripts) && capability.scripts.length > 0;
+  const hasEndpoints = Array.isArray(capability.endpoints) && capability.endpoints.length > 0;
+  const hasMcp = Array.isArray(capability.mcpServers) && capability.mcpServers.length > 0;
+  if ((hasRepos || hasScripts) && !hasEndpoints && !hasMcp) {
+    return true;
+  }
+  return false;
+}
+
