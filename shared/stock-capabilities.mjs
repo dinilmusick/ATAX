@@ -7,6 +7,7 @@
  * the existing native operation adapters internally without duplication.
  */
 import { ATAX_MODULES, ATAX_EXCLUDED_MCP_TOOLS } from './atax-module-registry.mjs';
+import { isSoftwareDevelopmentCapability } from './elements/ferna/contract.mjs';
 
 export const DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS = Object.freeze([
   'atax_capability_endpoint_invoke',
@@ -187,9 +188,22 @@ export function buildEndpointConnectorPreference(tool) {
   };
 }
 
+export function inferWorkflowModuleCategoryForTool(tool) {
+  const name = String(tool?.name || tool?.id || '').toLowerCase();
+  if (name.startsWith('atax_terra_') || name.includes('burrow')) return 'terra';
+  if (name.startsWith('atax_hydra_') || name.includes('hydrive')) return 'hydra';
+  if (name.startsWith('atax_brain_') || name.startsWith('atax_context_') || name.startsWith('atax_intelligence_') || name.startsWith('atax_inference_')) return 'neura';
+  if (name.startsWith('atax_compute_remote_message_') || name.includes('agora')) return 'agora';
+  if (isSoftwareDevelopmentCapability({ id: name, slug: name, name, description: tool?.description || '' })) {
+    return 'ferna';
+  }
+  return 'techne';
+}
+
 function normalizeEndpointFromTool(tool, capabilityId, capabilitySlug) {
   const accountRouting = buildEndpointAccountRouting(tool);
   const connectorPreference = buildEndpointConnectorPreference(tool);
+  const workflowModuleCategory = inferWorkflowModuleCategoryForTool(tool);
   const discoveryKeywords = Array.isArray(tool.discoveryKeywords)
     ? tool.discoveryKeywords.map((kw) => String(kw).trim().toLowerCase()).filter(Boolean)
     : [];
@@ -201,6 +215,7 @@ function normalizeEndpointFromTool(tool, capabilityId, capabilitySlug) {
     capabilityId,
     capabilitySlug,
     category: 'stock',
+    workflowModuleCategory,
     name: tool.name,
     description: String(tool.description || tool.name).slice(0, 360),
     scope: tool.scope || 'atax:read',
