@@ -2217,17 +2217,30 @@ export function createCapabilityWorkflowService({
                 workload_type: nodeInput?.workloadType || 'ci_standard',
                 required_capabilities: nodeInput?.requiredCapabilities || ['node', 'npm'],
                 source_account: accountAlias,
-                fmrl_account: accountAlias,
                 runner_os: nodeInput?.runnerOs || 'ubuntu-latest',
                 ci_mode: nodeInput?.ciMode || 'direct',
                 force_fmrl: nodeInput?.forceFmrl === true,
+                interactive_client: nodeInput?.interactiveClient === true,
+                ...(nodeInput?.fmrlAuthorization || nodeInput?.fmrl_authorization
+                  ? { fmrl_authorization: nodeInput.fmrlAuthorization || nodeInput.fmrl_authorization }
+                  : {}),
                 command,
               });
               const ciExecution = orchestration?.ciExecution || orchestration?.result?.ciExecution || null;
               if (!ciExecution || ciExecution.ok !== true) {
-                const err = new Error(ciExecution?.error || ciExecution?.reason || 'ATAX CI allocator could not dispatch the Ferna build.');
-                err.code = 'FERNA_CI_DISPATCH_FAILED';
-                err.details = { tier: ciExecution?.tier || null, attempts: ciExecution?.attempts || [] };
+                const err = new Error(ciExecution?.reason || ciExecution?.error || 'ATAX CI allocator could not dispatch the Ferna build.');
+                err.code = ciExecution?.requiresUserDecision
+                  ? (ciExecution?.error || 'FMRL_AUTHORIZATION_REQUIRED')
+                  : (ciExecution?.error || 'FERNA_CI_DISPATCH_FAILED');
+                err.details = {
+                  tier: ciExecution?.tier || null,
+                  fmrlStatus: ciExecution?.fmrlStatus || null,
+                  requiresUserDecision: Boolean(ciExecution?.requiresUserDecision),
+                  fmrlPrompt: ciExecution?.fmrlPrompt || null,
+                  eligibleFmrlHostAccounts: ciExecution?.eligibleFmrlHostAccounts || [],
+                  fmrlAuthorization: ciExecution?.fmrlAuthorization || null,
+                  attempts: ciExecution?.attempts || [],
+                };
                 throw err;
               }
               const execution = ciExecution.execution || {};
