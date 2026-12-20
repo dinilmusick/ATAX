@@ -18,6 +18,11 @@ import {
   createAtaxGravityProfileRegistry,
   evaluateGravityHardExclusions,
 } from '../../shared/gravity-policy.mjs';
+import {
+  FMRL_STATUS,
+  validateFmrlAuthorization,
+  normalizeAccountAlias,
+} from './fmrl-authorization.mjs';
 
 export {
   GRAVITY_CONTRACT_VERSION,
@@ -641,6 +646,9 @@ function executionProviderForTier(tier, provider) {
 export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now()) {
   const evaluatedAt = new Date(nowMs).toISOString();
   const visibility = request.visibility || 'private';
+  const fmrlAuthorizationInput = request.fmrlAuthorization || request.fmrl_authorization || null;
+  const interactiveClient = request.interactiveClient !== false && request.interactive_client !== false;
+  const requestedSourceAccount = request.sourceAccount || request.source_account || null;
 
   // Canonical Gravity hard exclusion: repo-host CI & FMRL must NEVER be used for general Techne workflow compute.
   if (request.isGeneralTechneCompute === true) {
@@ -655,6 +663,8 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       tier: 'NONE_ELIGIBLE',
       execution_mode: 'blocked',
       ci_execution_provider: 'none',
+      fmrl_status: FMRL_STATUS.FMRL_AUTHORIZATION_REJECTED,
+      requires_user_decision: false,
       fmrl_workspace_account: null,
       selected: null,
       ranked_candidates: [],
@@ -666,8 +676,147 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     };
   }
 
-  // Explicit account override by user
-  if (request.explicitAccount && !request.forceFmrl) {
+  // Helper to gate any FMRL route through the canonical two-stage authorization boundary.
+  const evaluateAuthorizedFmrlRoute = (eligibleFmrlCandidates, allCandidates) => {
+    const fmrlAtaxGate = evaluateGravityHardExclusions({
+      domain: 'ferna_furnace',
+      provider: 'fmrl_disposable_public_bridge',
+      furnaceContext: true,
+      userApprovedFmrlFallback: Boolean(
+        fmrlAuthorizationInput &&
+          (String(fmrlAuthorizationInput.decision || '').trim().toLowerCase() === 'approved' ||
+            fmrlAuthorizationInput.approved === true)
+      ),
+      primaryProvidersExhausted: true,
+      repository: String(request.repository || ''),
+    });
+    if (fmrlAtaxGate.code === 'FMRL_FORBIDDEN_FOR_ATAX_REPO') {
+      return {
+        tier: 'NONE_ELIGIBLE',
+        execution_mode: 'blocked',
+        ci_execution_provider: 'none',
+        fmrl_status: FMRL_STATUS.FMRL_AUTHORIZATION_REJECTED,
+        requires_user_decision: false,
+        fmrl_workspace_account: null,
+        selected: null,
+        ranked_candidates: [],
+        candidates: allCandidates,
+        fmrl_used: false,
+        hard_exclusion_code: fmrlAtaxGate.code,
+        reason: fmrlAtaxGate.reason,
+        evaluatedAt,
+      };
+    }
+
+    if (!Array.isArray(eligibleFmrlCandidates) || eligibleFmrlCandidates.length === 0) {
+      return {
+        tier: 'NONE_ELIGIBLE',
+        execution_mode: 'blocked',
+        ci_execution_provider: 'none',
+        fmrl_status: FMRL_STATUS.FMRL_AUTHORIZATION_REJECTED,
+        requires_user_decision: false,
+        fmrl_workspace_account: null,
+        selected: null,
+        ranked_candidates: [],
+        candidates: allCandidates,
+        fmrl_used: false,
+        reason: 'No eligible local, external CI, GitHub Actions, or FMRL controller account available.',
+        evaluatedAt,
+      };
+    }
+
+    const authCheck = validateFmrlAuthorization({
+      workload: request,
+      authorization: fmrlAuthorizationInput,
+      eligibleHostAccounts: eligibleFmrlCandidates,
+      sourceAccount: requestedSourceAccount,
+      requiresSourceAccountAuthorization: Boolean(request.requiresSourceAccountAuthorization),
+      interactiveClient,
+      nowMs,
+      consumeNonce: false,
+      enforceDispatchPreflight: false,
+      ...(request.replayRegistry ? { replayRegistry: request.replayRegistry } : {}),
+    });
+
+    if (!authCheck.permitted) {
+      return {
+        tier: 'D_FMRL_LAST_RESORT',
+        execution_mode: authCheck.requires_user_decision ? 'fmrl_authorization_required' : 'blocked',
+        ci_execution_provider: 'none',
+        fmrl_status: authCheck.status,
+        fmrl_authorization: authCheck,
+        requires_user_decision: authCheck.requires_user_decision,
+        fmrl_prompt: authCheck.prompt,
+        eligible_fmrl_host_accounts: authCheck.eligible_fmrl_host_accounts,
+        fmrl_workspace_account: null,
+        selected: null,
+        ranked_candidates: [],
+        candidates: allCandidates,
+        fmrl_used: false,
+        reason: authCheck.reason,
+        evaluatedAt,
+      };
+    }
+
+    const sel = eligibleFmrlCandidates.find(
+      (c) => normalizeAccountAlias(c.alias) === authCheck.selected_host_account
+    );
+    if (!sel) {
+      return {
+        tier: 'NONE_ELIGIBLE',
+        execution_mode: 'blocked',
+        ci_execution_provider: 'none',
+        fmrl_status: FMRL_STATUS.FMRL_AUTHORIZATION_REJECTED,
+        fmrl_authorization: authCheck,
+        requires_user_decision: false,
+        fmrl_workspace_account: null,
+        selected: null,
+        ranked_candidates: [],
+        candidates: allCandidates,
+        fmrl_used: false,
+        reason: `Explicitly selected FMRL host account ${authCheck.selected_host_account} is no longer eligible.`,
+        evaluatedAt,
+      };
+    }
+
+    const fmrlCandidate = {
+      ...sel,
+      tier: 'D_FMRL_LAST_RESORT',
+      execution_mode: 'fmrl_disposable_public_bridge',
+    };
+    return {
+      tier: 'D_FMRL_LAST_RESORT',
+      execution_mode: 'fmrl_disposable_public_bridge',
+      ci_execution_provider: 'fmrl_disposable_workspace',
+      fmrl_status: FMRL_STATUS.FMRL_DISPATCH_PERMITTED,
+      fmrl_authorization: authCheck,
+      requires_user_decision: false,
+      service_tier: sel.service_tier || 'abundant_ci',
+      gross_provider_pool: sel.gross_provider_pool || null,
+      cloud_first_applied: true,
+      local_compute_minimized: true,
+      fmrl_workspace_account: {
+        provider: 'github',
+        alias: sel.alias,
+        identity: sel.identity ?? null,
+        account_id: sel.accountId ?? null,
+      },
+      selected: {
+        ...sel,
+        capability: 'ci_cd',
+        reason: `Tier D (LAST-DITCH EFFORT / EXPLICITLY AUTHORIZED): all local, external CI, and direct GitHub Actions options unavailable or exhausted; routing via disposable FMRL-* public bridge on explicitly selected GitHub host account ${sel.alias}.`,
+      },
+      // Only the single explicitly selected host account — never rotate or substitute another FMRL account.
+      ranked_candidates: [fmrlCandidate],
+      candidates: allCandidates,
+      fmrl_used: true,
+      reason: `Tier D (LAST-DITCH EFFORT / EXPLICITLY AUTHORIZED) permitted on host account ${sel.alias}.`,
+      evaluatedAt,
+    };
+  };
+
+  // Explicit account override by user (still enforces FMRL authorization when targeting FMRL)
+  if (request.explicitAccount) {
     const reqProvider = String(request.explicitAccount.provider || '').toLowerCase();
     const forbidDirectPrivate = request.allowDirectPrivateGithubActions === false;
     const isPrivateGithubFmrl = reqProvider === 'github' && visibility === 'private' && (forbidDirectPrivate || request.useFmrlForGithubPrivate === true);
@@ -685,18 +834,21 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     if (explicitResult.selected) {
       const sel = explicitResult.selected;
       const isFmrl = sel.provider === 'github' && visibility === 'private' && isPrivateGithubFmrl && request.useFmrlForGithubPrivate !== false;
-      const tier = isFmrl ? 'D_FMRL_LAST_RESORT' : sel.provider === 'github' ? 'C_GITHUB_ACTIONS' : 'B_EXTERNAL_CI';
+      if (isFmrl) {
+        return evaluateAuthorizedFmrlRoute([sel], explicitResult.candidates);
+      }
+      const tier = sel.provider === 'github' ? 'C_GITHUB_ACTIONS' : 'B_EXTERNAL_CI';
       return {
         tier,
-        execution_mode: isFmrl ? 'fmrl_disposable_public_bridge' : `${sel.provider}_native_or_integrated`,
+        execution_mode: `${sel.provider}_native_or_integrated`,
         ci_execution_provider: executionProviderForTier(tier, sel.provider),
-        fmrl_workspace_account: isFmrl
-          ? { provider: 'github', alias: sel.alias, identity: sel.identity ?? null, account_id: sel.accountId ?? null }
-          : null,
+        fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+        requires_user_decision: false,
+        fmrl_workspace_account: null,
         selected: sel,
-        ranked_candidates: [{ ...sel, tier, execution_mode: isFmrl ? 'fmrl_disposable_public_bridge' : `${sel.provider}_native_or_integrated` }],
+        ranked_candidates: [{ ...sel, tier, execution_mode: `${sel.provider}_native_or_integrated` }],
         candidates: explicitResult.candidates,
-        fmrl_used: isFmrl,
+        fmrl_used: false,
         reason: `Explicitly requested account ${sel.provider}:${sel.alias} selected (${sel.reason}).`,
         evaluatedAt,
       };
@@ -705,6 +857,8 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       tier: 'NONE_ELIGIBLE',
       execution_mode: 'blocked',
       ci_execution_provider: 'none',
+      fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      requires_user_decision: false,
       fmrl_workspace_account: null,
       selected: null,
       ranked_candidates: [],
@@ -715,10 +869,9 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     };
   }
 
-  // Tier A: Local agent runtime
+  // Tier A: Local agent runtime (forceFmrl NEVER skips eligible non-FMRL tiers)
   if (
     !request.requireRemoteEvidence &&
-    !request.forceFmrl &&
     request.localRuntimeAvailable &&
     request.localRuntimeAuthorized &&
     request.localRuntimeSufficient !== false
@@ -727,6 +880,8 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       tier: 'A_LOCAL_RUNTIME',
       execution_mode: 'local_agent_container',
       ci_execution_provider: 'local_runtime',
+      fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      requires_user_decision: false,
       fmrl_workspace_account: null,
       selected: {
         provider: 'local_runtime',
@@ -763,8 +918,6 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   );
 
   // Tier C: GitHub Actions directly across eligible accounts BEFORE disposable public FMRL bridge.
-  // Creating/cloning/deleting public FMRL-* repos risks GitHub account flags, so direct GitHub Actions
-  // is allowed by default for private repos unless explicitly disabled (allowDirectPrivateGithubActions === false).
   const githubAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
   const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions !== false;
   const repoOwner = typeof request.repository === 'string' && request.repository.includes('/')
@@ -773,7 +926,7 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   const normOwnerKey = (v) => String(v || '').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]/g, '');
   const repoOwnerNorm = normOwnerKey(repoOwner);
   let githubEval = { selected: null, candidates: [] };
-  if (!request.forceFmrl && directGithubAllowed && githubAccounts.length > 0) {
+  if (directGithubAllowed && githubAccounts.length > 0) {
     githubEval = selectBestAccountForCapability(
       githubAccounts,
       'ci_cd',
@@ -806,37 +959,11 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     }
   }
 
-  // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
-  // Strictly forbidden for dinilmusick/ATAX via canonical Gravity hard exclusions.
-  const fmrlAtaxGate = evaluateGravityHardExclusions({
-    domain: 'ferna_furnace',
-    provider: 'fmrl_disposable_public_bridge',
-    furnaceContext: true,
-    userApprovedFmrlFallback: true,
-    primaryProvidersExhausted: true,
-    repository: String(request.repository || ''),
-  });
-  let fmrlEval = { selected: null, candidates: [] };
-  if ((visibility === 'private' || request.forceFmrl) && fmrlAtaxGate.code !== 'FMRL_FORBIDDEN_FOR_ATAX_REPO') {
-    const fmrlAccountAlias =
-      typeof request.fmrlAccount === 'string'
-        ? request.fmrlAccount.trim().toUpperCase()
-        : String(request.fmrlAccount?.alias || '').trim().toUpperCase();
-    const fmrlAccounts = fmrlAccountAlias
-      ? githubAccounts.filter((a) => a.alias.toUpperCase() === fmrlAccountAlias)
-      : githubAccounts;
-    fmrlEval = selectBestAccountForCapability(
-      fmrlAccounts,
-      'ci_cd',
-      { ...request, allowFmrl: true, mode: 'fmrl' },
-      nowMs
-    );
-  }
-
-  // Build ordered failover list strictly respecting B -> C -> D
-  const rankedCandidates = [
+  // Non-FMRL failover queue strictly contains ONLY Tier B and Tier C candidates.
+  // D_FMRL_LAST_RESORT is NEVER appended to automatic failover queues.
+  const nonFmrlRankedCandidates = [
     ...externalEval.candidates
-      .filter((c) => !request.forceFmrl && c.eligible && c.weight > 0)
+      .filter((c) => c.eligible && c.weight > 0)
       .map((c) => ({
         ...c,
         tier: 'B_EXTERNAL_CI',
@@ -846,35 +973,30 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
             : `${c.provider}_ci`,
       })),
     ...githubEval.candidates
-      .filter((c) => !request.forceFmrl && c.eligible && c.weight > 0)
+      .filter((c) => c.eligible && c.weight > 0)
       .map((c) => ({
         ...c,
         tier: 'C_GITHUB_ACTIONS',
         execution_mode: 'github_actions_direct',
       })),
-    ...fmrlEval.candidates
-      .filter((c) => c.eligible && c.weight > 0 && c.contract?.supports_fmrl_controller !== false)
-      .map((c) => ({
-        ...c,
-        tier: 'D_FMRL_LAST_RESORT',
-        execution_mode: 'fmrl_disposable_public_bridge',
-      })),
   ];
 
-  if (!request.forceFmrl && externalEval.selected && externalEval.selected.weight > 0) {
+  if (externalEval.selected && externalEval.selected.weight > 0) {
     const sel = externalEval.selected;
     const isMirrorMode = sel.provider === 'gitlab' && sel.contract?.external_repo_mode === 'lightweight_pull_mirror_project';
     return {
       tier: 'B_EXTERNAL_CI',
       execution_mode: isMirrorMode ? 'gitlab_premium_lightweight_pull_mirror_ci' : `${sel.provider}_ci`,
       ci_execution_provider: sel.provider,
+      fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      requires_user_decision: false,
       service_tier: sel.service_tier || resolveServiceTier(sel.provider, 'ci_cd'),
       gross_provider_pool: sel.gross_provider_pool || null,
       cloud_first_applied: true,
       local_compute_minimized: true,
       fmrl_workspace_account: null,
       selected: sel,
-      ranked_candidates: rankedCandidates,
+      ranked_candidates: nonFmrlRankedCandidates,
       candidates: [...externalEval.candidates, ...githubEval.candidates],
       fmrl_used: false,
       reason: `Tier B selected: external CI ${sel.provider}:${sel.alias} evaluated ahead of FMRL (${sel.reason}).`,
@@ -882,19 +1004,21 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     };
   }
 
-  if (!request.forceFmrl && directGithubAllowed && githubEval.selected && githubEval.selected.weight > 0) {
+  if (directGithubAllowed && githubEval.selected && githubEval.selected.weight > 0) {
     const sel = githubEval.selected;
     return {
       tier: 'C_GITHUB_ACTIONS',
       execution_mode: 'github_actions_direct',
       ci_execution_provider: 'github_actions',
+      fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      requires_user_decision: false,
       service_tier: sel.service_tier || 'abundant_ci',
       gross_provider_pool: sel.gross_provider_pool || null,
       cloud_first_applied: true,
       local_compute_minimized: true,
       fmrl_workspace_account: null,
       selected: sel,
-      ranked_candidates: rankedCandidates,
+      ranked_candidates: nonFmrlRankedCandidates,
       candidates: [...externalEval.candidates, ...githubEval.candidates],
       fmrl_used: false,
       reason: `Tier C selected: GitHub Actions ${sel.provider}:${sel.alias} (${visibility} repo, no eligible external CI preferred).`,
@@ -902,54 +1026,28 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     };
   }
 
+  // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
+  // Reached ONLY when all eligible Tier A, Tier B, and Tier C routes are unavailable/exhausted.
   if (visibility === 'private' || request.forceFmrl) {
+    const fmrlEval = selectBestAccountForCapability(
+      githubAccounts,
+      'ci_cd',
+      { ...request, allowFmrl: true, mode: 'fmrl' },
+      nowMs
+    );
+    const eligibleFmrlCandidates = fmrlEval.candidates.filter(
+      (c) => c.eligible && c.weight > 0 && c.contract?.supports_fmrl_controller !== false
+    );
     const allCandidates = [...externalEval.candidates, ...githubEval.candidates, ...fmrlEval.candidates];
-    if (fmrlEval.selected && fmrlEval.selected.contract?.supports_fmrl_controller !== false) {
-      const sel = fmrlEval.selected;
-      return {
-        tier: 'D_FMRL_LAST_RESORT',
-        execution_mode: 'fmrl_disposable_public_bridge',
-        ci_execution_provider: 'fmrl_disposable_workspace',
-        service_tier: sel.service_tier || 'abundant_ci',
-        gross_provider_pool: sel.gross_provider_pool || null,
-        cloud_first_applied: true,
-        local_compute_minimized: true,
-        fmrl_workspace_account: {
-          provider: 'github',
-          alias: sel.alias,
-          identity: sel.identity ?? null,
-          account_id: sel.accountId ?? null,
-        },
-        selected: {
-          ...sel,
-          capability: 'ci_cd',
-          reason: `Tier D (LAST-DITCH EFFORT / LOWEST PREFERENCE): all local, external CI, and direct GitHub Actions options unavailable or exhausted; routing via disposable FMRL-* public bridge on GitHub ${sel.alias} with mandatory 404 teardown verification.`,
-        },
-        ranked_candidates: rankedCandidates,
-        candidates: allCandidates,
-        fmrl_used: true,
-        reason: 'Tier D (LAST-DITCH EFFORT / LOWEST PREFERENCE) selected: no eligible Tier A (local), Tier B (external CI), or Tier C (direct GitHub Actions) candidate available.',
-        evaluatedAt,
-      };
-    }
-    return {
-      tier: 'NONE_ELIGIBLE',
-      execution_mode: 'blocked',
-      ci_execution_provider: 'none',
-      fmrl_workspace_account: null,
-      selected: null,
-      ranked_candidates: [],
-      candidates: allCandidates,
-      fmrl_used: false,
-      reason: 'No eligible local, external CI, GitHub Actions, or FMRL controller account available.',
-      evaluatedAt,
-    };
+    return evaluateAuthorizedFmrlRoute(eligibleFmrlCandidates, allCandidates);
   }
 
   return {
     tier: 'NONE_ELIGIBLE',
     execution_mode: 'blocked',
     ci_execution_provider: 'none',
+    fmrl_status: FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+    requires_user_decision: false,
     fmrl_workspace_account: null,
     selected: null,
     ranked_candidates: [],
