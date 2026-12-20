@@ -19,7 +19,11 @@ export const FERNA_CI_ROUTING_ORDER = Object.freeze([
   'buildkite_remote_agent',
   'circleci',
   'buildkite_cloud',
+  'semaphore',
+  'appveyor',
+  'azure_devops',
   'gitlab_ci',
+  'gitea_actions',
   'github_actions_direct',
   'fmrl_disposable_public_bridge',
 ]);
@@ -241,7 +245,11 @@ export function selectFernaCiTarget({
   const eligible = (Array.isArray(ciAccounts) ? ciAccounts : []).filter(isAccountEligible);
   const bkAccounts = eligible.filter((a) => a.provider === 'buildkite');
   const cciAccounts = eligible.filter((a) => a.provider === 'circleci');
+  const semAccounts = eligible.filter((a) => a.provider === 'semaphore');
+  const avAccounts = eligible.filter((a) => a.provider === 'appveyor');
+  const azAccounts = eligible.filter((a) => a.provider === 'azure_devops');
   const glAccounts = eligible.filter((a) => a.provider === 'gitlab');
+  const giteaAccounts = eligible.filter((a) => a.provider === 'gitea');
   const ghAccounts = eligible.filter((a) => a.provider === 'github');
   const onlineBkWorkers = (Array.isArray(remoteWorkers) ? remoteWorkers : []).filter(isOnlineBuildkiteRemoteWorker);
 
@@ -286,6 +294,62 @@ export function selectFernaCiTarget({
       lastDitchFallback: false,
       fmrlApprovalRequired: false,
       reason: 'Gravity selected Buildkite free-tier/cloud CI ahead of direct GitHub Actions and fenced FMRL fallback.',
+    };
+  }
+
+  if (semAccounts.length > 0) {
+    return {
+      tier: 'B_EXTERNAL_CI_SEMAPHORE',
+      routingEngine: 'gravity',
+      provider: 'semaphore',
+      account: semAccounts[0],
+      remoteWorker: null,
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected Semaphore CI ahead of direct GitHub Actions and fenced FMRL fallback.',
+    };
+  }
+
+  if (avAccounts.length > 0) {
+    return {
+      tier: 'B_EXTERNAL_CI_APPVEYOR',
+      routingEngine: 'gravity',
+      provider: 'appveyor',
+      account: avAccounts[0],
+      remoteWorker: null,
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected AppVeyor CI ahead of direct GitHub Actions and fenced FMRL fallback.',
+    };
+  }
+
+  if (azAccounts.length > 0) {
+    return {
+      tier: 'B_EXTERNAL_CI_AZURE_DEVOPS',
+      routingEngine: 'gravity',
+      provider: 'azure_devops',
+      account: azAccounts[0],
+      remoteWorker: null,
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected Azure Pipelines ahead of direct GitHub Actions and fenced FMRL fallback.',
+    };
+  }
+
+  if (giteaAccounts.length > 0) {
+    return {
+      tier: 'B_EXTERNAL_CI_GITEA',
+      routingEngine: 'gravity',
+      provider: 'gitea',
+      account: giteaAccounts[0],
+      remoteWorker: null,
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected Gitea Actions ahead of direct GitHub Actions and fenced FMRL fallback.',
     };
   }
 
