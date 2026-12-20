@@ -185,6 +185,7 @@ export function RouterConsolePanel({
                     <option value="github">github</option>
                     <option value="gitlab">gitlab</option>
                     <option value="bitbucket">bitbucket</option>
+                    <option value="gitea">gitea</option>
                     <option value="azure_devops">azure_devops</option>
                   </SelectInput>
                 </label>
