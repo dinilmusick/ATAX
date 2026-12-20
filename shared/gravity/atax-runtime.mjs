@@ -12,6 +12,8 @@ import {
   GRAVITY_DOMAINS,
 } from '../gravity-policy.mjs';
 
+export { GRAVITY_CONTRACT_VERSION, GRAVITY_DOMAIN_PROFILE_IDS, GRAVITY_DOMAINS };
+
 export const ATAX_GRAVITY_DOMAIN_BINDINGS = Object.freeze({
   ferna_furnace: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace }),
   terra_burrow: Object.freeze({ domain: GRAVITY_DOMAINS.HOSTING, profileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow }),
