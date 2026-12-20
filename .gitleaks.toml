@@ -243,3 +243,31 @@ description = "Historical storage-volume-workflow test commit used deterministic
 condition = "AND"
 commits = ["f6ba8ce8ae9b97f90e24cd1788f3373d393fedf4", "ffb1a44a23d9b5892c49fc088a9ff3280f5206f1"]
 paths = ['''tools/atax-mcp/storage-volume-workflow\.test\.mjs$''']
+
+[[allowlists]]
+description = "Hydra credential-rejection tests use deterministic synthetic secret fixtures"
+condition = "AND"
+regexTarget = "match"
+paths = ['''server/(?:elements/hydra/)?hydra\.test\.ts$''']
+regexes = ['''(?:ghp[_]1234567890abcdefghijklmnop|sk[_]r2_secret_123456|sk[_]live_1234567890abcdef1234)''']
+
+[[allowlists]]
+description = "Element workflow alignment and Hydra workflow credential-rejection tests use deterministic synthetic fixtures"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/(?:elements/)?(?:element-workflow-alignment|hydra-workflow)\.test\.mjs$''']
+regexes = ['''(?:ghp[_]1234567890abcdefghijklmnop|sk[-]1234567890abcdefghijklmnop)''']
+
+[[allowlists]]
+description = "Hydra real-storage test uses a deterministic synthetic GitLab fixture token"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/elements/hydra-real-storage\.test\.mjs$''']
+regexes = ['''glpat[-]test_gitlab_token_12(?:3456)?''']
+
+[[allowlists]]
+description = "Neura workflow adapter credential-rejection test uses a deterministic synthetic fixture token"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/neura-workflow-adapters\.test\.mjs$''']
+regexes = ['''sk[-]1234567890abcdefghijklmnop''']

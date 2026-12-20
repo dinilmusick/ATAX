@@ -190,3 +190,142 @@ export function routeComputeExecution(
   evaluatedAt: string;
   contractValidated: Record<string, unknown>;
 };
+
+export declare const GRAVITY_STORAGE_PROFILE_ID: 'hydra_storage_v1';
+export declare const GRAVITY_STORAGE_PLACEMENT_ALGORITHM: 'weighted_rendezvous_v1';
+export declare const GRAVITY_STORAGE_DEFAULT_GIT_SIZE_LIMIT_BYTES: number;
+export declare const GRAVITY_STORAGE_CATEGORIES: readonly ['git', 'bucket', 'database', 'physical'];
+export declare const GRAVITY_STORAGE_OPERATIONS: readonly [
+  'write',
+  'read',
+  'verify',
+  'replicate',
+  'heal',
+  'restore',
+  'delete',
+  'retire_mirror',
+  'redistribute',
+  'sync',
+];
+export declare const GRAVITY_STORAGE_EXCLUDED_PROVIDERS: readonly string[];
+
+export interface GravityStorageRoutingProfile {
+  readonly engine: 'gravity';
+  readonly profileId: 'hydra_storage_v1';
+  readonly domain: 'storage';
+  readonly placementAlgorithm: 'weighted_rendezvous_v1';
+  readonly categories: readonly string[];
+  readonly operations: readonly string[];
+  readonly hardExclusions: {
+    readonly nonStorageProviders: readonly string[];
+    readonly rejectEphemeralShards: boolean;
+    readonly rejectDisabledShards: boolean;
+    readonly rejectUnhealthyShardsForWrites: boolean;
+    readonly rejectReadOnlyShardsForWrites: boolean;
+    readonly enforceH1MirrorIndependence: boolean;
+    readonly enforceH2PrivatePhysicalOnly: boolean;
+    readonly rejectFabricatedCapacity: boolean;
+    readonly enforceLastVerifiedBackupGuard: boolean;
+  };
+  readonly invariants: {
+    readonly mandatoryPrimaryHydrive: boolean;
+    readonly noExtraPrimaryClones: boolean;
+    readonly independentMirrorRequired: boolean;
+    readonly deterministicOrderIndependentPlacement: boolean;
+    readonly sha256VerificationRequired: boolean;
+    readonly copyAndVerifyBeforeRetire: boolean;
+    readonly lastVerifiedBackupProtected: boolean;
+  };
+}
+
+export declare const GRAVITY_STORAGE_ROUTING_PROFILE: GravityStorageRoutingProfile;
+
+export interface GravityStorageFailureDomainDiversity {
+  eligibleMirrorShardCount: number;
+  mirrorAccountCount: number;
+  mirrorProviderFamilyCount: number;
+  sameProviderMultiAccount: boolean;
+  level: 'cross_provider' | 'multi_account_same_provider' | 'single_account' | 'none';
+  providerFamilies: string[];
+  accounts: string[];
+}
+
+export interface GravityStorageIneligibleShard {
+  shardId: string;
+  provider: string;
+  providerFamily: string;
+  accountAlias: string | null;
+  reason: string;
+}
+
+export interface GravityStoragePlacementDecision<TShard = Record<string, unknown>> {
+  engine: 'gravity';
+  profileId: 'hydra_storage_v1';
+  algorithm: 'weighted_rendezvous_v1';
+  role: 'primary' | 'mirror';
+  assetIdentity: string;
+  category: string;
+  selectedShard: TShard | null;
+  selectedCapacityVerified: boolean;
+  selectedScore: number | null;
+  rankedCandidates: TShard[];
+  ineligibleShards: GravityStorageIneligibleShard[];
+  failureDomainDiversity: GravityStorageFailureDomainDiversity;
+}
+
+export interface GravityStorageDistributionPlan {
+  engine: 'gravity';
+  profileId: 'hydra_storage_v1';
+  algorithm: 'weighted_rendezvous_v1';
+  totalActiveAssets: number;
+  alignedCount: number;
+  migrationsNeeded: number;
+  unprotectedCount: number;
+  distributionByShard: Record<string, number>;
+  failureDomainByCategory: Record<string, GravityStorageFailureDomainDiversity>;
+  placements: Array<{
+    assetId: string;
+    logicalPath: string;
+    category: string;
+    sizeBytes: number;
+    observedMirrorShardId: string | null;
+    desiredMirrorShardId: string | null;
+    needsMigration: boolean;
+    isUnprotected: boolean;
+    rankedCandidateShardIds: string[];
+    ineligibleShards: GravityStorageIneligibleShard[];
+    capacityVerified: boolean;
+    score: number | null;
+  }>;
+}
+
+export function resolveStorageProviderFamily(rawProvider: unknown): string;
+
+export function evaluateStorageFailureDomainDiversity(
+  mirrorShards?: Array<Record<string, unknown>>
+): GravityStorageFailureDomainDiversity;
+
+export function evaluateStorageCandidateEligibility(
+  shard: Record<string, unknown>,
+  request?: Record<string, unknown>
+): {
+  eligible: boolean;
+  reason: string | null;
+  diag: { shardId: string; provider: string; providerFamily: string; accountAlias: string | null };
+  tier?: number;
+  weight?: number;
+  capacityVerified?: boolean;
+  effectiveAvailableBytes?: number | null;
+};
+
+export function routeStoragePlacement<TShard = Record<string, unknown>>(
+  input?: Record<string, unknown>
+): GravityStoragePlacementDecision<TShard>;
+
+export function planStorageDistribution(
+  input?: Record<string, unknown>
+): GravityStorageDistributionPlan;
+
+export function routeStorageOperation(
+  input?: Record<string, unknown>
+): Record<string, unknown>;
