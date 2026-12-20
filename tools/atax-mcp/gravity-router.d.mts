@@ -174,23 +174,6 @@ export function routeCicdExecution(
   evaluatedAt: string;
 };
 
-export function routeComputeExecution(
-  accounts: Array<Record<string, unknown>>,
-  request?: ComputeRequestContract,
-  nowMs?: number
-): {
-  capability: string;
-  selected: RoutingCandidateResult | null;
-  candidates: RoutingCandidateResult[];
-  service_tier: string | null;
-  gross_provider_pool: GrossProviderPool | null;
-  gross_provider_pools: Record<string, GrossProviderPool>;
-  cloud_first_applied: boolean;
-  local_compute_minimized: boolean;
-  evaluatedAt: string;
-  contractValidated: Record<string, unknown>;
-};
-
 export declare const GRAVITY_STORAGE_PROFILE_ID: 'hydra_storage_v1';
 export declare const GRAVITY_STORAGE_PLACEMENT_ALGORITHM: 'weighted_rendezvous_v1';
 export declare const GRAVITY_STORAGE_DEFAULT_GIT_SIZE_LIMIT_BYTES: number;
