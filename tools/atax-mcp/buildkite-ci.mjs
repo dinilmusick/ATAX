@@ -11,6 +11,7 @@ import {
   MIN_POOL_RETENTION_HOURS,
   MIN_POOL_PR_RUNS_BEFORE_DELETE,
 } from './fmrl-pool.mjs';
+import { evaluateGravityHardExclusions } from '../../shared/gravity-policy.mjs';
 
 export const BUILDKITE_API_BASE = 'https://api.buildkite.com/v2';
 
@@ -209,8 +210,34 @@ export function selectFernaCiTarget({
   repository = '',
   visibility = 'private',
   allowDirectGithubActions = true,
-  allowFmrlFallback = true,
+  allowFmrlFallback = false,
+  userApprovedFmrlFallback = false,
+  explicitUserApproval = false,
+  furnaceContext = true,
+  isGeneralTechneCompute = false,
 } = {}) {
+  if (isGeneralTechneCompute) {
+    const gate = evaluateGravityHardExclusions({
+      domain: 'ferna_furnace',
+      provider: 'github_actions',
+      isGeneralTechneCompute: true,
+      furnaceContext: false,
+      repository,
+    });
+    return {
+      tier: 'GRAVITY_EXCLUDED',
+      routingEngine: 'gravity',
+      provider: null,
+      account: null,
+      remoteWorker: null,
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: false,
+      code: gate.code,
+      reason: gate.reason,
+    };
+  }
+
   const eligible = (Array.isArray(ciAccounts) ? ciAccounts : []).filter(isAccountEligible);
   const bkAccounts = eligible.filter((a) => a.provider === 'buildkite');
   const cciAccounts = eligible.filter((a) => a.provider === 'circleci');
@@ -221,90 +248,130 @@ export function selectFernaCiTarget({
   if (bkAccounts.length > 0 && onlineBkWorkers.length > 0) {
     return {
       tier: 'A_BUILDKITE_REMOTE_AGENT',
+      routingEngine: 'gravity',
       provider: 'buildkite',
       account: bkAccounts[0],
       remoteWorker: onlineBkWorkers[0],
       queue: bkAccounts[0].metadata?.queue || 'atax-remote',
       fmrlUsed: false,
       lastDitchFallback: false,
-      reason: 'Selected Buildkite pipeline routed to online ATAX Remote self-hosted Buildkite agent.',
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected Buildkite pipeline routed to online ATAX Remote self-hosted Buildkite agent.',
     };
   }
 
   if (cciAccounts.length > 0) {
     return {
       tier: 'B_EXTERNAL_CI_CIRCLECI',
+      routingEngine: 'gravity',
       provider: 'circleci',
       account: cciAccounts[0],
       remoteWorker: null,
       fmrlUsed: false,
       lastDitchFallback: false,
-      reason: 'Selected CircleCI external CI ahead of direct GitHub Actions and FMRL.',
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected CircleCI external CI ahead of direct GitHub Actions and fenced FMRL fallback.',
     };
   }
 
   if (bkAccounts.length > 0) {
     return {
       tier: 'B_EXTERNAL_CI_BUILDKITE',
+      routingEngine: 'gravity',
       provider: 'buildkite',
       account: bkAccounts[0],
       remoteWorker: null,
       queue: bkAccounts[0].metadata?.queue || 'default',
       fmrlUsed: false,
       lastDitchFallback: false,
-      reason: 'Selected Buildkite free-tier/cloud CI ahead of direct GitHub Actions and FMRL.',
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected Buildkite free-tier/cloud CI ahead of direct GitHub Actions and fenced FMRL fallback.',
     };
   }
 
   if (glAccounts.length > 0) {
     return {
       tier: 'B_EXTERNAL_CI_GITLAB',
+      routingEngine: 'gravity',
       provider: 'gitlab',
       account: glAccounts[0],
       remoteWorker: null,
       fmrlUsed: false,
       lastDitchFallback: false,
-      reason: 'Selected GitLab CI ahead of direct GitHub Actions and FMRL.',
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected GitLab CI ahead of direct GitHub Actions and fenced FMRL fallback.',
     };
   }
 
   if (ghAccounts.length > 0 && (visibility === 'public' || allowDirectGithubActions)) {
     return {
       tier: 'C_GITHUB_ACTIONS_DIRECT',
+      routingEngine: 'gravity',
       provider: 'github_actions',
       account: ghAccounts[0],
       remoteWorker: null,
       fmrlUsed: false,
       lastDitchFallback: false,
-      reason: 'Selected direct GitHub Actions on the target repository without creating a public FMRL repo.',
+      fmrlApprovalRequired: false,
+      reason: 'Gravity selected direct GitHub Actions on the target repository without creating a public FMRL repo.',
     };
   }
 
-  const isAtaxRepo = String(repository || '').trim().toLowerCase() === 'dinilmusick/atax';
-  if (allowFmrlFallback && ghAccounts.length > 0 && !isAtaxRepo) {
-    return {
-      tier: 'D_FMRL_LAST_RESORT',
+  if (ghAccounts.length > 0) {
+    const fmrlApproved = (allowFmrlFallback || userApprovedFmrlFallback || explicitUserApproval)
+      && (userApprovedFmrlFallback === true || explicitUserApproval === true);
+    const gate = evaluateGravityHardExclusions({
+      domain: 'ferna_furnace',
       provider: 'fmrl_disposable_public_bridge',
-      account: ghAccounts[0],
+      furnaceContext: furnaceContext === true,
+      userApprovedFmrlFallback: fmrlApproved,
+      explicitUserApproval: fmrlApproved,
+      primaryProvidersExhausted: true,
+      repository,
+    });
+    if (gate.allowed) {
+      return {
+        tier: 'D_FMRL_LAST_RESORT',
+        routingEngine: 'gravity',
+        provider: 'fmrl_disposable_public_bridge',
+        account: ghAccounts[0],
+        remoteWorker: null,
+        fmrlUsed: true,
+        lastDitchFallback: true,
+        fmrlApprovalRequired: false,
+        explicitUserApproval: true,
+        retentionPolicy: {
+          minRetentionHours: MIN_POOL_RETENTION_HOURS,
+          minPrRunsBeforeDelete: MIN_POOL_PR_RUNS_BEFORE_DELETE,
+          lifecycleStrategy: 'retain_min_7d_and_2000_pr_runs',
+        },
+        reason: 'All Gravity-routed primary CI providers exhausted; proceeding with explicitly user-approved last-resort Furnace FMRL public pool under 7-day AND 2,000-PR-run retention lock.',
+      };
+    }
+
+    return {
+      tier: gate.requiresExplicitUserApproval ? 'FMRL_APPROVAL_REQUIRED' : 'NONE_ELIGIBLE',
+      routingEngine: 'gravity',
+      provider: null,
+      account: null,
       remoteWorker: null,
-      fmrlUsed: true,
-      lastDitchFallback: true,
-      retentionPolicy: {
-        minRetentionHours: MIN_POOL_RETENTION_HOURS,
-        minPrRunsBeforeDelete: MIN_POOL_PR_RUNS_BEFORE_DELETE,
-        lifecycleStrategy: 'retain_min_7d_and_2000_pr_runs',
-      },
-      reason: 'All primary CI providers (Buildkite Remote, CircleCI, Buildkite Cloud, GitLab CI, Direct GitHub Actions) unavailable; falling back to last-ditch FMRL public pool with 7-day AND 2,000-PR-run retention lock.',
+      fmrlUsed: false,
+      lastDitchFallback: false,
+      fmrlApprovalRequired: gate.requiresExplicitUserApproval,
+      code: gate.code,
+      reason: gate.reason,
     };
   }
 
   return {
     tier: 'NONE_ELIGIBLE',
+    routingEngine: 'gravity',
     provider: null,
     account: null,
     remoteWorker: null,
     fmrlUsed: false,
     lastDitchFallback: false,
-    reason: 'No eligible CI/CD provider available.',
+    fmrlApprovalRequired: false,
+    reason: 'No eligible Gravity-routed CI/CD provider available.',
   };
 }
