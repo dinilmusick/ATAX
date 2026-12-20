@@ -37,12 +37,13 @@ import {contextTools} from './context-tools.mjs';
 import {requestOrchestrationTool, requestCommitTool} from './request-orchestration.mjs';
 import {attachContextRef, createActionContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
-import {createModuleTools} from './module-tools.mjs';
+import {PUBLIC_MCP_WORKFLOW_TOOL_NAME} from '../../shared/techne-workflow-contract.mjs';
 import {createCapabilityWorkflowService} from './capability-workflow-service.mjs';
 import {createDistributedWorkflowDispatcher, defaultWorkflowDispatchStore} from './distributed-workflow-dispatcher.mjs';
 import {createLocalWorkerStore} from './local-worker-store.mjs';
-import {createCapabilityWorkflowTools, WORKFLOW_SURFACE_ALLOWED_TOOLS} from './capability-workflow-tools.mjs';
-import {createConsolidatedTools, CONSOLIDATED_TOOL_NAMES} from './consolidated-tools.mjs';
+import {createCapabilityWorkflowTools} from './capability-workflow-tools.mjs';
+import {createDefaultModuleAdapterRegistry} from './default-module-adapters.mjs';
+import {createSingleWorkflowTool} from './workflow-entrypoint.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {WorkingBrainSessionError} from '../../shared/working-brain-session-contract.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
@@ -114,8 +115,9 @@ const ATAX_INTRO_DOCUMENTATION = {
   workflowExecution: {
     executionOwner: 'Techne',
     primaryArtifact: 'Workflow',
-    legacyTerminologyNote: 'Workflow is the canonical ATAX 3.0 executable artifact (replacing "Capability Workflow" in client-facing terminology). Existing MCP operation names under atax_capabilities remain stable and backward-compatible during migration.',
-    workflowFirstLoop: 'atax_capabilities (atax_capabilities_discover) -> atax_workflow_compose -> atax_workflow_validate -> atax_workflow_execute -> atax_workflow_inspect / atax_workflow_checkpoint_get',
+    publicMcpTool: 'atax_workflow',
+    legacyTerminologyNote: 'ATAX 3.0 exposes ONE public executable MCP tool: atax_workflow. Legacy consolidated, module, and direct execution tools have been removed.',
+    workflowFirstLoop: 'atax_workflow (operations.list -> discover -> compose -> validate -> execute -> inspect / checkpoint)',
     directCapabilityPolicy: {
       allowDirectInvocation: false,
       deniedTools: ['atax_capability_endpoint_invoke', 'atax_code_execution_run'],
@@ -200,11 +202,11 @@ const ATAX_INTRO_DOCUMENTATION = {
     },
   },
   capabilityRouting: {
-    singularPath: 'atax_capabilities -> atax_capabilities_discover -> atax_workflow_compose -> atax_workflow_validate -> atax_workflow_execute',
+    singularPath: 'atax_workflow -> discover -> compose -> validate -> execute',
     preferAtaxCapabilitiesOverGenericConnectors: true,
     directive: 'Whenever ATAX provides a first-class capability (such as private/public GitHub repository inspection, file reading, or directory listing), access it as a Techne-category capability_endpoint node inside an atax_capabilities Workflow instead of calling capabilities directly or falling back to generic external connectors.',
     githubPrivateRepoExample: {
-      discover: { tool: 'atax_capabilities', operation: 'atax_capabilities_discover', input: { query: 'inspect a private GitHub repo' } },
+      discover: { tool: 'atax_workflow', operation: 'discover', input: { query: 'inspect a private GitHub repo' } },
       discoverAccounts: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_provider_accounts_list' },
       inspectRepository: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_repository_inspect', requiredInputs: ['repository'], accountField: 'account' },
       readOrListFiles: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_file_get', requiredInputs: ['repository', 'path'], optionalInputs: ['ref'], accountField: 'account' },
@@ -781,6 +783,8 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       'operations.list',
       'deployments.list',
       'health',
+      'session.brain.options',
+      'session.brain.select',
       'atax_session_brain_options',
       'atax_session_brain_select',
       'atax_brain_working_list',
@@ -789,7 +793,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       if (!sessionId) {
         throw new WorkingBrainSessionError(
           'MCP_SESSION_ID_REQUIRED',
-          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with the atax_brains endpoint operation atax_session_brain_select.',
+          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with atax_workflow operation session.brain.select.',
           { selection_required: true },
         );
       }
@@ -884,13 +888,27 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       'atax_github_codespace_inspect',
       'atax_github_codespace_list',
       'atax_ci_inspect',
-      'atax_workflow_execute',
       'atax_workflow_history_list',
       'atax_workflow_checkpoint_get',
       'atax_workflow_inspect',
       'atax_workflow_validate',
+      'history',
+      'checkpoint',
+      'inspect',
+      'validate',
     ]);
-    const isHighFreqComputeOp = HIGH_FREQ_COMPUTE_OPS.has(effectiveToolName);
+    const singleNodeStep = (effectiveToolName === 'execute' || effectiveToolName === 'atax_workflow_execute')
+      && Array.isArray(result?.steps) && result.steps.length === 1
+      ? result.steps[0]
+      : null;
+    const guidanceToolName = singleNodeStep?.endpointId || singleNodeStep?.operation || effectiveToolName;
+    const guidanceArgs = singleNodeStep && isObj(effectiveArgs?.definition?.nodes?.[0]?.input)
+      ? { ...effectiveArgs.definition.nodes[0].input, ...(effectiveArgs?.working_brain_id ? { working_brain_id: effectiveArgs.working_brain_id } : {}) }
+      : effectiveArgs;
+    const rawSingleNodeFinalOutput = singleNodeStep && result && typeof result === 'object'
+      ? result[Symbol.for('atax.techne.finalOutput')]
+      : undefined;
+    const isHighFreqComputeOp = HIGH_FREQ_COMPUTE_OPS.has(guidanceToolName);
     let cortexState = null;
     let explicitWbId = selectedWorkingBrain?.workingBrainId || null;
     if (!isHighFreqComputeOp) try {
@@ -954,8 +972,11 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     } catch {
       cortexState = null;
     }
-    const wrapped = withPreemptiveGuidance(effectiveToolName, effectiveArgs, result, { queueState, cortexState });
-    let payloadWithRef = wrapped.payload;
+    const guidanceInputPayload = rawSingleNodeFinalOutput !== undefined ? rawSingleNodeFinalOutput : result;
+    const wrapped = withPreemptiveGuidance(guidanceToolName, guidanceArgs, guidanceInputPayload, { queueState, cortexState });
+    let payloadWithRef = rawSingleNodeFinalOutput !== undefined
+      ? (isObj(result) ? { ...result, _guidance: wrapped._guidance, ...(wrapped._cortex ? { _cortex: wrapped._cortex } : {}) } : wrapped.payload)
+      : wrapped.payload;
     const isEligibleForAutoContextRef =
       !isHighFreqComputeOp &&
       effectiveToolName !== 'operations.list' &&
@@ -1004,7 +1025,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       db,
       fetcher,
       principal,
-      toolName: effectiveToolName,
+      toolName: guidanceToolName,
       modality: wrapped._guidance?.modality || 'active_second_brain',
       summary: wrapped._guidance?.systemNotice || `${effectiveToolName} completed`,
       context: {
@@ -1115,11 +1136,17 @@ const distributedWorkflowDispatcher = createDistributedWorkflowDispatcher({
   dispatchStore: defaultWorkflowDispatchStore,
   localWorkerStore: createLocalWorkerStore({}, fetch),
 });
+const defaultModuleAdapterRegistry = createDefaultModuleAdapterRegistry({
+  getTools: () => TOOLS,
+  invokeTool: runCall,
+  canUseScope: (principal, scope) => allowedScope(principal, scope),
+});
 const capabilityWorkflowService = createCapabilityWorkflowService({
   getTools: () => TOOLS,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
   dispatcher: distributedWorkflowDispatcher,
+  moduleAdapterRegistry: defaultModuleAdapterRegistry,
 });
 const CAPABILITY_WORKFLOW_TOOLS = createCapabilityWorkflowTools(capabilityWorkflowService);
 for (const wfTool of CAPABILITY_WORKFLOW_TOOLS) {
@@ -1129,46 +1156,19 @@ for (const wfTool of CAPABILITY_WORKFLOW_TOOLS) {
   byName.set(wfTool.name, wfTool);
 }
 
-const WORKFLOW_SURFACE_ALLOWSET = new Set(WORKFLOW_SURFACE_ALLOWED_TOOLS);
-const UNIFIED_WORKFLOW_SURFACE_TOOLS = TOOLS.filter((entry) => WORKFLOW_SURFACE_ALLOWSET.has(entry.name));
-
-const CONSOLIDATED_TOOLS = createConsolidatedTools({
-  tools: TOOLS,
+const ATAX_WORKFLOW_TOOL = createSingleWorkflowTool({
+  service: capabilityWorkflowService,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
 });
-const CONSOLIDATED_ALLOWSET = new Set(CONSOLIDATED_TOOL_NAMES);
-for (const consolidatedTool of CONSOLIDATED_TOOLS) byName.set(consolidatedTool.name, consolidatedTool);
+byName.set(ATAX_WORKFLOW_TOOL.name, ATAX_WORKFLOW_TOOL);
+const PUBLIC_MCP_TOOLS = Object.freeze([ATAX_WORKFLOW_TOOL]);
 
-const MODULE_TOOLS = createModuleTools({
-  tools: TOOLS,
-  invokeTool: runCall,
-  canUseScope: (principal, scope) => allowedScope(principal, scope),
-});
-for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
-function mcpToolSurface(env) {
-  const surface = String(env?.MCP_TOOL_SURFACE || 'consolidated').trim().toLowerCase();
-  return ['consolidated', 'workflows', 'modules', 'legacy'].includes(surface) ? surface : 'consolidated';
-}
 function isFacadeToolName(name) {
-  return name.startsWith('atax_module_') || CONSOLIDATED_ALLOWSET.has(name);
+  return name === PUBLIC_MCP_WORKFLOW_TOOL_NAME;
 }
-function isWorkflowOnlySurface(env) {
-  const surface = mcpToolSurface(env);
-  return surface !== 'modules' && surface !== 'legacy';
-}
-function activePublicTools(env) {
-  const surface = mcpToolSurface(env);
-  if (surface === 'consolidated') {
-    return CONSOLIDATED_TOOLS;
-  }
-  if (surface === 'workflows') {
-    return UNIFIED_WORKFLOW_SURFACE_TOOLS;
-  }
-  if (surface === 'modules') {
-    return MODULE_TOOLS;
-  }
-  return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
+function activePublicTools() {
+  return PUBLIC_MCP_TOOLS;
 }
 
 async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
@@ -1181,33 +1181,21 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
   if(!isObj(params))return err(id,-32602,'Params must be an object');
   if(msg.method==='initialize'){
     const negotiated=typeof params.protocolVersion==='string'&&SUPPORTED.has(params.protocolVersion)?params.protocolVersion:PROTOCOL;
-    return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'2.0.0'},instructions:DUAL_MODALITY_INSTRUCTIONS});
+    return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'3.0.0'},instructions:DUAL_MODALITY_INSTRUCTIONS});
   }
   if(msg.method==='ping')return ok(id,{});
-  if(msg.method==='tools/list')return ok(id,{tools:activePublicTools(env).filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
+  if(msg.method==='tools/list')return ok(id,{tools:activePublicTools().filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
   if(msg.method==='tools/call'){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
-    const callable = activePublicTools(env).some((entry) => entry.name === params.name);
+    const callable = activePublicTools().some((entry) => entry.name === params.name);
     if(!callable){
-      if(mcpToolSurface(env)==='consolidated'){
-        return ok(id,{
-          isError:true,
-          content:[{
-            type:'text',
-            text:'CONSOLIDATED_SURFACE_REQUIRED: The ATAX MCP server exposes exactly five endpoints: atax_core (startup documentation and skills), atax_brains (Working Brain context), atax_work_socket (claim, occupy and commit Work Sockets, including execution-environment delegation), atax_capabilities (capability discovery metadata; execution exclusively via Capability Workflows) and atax_deployment_proxy (route the same endpoints to another registered ATAX deployment). Call the matching endpoint with operations.list to discover its registered operations.',
-          }],
-        });
-      }
-      if(isWorkflowOnlySurface(env)){
-        return ok(id,{
-          isError:true,
-          content:[{
-            type:'text',
-            text:'WORKFLOW_ONLY_EXECUTION_REQUIRED: Direct isolated capability or legacy module execution is disabled on the unified Capability Workflow surface. Discover capabilities with atax_capabilities_discover and execute them via atax_workflow_compose + atax_workflow_execute.',
-          }],
-        });
-      }
-      return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
+      return ok(id,{
+        isError:true,
+        content:[{
+          type:'text',
+          text:'SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED: ATAX 3.0 exposes exactly one public MCP execution tool: "atax_workflow". Legacy consolidated, module, and direct execution tools have been removed. Call atax_workflow with operation "operations.list" for authorized operations or "discover" to inspect all registered module node categories and capabilities.',
+        }],
+      });
     }
     return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx,sessionId:rpcOptions?.sessionId||null,clientSessionId:rpcOptions?.sessionId||null}));
   }
