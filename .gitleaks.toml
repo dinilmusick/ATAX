@@ -255,7 +255,7 @@ regexes = ['''(?:ghp[_]1234567890abcdefghijklmnop|sk[_]r2_secret_123456|sk[_]liv
 description = "Element workflow alignment and Hydra workflow credential-rejection tests use deterministic synthetic fixtures"
 condition = "AND"
 regexTarget = "match"
-paths = ['''tools/atax-mcp/elements/(?:element-workflow-alignment|hydra-workflow)\.test\.mjs$''']
+paths = ['''tools/atax-mcp/(?:elements/)?(?:element-workflow-alignment|hydra-workflow)\.test\.mjs$''']
 regexes = ['''(?:ghp[_]1234567890abcdefghijklmnop|sk[-]1234567890abcdefghijklmnop)''']
 
 [[allowlists]]
