@@ -15,8 +15,29 @@ import {
   containsEmbeddedCredentials,
   redactSecretFields,
 } from '../capability-workflow-contract.mjs';
+import {
+  GRAVITY_CONTRACT_VERSION,
+  GRAVITY_DOMAIN_PROFILE_IDS,
+  GRAVITY_HARD_EXCLUSIONS,
+  resolveGravityRoutingProfile,
+} from '../gravity-policy.mjs';
 
 export const NEURA_NODE_CATEGORY = 'neura';
+
+const NEURA_RESOLVED_GRAVITY = resolveGravityRoutingProfile('neura_inference');
+
+export const NEURA_GRAVITY_ROUTING_POLICY = Object.freeze({
+  engine: 'gravity',
+  contractVersion: GRAVITY_CONTRACT_VERSION,
+  gravityDomain: NEURA_RESOLVED_GRAVITY.gravityDomain,
+  gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_inference,
+  intelligenceProfileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_intelligence,
+  domain: 'neura_inference',
+  element: 'neura',
+  unitName: 'Intelligence',
+  hardExclusions: GRAVITY_HARD_EXCLUSIONS,
+  profile: NEURA_RESOLVED_GRAVITY.profile,
+});
 
 export const NEURA_BRAIN_CONTEXT_NODE_KIND = 'neura_brain_context';
 export const NEURA_MODEL_RANK_NODE_KIND = 'neura_model_rank';

@@ -10,11 +10,14 @@
  */
 
 import {
+  TECHNE_WORKFLOW_BURROW_SPEC,
   TERRA_BURROW_ACTIONS,
+  TERRA_BURROW_LIFECYCLE_POLICY,
   TERRA_BURROW_LINK_MODES,
   TERRA_BURROW_NODE_KIND,
   TERRA_BURROW_NODE_OPERATIONS,
   TERRA_COMPATIBLE_INPUT_TYPES,
+  TERRA_GRAVITY_ROUTING_POLICY,
   TERRA_SHARD_CATEGORIES,
   validateTerraBurrowNode,
 } from './contract.mjs';
@@ -251,6 +254,13 @@ export function validateTerraWorkflowNode(node) {
     }
   }
 
+  const burrowRefLower = String(node.burrowId || node.burrowName || '').trim().toLowerCase();
+  if (op === 'pause' && (burrowRefLower === TECHNE_WORKFLOW_BURROW_SPEC.slug || burrowRefLower === TECHNE_WORKFLOW_BURROW_SPEC.name.toLowerCase())) {
+    errors.push(
+      `Terra Burrow node "${id}" cannot pause the persistent Terra-managed Techne Burrow ("${TECHNE_WORKFLOW_BURROW_SPEC.slug}"). Techne remains the canonical Workflow executor.`,
+    );
+  }
+
   const normalizedNode = {
     ...node,
     kind: TERRA_BURROW_NODE_KIND,
@@ -258,6 +268,7 @@ export function validateTerraWorkflowNode(node) {
     burrowId: node.burrowId || null,
     burrowName: node.burrowName || null,
     burrowAction: TERRA_WORKFLOW_OPERATION_SPECS[op]?.burrowAction || null,
+    routingEngine: 'gravity',
   };
 
   return {
@@ -312,6 +323,9 @@ export async function executeTerraWorkflowNode({
     burrowName,
     operation: runtimeOp,
     burrowAction: spec?.burrowAction || null,
+    routingEngine: 'gravity',
+    gravityPolicy: TERRA_GRAVITY_ROUTING_POLICY,
+    lifecyclePolicy: TERRA_BURROW_LIFECYCLE_POLICY,
     sourceAsset,
     furnaceOutput,
     coreRepoUrl,
@@ -374,6 +388,10 @@ export const TERRA_WORKFLOW_NODE_EXTENSION = Object.freeze({
   linkModes: TERRA_BURROW_LINK_MODES,
   operationSpecs: TERRA_WORKFLOW_OPERATION_SPECS,
   ports: TERRA_WORKFLOW_PORTS,
+  routingEngine: 'gravity',
+  gravityPolicy: TERRA_GRAVITY_ROUTING_POLICY,
+  lifecyclePolicy: TERRA_BURROW_LIFECYCLE_POLICY,
+  techneBurrowSpec: TECHNE_WORKFLOW_BURROW_SPEC,
   checkInputCompatibility: checkTerraInputCompatibility,
   validateNode: validateTerraWorkflowNode,
   executeNode: executeTerraWorkflowNode,

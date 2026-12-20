@@ -232,4 +232,27 @@ export const terraTools = [
       });
     }
   ),
+  tool(
+    'atax_terra_techne_burrow_ensure',
+    'Idempotently ensure the persistent, Terra-managed Techne Burrow exists for the Techne Workflow application/runtime while preserving Techne as the canonical Workflow executor.',
+    'atax:write',
+    schema({
+      ownerKey: { type: 'string', description: 'Optional owner scope (defaults to "default").' },
+      appUrl: { type: 'string', description: 'Optional deployed URL for the Techne Workflow runtime (http:// or https://).' },
+      coreRepoUrl: { type: 'string', description: 'Optional core repository URL (defaults to https://github.com/dinilmusick/ATAX).' },
+      furnaceId: { type: 'string', description: 'Optional Ferna Furnace ID that builds the Techne Workflow runtime.' },
+    }),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const ownerKey = encodeURIComponent(String(args?.ownerKey || 'default'));
+      return callTerraApi(runtimeCtx, `/api/terra/burrows/techne/ensure?ownerKey=${ownerKey}`, {
+        method: 'POST',
+        body: {
+          ...(args?.appUrl ? { appUrl: args.appUrl } : {}),
+          ...(args?.coreRepoUrl ? { coreRepoUrl: args.coreRepoUrl } : {}),
+          ...(args?.furnaceId ? { furnaceId: args.furnaceId } : {}),
+        },
+      });
+    }
+  ),
 ];

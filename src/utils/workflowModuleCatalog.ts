@@ -9,6 +9,7 @@ import {
   BRAIN_CONTEXT_NODE_OPERATIONS,
   WORKFLOW_NODE_KINDS,
 } from '../../shared/capability-workflow-contract.mjs';
+import { isSoftwareDevelopmentCapability } from '../../shared/elements/ferna/contract.mjs';
 import { getCallableWorkflowOptions, wouldCreateWorkflowCycle } from './workflowComposition';
 import { ATAX_MODULE_BY_ID } from './ataxModuleTaxonomy';
 
@@ -172,11 +173,11 @@ function classifyCapabilityModule(cap: CapabilityRecord): AtaxModuleId {
   if (/\bhydra\b|\bhydrive\b/.test(haystack)) {
     return 'hydra';
   }
-  if (/\bferna\b|\bfurnace\b/.test(haystack)) {
-    return 'ferna';
-  }
   if (/\bterra\b|\bburrow\b/.test(haystack)) {
     return 'terra';
+  }
+  if (isSoftwareDevelopmentCapability(cap as unknown as Record<string, unknown>)) {
+    return 'ferna';
   }
   return 'techne';
 }

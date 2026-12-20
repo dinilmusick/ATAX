@@ -12,6 +12,8 @@ import {
   buildHydraAssetLinks,
   classifyHydraAssetKind,
   deriveHydraAssetTags,
+  GRAVITY_STORAGE_PROFILE_ID,
+  routeStorageOperation,
   selectDeterministicMirrorPlacement,
   evaluateMirrorFailureDomainDiversity,
   searchHydraAssets,
@@ -772,27 +774,48 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
     throw new Error('Private/local-only assets cannot be written to cloud shards.');
   }
 
-  const primaryShard =
-    chosenPrimary && chosenPrimary.category === classification.category
-      ? chosenPrimary
-      : primaryShards.find(
-          (s) => s.category === classification.category && s.enabled && s.writable && s.healthStatus === 'healthy'
-        ) || null;
-  if (!primaryShard) {
-    throw new Error(`No healthy writable primary "${classification.category}" shard is available on this Hydrive.`);
-  }
-
-  const mirrorPlacement = selectDeterministicMirrorPlacement({
+  const writeRoute = routeStorageOperation({
+    operation: 'write',
     asset: {
       logicalPath: args.logical_path,
       sizeBytes: rawBytes.byteLength,
       classificationCategory: classification.category,
+      sensitivity: classification.sensitivity,
+      localOnly: !classification.cloudAllowed,
     },
     category: classification.category,
-    primaryShard,
+    sensitivity: classification.sensitivity,
+    localOnly: !classification.cloudAllowed,
+    preferredPrimaryShardId:
+      chosenPrimary && chosenPrimary.category === classification.category ? chosenPrimary.shardId : null,
     primaryShards,
     mirrorShards,
+    shards,
   });
+
+  const primaryShard =
+    chosenPrimary && chosenPrimary.category === classification.category
+      ? chosenPrimary
+      : writeRoute.primaryShard;
+  if (!primaryShard) {
+    throw new Error(`No healthy writable primary "${classification.category}" shard is available on this Hydrive.`);
+  }
+
+  const mirrorPlacement =
+    writeRoute.primaryShard?.shardId === primaryShard.shardId
+      ? writeRoute.mirror
+      : selectDeterministicMirrorPlacement({
+          asset: {
+            logicalPath: args.logical_path,
+            sizeBytes: rawBytes.byteLength,
+            classificationCategory: classification.category,
+            sensitivity: classification.sensitivity,
+          },
+          category: classification.category,
+          primaryShard,
+          primaryShards,
+          mirrorShards,
+        });
   const mirrorShard = mirrorPlacement.selectedShard;
   const primaryMapping = mapLogicalPathToBackendKey({ logicalPath: args.logical_path, shard: primaryShard });
   const mirrorMapping = mirrorShard
@@ -951,6 +974,8 @@ async function hydraAssetWrite(args, db, principal, rawCtx) {
   return {
     ok: true,
     operation: 'hydra_asset_write',
+    routingEngine: 'gravity',
+    routingProfile: GRAVITY_STORAGE_PROFILE_ID,
     assetId,
     driveId: drive.drive_id,
     logicalPath: args.logical_path,
@@ -1016,38 +1041,45 @@ async function hydraAssetRead(args, db, principal, rawCtx) {
   let checksumVerified = false;
   let primaryReadError = null;
 
-  const primaryShard = shards.find((s) => s.shardId === asset.primary_shard_id) || null;
-  const mirrorShard = shards.find((s) => s.shardId === asset.mirror_shard_id) || null;
+  const readRoute = routeStorageOperation({
+    operation: 'read',
+    asset: {
+      assetId: asset.asset_id,
+      logicalPath: asset.logical_path,
+      classificationCategory: asset.classification_category,
+      sensitivity: asset.sensitivity,
+      primaryShardId: asset.primary_shard_id,
+      primaryObjectKey: asset.primary_object_key,
+      primaryVerifiedAt: asset.primary_verified_at || null,
+      mirrorShardId: asset.mirror_shard_id,
+      mirrorObjectKey: asset.mirror_object_key,
+      mirrorVerifiedAt: asset.mirror_verified_at || null,
+    },
+    shards,
+  });
   const tokenMap = await resolveHydraTokenMap(ctx);
   const fetchImpl = getFetchImpl(ctx);
 
-  const primaryToken = getTokenForShard(tokenMap, primaryShard, ctx?.env);
-  const mirrorToken = getTokenForShard(tokenMap, mirrorShard, ctx?.env);
-
   let loaded = null;
-  if (primaryShard?.category === 'git' && primaryToken && asset.primary_object_key) {
+  for (const source of readRoute.orderedSources || []) {
+    const candidateShard = source.shard;
+    const candidateToken = getTokenForShard(tokenMap, candidateShard, ctx?.env);
+    if (candidateShard?.category !== 'git' || !candidateToken || !source.objectKey) continue;
     try {
-      const res = await readGitShardObject(primaryShard, asset.primary_object_key, primaryToken, fetchImpl);
+      const res = await readGitShardObject(candidateShard, source.objectKey, candidateToken, fetchImpl);
       if (!asset.sha256_checksum || res.sha256 === asset.sha256_checksum) {
         loaded = res;
-        readSource = 'primary';
+        readSource = source.role === 'primary' ? 'primary' : 'mirror_failover';
         checksumVerified = !asset.sha256_checksum || res.sha256 === asset.sha256_checksum;
-      } else {
+        break;
+      }
+      if (source.role === 'primary') {
         primaryReadError = 'Primary checksum mismatch; failing over to mirror.';
       }
     } catch (err) {
-      primaryReadError = sanitizeTransportError(err);
-    }
-  }
-
-  if (!loaded && mirrorShard?.category === 'git' && mirrorToken && asset.mirror_object_key) {
-    try {
-      const res = await readGitShardObject(mirrorShard, asset.mirror_object_key, mirrorToken, fetchImpl);
-      loaded = res;
-      readSource = 'mirror_failover';
-      checksumVerified = !asset.sha256_checksum || res.sha256 === asset.sha256_checksum;
-    } catch {
-      // Fall back to metadata-only if both shards fail to serve live bytes.
+      if (source.role === 'primary') {
+        primaryReadError = sanitizeTransportError(err);
+      }
     }
   }
 
@@ -1061,6 +1093,8 @@ async function hydraAssetRead(args, db, principal, rawCtx) {
   return {
     ok: true,
     operation: 'hydra_asset_read',
+    routingEngine: 'gravity',
+    routingProfile: GRAVITY_STORAGE_PROFILE_ID,
     driveId: drive.drive_id,
     readSource,
     checksumVerified,
@@ -1268,18 +1302,21 @@ async function hydraSync(args, db, principal, rawCtx) {
 
     let mirrorShard = asset.mirror_shard_id ? shardById.get(asset.mirror_shard_id) || null : null;
     if (!mirrorShard) {
-      const placement = selectDeterministicMirrorPlacement({
+      const syncRoute = routeStorageOperation({
+        operation: 'sync',
         asset: {
+          assetId: asset.asset_id,
           logicalPath: asset.logical_path,
           sizeBytes: Number(asset.size_bytes || 0),
           classificationCategory: asset.classification_category || 'git',
+          sensitivity: asset.sensitivity,
         },
         category: asset.classification_category || 'git',
         primaryShard,
         primaryShards,
         mirrorShards,
       });
-      mirrorShard = placement.selectedShard;
+      mirrorShard = syncRoute.mirrorShard;
     }
     const mirrorToken = getTokenForShard(tokenMap, mirrorShard, ctx?.env);
     if (!mirrorShard || mirrorShard.category !== 'git' || !mirrorToken) {
@@ -1396,6 +1433,8 @@ async function hydraSync(args, db, principal, rawCtx) {
   return {
     ok: true,
     operation: 'hydra_sync',
+    routingEngine: 'gravity',
+    routingProfile: GRAVITY_STORAGE_PROFILE_ID,
     runId,
     driveId: drive.drive_id,
     triggerType: args.trigger_type || 'manual',
