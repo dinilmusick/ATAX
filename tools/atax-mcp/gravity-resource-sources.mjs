@@ -100,7 +100,7 @@ export function createInferenceResourceSource({
           },
           load: { active: 0, recentDispatches: stats.totalCalls },
           quota: {
-            limit: 1000,
+            total: 1000,
             used: Math.round((1 - remaining) * 1000),
             remaining: Math.round(remaining * 1000),
             unit: 'ratio_millis',
@@ -165,7 +165,13 @@ export function createAccountPoolResourceSource({
             ? manifest.capabilities
             : [];
 
-        if (capability === 'cloud_shell' && !caps.includes('cloud_shell') && provider !== 'google_cloud') {
+        if (capability === 'cloud_shell' && !caps.includes('cloud_shell') && !caps.includes('interactive_shell') && provider !== 'google_cloud' && provider !== 'daytona') {
+          continue;
+        }
+        if (capability === 'compute' && !caps.includes('compute') && !caps.includes('containers') && !caps.includes('sandbox')) {
+          continue;
+        }
+        if (capability === 'functions' && !caps.includes('functions') && !caps.includes('edge_functions') && !caps.includes('serverless')) {
           continue;
         }
 
@@ -183,6 +189,12 @@ export function createAccountPoolResourceSource({
           typeof snap?.quota_used === 'number' && Number.isFinite(snap.quota_used)
             ? snap.quota_used
             : 0;
+        const isExhausted =
+          typeof snap?.quota_total === 'number' &&
+          snap.quota_total > 0 &&
+          typeof snap?.quota_remaining === 'number' &&
+          snap.quota_remaining <= 0;
+        if (isExhausted) continue;
         const quotaRemaining =
           typeof snap?.quota_remaining === 'number' && Number.isFinite(snap.quota_remaining)
             ? snap.quota_remaining
@@ -201,10 +213,17 @@ export function createAccountPoolResourceSource({
         const usageSpread = 1 / (1 + stats.totalCalls * 0.25);
         const errorPenalty = 1 / (1 + stats.consecutiveErrors);
 
+        const effectiveServiceTier =
+          manifest?.service_tier ||
+          (provider === 'local_daemon'
+            ? 'local_compute'
+            : (provider === 'google_cloud' || provider === 'oracle_cloud')
+              ? 'scarce_interactive_cloud'
+              : null);
         const isFree =
-          manifest?.service_tier === 'abundant_serverless' ||
-          manifest?.service_tier === 'cloud_sandbox' ||
-          manifest?.service_tier === 'local_compute' ||
+          effectiveServiceTier === 'abundant_serverless' ||
+          effectiveServiceTier === 'cloud_sandbox' ||
+          effectiveServiceTier === 'local_compute' ||
           true;
 
         const isLowResourceEdge =
@@ -239,6 +258,7 @@ export function createAccountPoolResourceSource({
                 memoryGb: isLowResourceEdge ? 0.5 : provider === 'daytona' ? 8 : 4,
                 ephemeral: true,
                 gpu: false,
+                ...(manifest?.service_tier ? { scarcityTier: manifest.service_tier } : {}),
               };
 
         descriptors.push(assertNoSecretsInDescriptor({
@@ -255,26 +275,36 @@ export function createAccountPoolResourceSource({
           },
           load: { active: 0, recentDispatches: stats.totalCalls },
           quota: {
-            limit: quotaTotal,
+            total: quotaTotal,
             used: quotaUsed,
             remaining: quotaRemaining,
             unit: snap?.unit || manifest?.capability_contracts?.[capability]?.quota_unit || manifest?.quota_unit || (capability === 'cloud_shell' ? 'hours_per_week' : 'units'),
             resetAt: snap?.reset_at || null,
           },
+          tier:
+            effectiveServiceTier === 'abundant_serverless'
+              ? 'free'
+              : (effectiveServiceTier === 'cloud_sandbox' || provider === 'daytona')
+                ? 'included'
+                : effectiveServiceTier === 'scarce_interactive_cloud'
+                  ? 'low'
+                  : effectiveServiceTier === 'local_compute'
+                    ? 'scarce'
+                    : isFree ? 'free' : 'standard',
           cost: {
-            tier: isFree ? 'free' : 'paid',
             freeTierRemaining: isFree ? quotaRemaining : 0,
           },
           specs,
           preference: Math.min(1, Math.max(0.01, baseWeight * remFrac * usageSpread * errorPenalty)),
           tags: [
             ...(isLowResourceEdge ? ['low_resource_edge_fallback'] : []),
-            ...(manifest?.service_tier ? [manifest.service_tier] : []),
+            ...(effectiveServiceTier ? [effectiveServiceTier] : []),
           ],
           metadata: {
             providerId: provider,
             alias,
-            serviceTier: manifest?.service_tier || null,
+            serviceTier: effectiveServiceTier,
+            quotaRemaining,
             capability,
             unit: snap?.unit || manifest?.capability_contracts?.[capability]?.quota_unit || manifest?.quota_unit || (capability === 'cloud_shell' ? 'hours_per_week' : 'units'),
             totalCalls: stats.totalCalls,
@@ -312,7 +342,6 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
       ...(typeof request.memoryMb === 'number' ? { minMemoryGb: request.memoryMb / 1024 } : {}),
       ...(request.gpuRequired === true ? { gpuRequired: true } : {}),
       ...(request.requiresLocalOnly === true ? { requiredProviders: ['local_daemon'] } : {}),
-      ...(cap === 'cloud_shell' ? { requiredProviders: ['google_cloud'] } : {}),
       isGeneralTechneCompute: request.isGeneralTechneCompute === true,
       furnaceContext: request.isGeneralTechneCompute !== true,
       capability: cap,
@@ -324,7 +353,9 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
             account: String(request.explicitAccount.alias || '').toUpperCase(),
           },
         }
-      : {}),
+      : request.requiresLocalOnly === true
+        ? { pin: { provider: 'local_daemon' } }
+        : {}),
   });
 
   let decision = await runtime.route('ferna_furnace', buildGravityRequest(capability), { nowMs });
@@ -337,7 +368,17 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
     !request.gpuRequired &&
     !request.requiresLocalOnly
   ) {
-    const edgeDecision = await runtime.route('ferna_furnace', buildGravityRequest('functions'), { nowMs });
+    const edgeRuntime = createAtaxGravityRuntime();
+    edgeRuntime.discovery.registerSource(
+      createAccountPoolResourceSource({
+        id: 'atax-ferna-edge-fallback-source',
+        domain: GRAVITY_DOMAINS.COMPUTE,
+        accounts,
+        capability: 'functions',
+        nowMs,
+      }),
+    );
+    const edgeDecision = await edgeRuntime.route('ferna_furnace', buildGravityRequest('functions'), { nowMs });
     if (edgeDecision.status === 'routed') {
       decision = edgeDecision;
       lowResourceEdgeFallbackUsed = true;
@@ -348,7 +389,9 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
   return {
     engine: 'gravity',
     contractVersion: runtime.contractVersion,
+    gravityContractVersion: runtime.contractVersion,
     profileId: 'ferna.furnace.v1',
+    gravityProfileId: 'ferna.furnace.v1',
     capability,
     status: decision.status,
     lowResourceEdgeFallbackUsed,
@@ -360,7 +403,7 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
           capability,
           eligible: true,
           weight: Number((decision.selected.gravityScore * 100).toFixed(2)),
-          remaining_native_quota: selectedRes.quota?.remaining ?? null,
+          remaining_native_quota: selectedRes.metadata?.quotaRemaining ?? selectedRes.quota?.remaining ?? null,
           unit: selectedRes.metadata?.unit || selectedRes.quota?.unit || 'units',
           reset_at: selectedRes.quota?.resetAt || null,
           service_tier: selectedRes.metadata?.serviceTier || null,
@@ -375,7 +418,7 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
       alias: rc.resource.account,
       eligible: true,
       weight: Number((rc.gravityScore * 100).toFixed(2)),
-      remaining_native_quota: rc.resource.quota?.remaining ?? null,
+      remaining_native_quota: rc.resource.metadata?.quotaRemaining ?? rc.resource.quota?.remaining ?? null,
       unit: rc.resource.metadata?.unit || rc.resource.quota?.unit || 'units',
       service_tier: rc.resource.metadata?.serviceTier || null,
     })),
