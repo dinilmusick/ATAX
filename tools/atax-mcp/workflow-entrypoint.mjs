@@ -110,19 +110,23 @@ export function createSingleWorkflowTool({
       description: 'Discover all registered ATAX module node categories (Neura, Ferna, Hydra, Terra, Agora, Techne, Work Continuity) and first-class capabilities with typed ports and schemas.',
       inputSchema: schema({
         query: textField('Optional keyword or intent filter.', 240),
-        category: textField('Optional capability category filter (stock, custom, or module category).', 64),
+        category: textField('Optional capability category filter (all, stock, custom).', 64),
+        capability_id: textField('Optional exact capability ID or slug.', 120),
+        capabilityId: textField('Alias for capability_id.', 120),
         moduleCategory: textField('Optional module category filter (neura, ferna, hydra, terra, agora, techne).', 64),
+        module_category: textField('Alias for moduleCategory.', 64),
         includeModuleNodes: { type: 'boolean', description: 'Include registered module node categories and operations (default true).' },
-        include_endpoints: { type: 'boolean', description: 'Alias to include detailed endpoint definitions (default true).' },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        include_module_nodes: { type: 'boolean', description: 'Alias for includeModuleNodes.' },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => {
-        const normalized = {
-          ...(a || {}),
-          includeModuleNodes: a?.includeModuleNodes !== false,
-        };
-        return service.discoverCapabilities(normalized, db, p, ctx);
-      },
+      handler: async (a, db, p) => service.discoverCapabilities({
+        db,
+        principal: p,
+        category: a?.category || 'all',
+        query: a?.query || '',
+        capabilityId: a?.capability_id || a?.capabilityId || null,
+        moduleCategory: a?.moduleCategory || a?.module_category || null,
+        includeModuleNodes: a?.includeModuleNodes !== false && a?.include_module_nodes !== false,
+      }),
     },
     {
       name: 'compose',
@@ -133,16 +137,34 @@ export function createSingleWorkflowTool({
         name: textField('Workflow name.', 200),
         description: textField('Workflow description.', 2000),
         kind: { type: 'string', enum: ['temporary', 'saved'] },
-        scope: { type: 'string', enum: ['temporary', 'reusable', 'goal_instance'] },
+        tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } },
         definition: { type: 'object', description: 'Canonical Techne Workflow graph definition (nodes, edges, outputNodeId, budgets).' },
+        workflow: { type: 'object', description: 'Alias for definition.' },
         nodes: { type: 'array', description: 'Shorthand nodes array when definition is omitted.' },
         edges: { type: 'array', description: 'Shorthand edges array when definition is omitted.' },
         outputNodeId: textField('Shorthand outputNodeId.', 120),
-        goalId: textField('Optional Goal ID when composing a goal-scoped instance.', 120),
-        goalNodeId: textField('Optional Goal workflow node ID.', 120),
-        ttlHours: { type: 'number', minimum: 0.1, maximum: 720 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.composeWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p) => {
+        const def = a?.definition || a?.workflow || (Array.isArray(a?.nodes)
+          ? {
+              nodes: a.nodes,
+              edges: Array.isArray(a.edges) ? a.edges : [],
+              ...(a.outputNodeId ? { outputNodeId: a.outputNodeId } : {}),
+            }
+          : null);
+        if (!def || typeof def !== 'object') {
+          throw new Error('definition (or workflow / nodes) object is required.');
+        }
+        return service.composeWorkflow({
+          db,
+          principal: p,
+          definition: def,
+          kind: a?.kind || 'temporary',
+          name: a?.name || null,
+          description: a?.description ?? null,
+          tags: Array.isArray(a?.tags) ? a.tags : null,
+        });
+      },
     },
     {
       name: 'validate',
@@ -153,9 +175,13 @@ export function createSingleWorkflowTool({
         workflow_id: textField('Persisted workflow ID to validate.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
         definition: { type: 'object', description: 'Inline Workflow graph definition to validate.' },
-        inputs: { type: 'object', description: 'Optional sample inputs.' },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.validateWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.validateWorkflow({
+        db,
+        principal: p,
+        workflowId: a?.workflow_id || a?.workflowId || null,
+        definition: a?.definition || null,
+      }),
     },
     {
       name: 'execute',
@@ -173,7 +199,19 @@ export function createSingleWorkflowTool({
         timeout_ms: { type: 'integer', minimum: 250, maximum: 600000 },
         timeoutMs: { type: 'integer', minimum: 250, maximum: 600000 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.executeWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p, ctx = {}) => service.executeWorkflow({
+        db,
+        principal: p,
+        env: ctx.env || {},
+        fetcher: ctx.fetcher || globalThis.fetch,
+        workflowId: a?.workflow_id || a?.workflowId || null,
+        definition: a?.definition || null,
+        inputs: a?.inputs || {},
+        confirmed: Boolean(a?.confirmed),
+        timeoutMs: a?.timeout_ms ?? a?.timeoutMs,
+        idempotencyKey: a?.idempotency_key || a?.idempotencyKey || null,
+        context: ctx,
+      }),
     },
     {
       name: 'inspect',
@@ -183,11 +221,12 @@ export function createSingleWorkflowTool({
       inputSchema: schema({
         workflow_id: textField('Workflow ID.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
-        run_id: textField('Optional specific run ID.', 120),
-        runId: textField('Alias for run_id.', 120),
-        include_runs: { type: 'boolean' },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.inspectWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.inspectWorkflow({
+        db,
+        principal: p,
+        workflowId: a?.workflow_id || a?.workflowId,
+      }),
     },
     {
       name: 'edit',
@@ -199,11 +238,27 @@ export function createSingleWorkflowTool({
         workflowId: textField('Alias for workflow_id.', 120),
         name: textField('Updated name.', 200),
         description: textField('Updated description.', 2000),
+        tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } },
+        nodes: { type: 'array', maxItems: 64, items: { type: 'object' } },
+        edges: { type: 'array', maxItems: 192, items: { type: 'object' } },
+        output_node_id: textField('Updated output node ID.', 120),
+        outputNodeId: textField('Alias for output_node_id.', 120),
         definition: { type: 'object', description: 'Updated Workflow graph definition.' },
-        expected_revision: { type: 'integer', minimum: 1 },
-        expectedRevision: { type: 'integer', minimum: 1 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.editWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.editWorkflow({
+        db,
+        principal: p,
+        workflowId: a?.workflow_id || a?.workflowId,
+        patch: {
+          ...(a?.name !== undefined ? { name: a.name } : {}),
+          ...(a?.description !== undefined ? { description: a.description } : {}),
+          ...(a?.tags !== undefined ? { tags: a.tags } : {}),
+          ...(a?.nodes !== undefined ? { nodes: a.nodes } : {}),
+          ...(a?.edges !== undefined ? { edges: a.edges } : {}),
+          ...((a?.output_node_id ?? a?.outputNodeId) !== undefined ? { outputNodeId: a.output_node_id ?? a.outputNodeId } : {}),
+          ...(a?.definition !== undefined ? { definition: a.definition } : {}),
+        },
+      }),
     },
     {
       name: 'rerun',
@@ -213,18 +268,25 @@ export function createSingleWorkflowTool({
       inputSchema: schema({
         workflow_id: textField('Workflow ID to rerun.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
-        run_id: textField('Optional prior run ID to rerun.', 120),
-        runId: textField('Alias for run_id.', 120),
         inputs: { type: 'object' },
         confirmed: { type: 'boolean' },
+        timeout_ms: { type: 'integer', minimum: 250, maximum: 600000 },
+        timeoutMs: { type: 'integer', minimum: 250, maximum: 600000 },
         idempotency_key: textField('Optional idempotency key.', 160),
+        idempotencyKey: textField('Alias for idempotency_key.', 160),
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => {
-        if (typeof service.rerunWorkflow === 'function') {
-          return service.rerunWorkflow(a || {}, db, p, ctx);
-        }
-        return service.executeWorkflow(a || {}, db, p, ctx);
-      },
+      handler: async (a, db, p, ctx = {}) => service.rerunWorkflow({
+        db,
+        principal: p,
+        env: ctx.env || {},
+        fetcher: ctx.fetcher || globalThis.fetch,
+        workflowId: a?.workflow_id || a?.workflowId,
+        inputs: a?.inputs || {},
+        confirmed: Boolean(a?.confirmed),
+        timeoutMs: a?.timeout_ms ?? a?.timeoutMs,
+        idempotencyKey: a?.idempotency_key || a?.idempotencyKey || null,
+        context: ctx,
+      }),
     },
     {
       name: 'resume',
@@ -236,12 +298,23 @@ export function createSingleWorkflowTool({
         workflowId: textField('Alias for workflow_id.', 120),
         run_id: textField('Run ID to resume.', 120),
         runId: textField('Alias for run_id.', 120),
-        from_node_id: textField('Optional node ID to resume from.', 120),
-        fromNodeId: textField('Alias for from_node_id.', 120),
         inputs: { type: 'object' },
         confirmed: { type: 'boolean' },
+        timeout_ms: { type: 'integer', minimum: 250, maximum: 600000 },
+        timeoutMs: { type: 'integer', minimum: 250, maximum: 600000 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.resumeWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p, ctx = {}) => service.resumeWorkflowRun({
+        db,
+        principal: p,
+        env: ctx.env || {},
+        fetcher: ctx.fetcher || globalThis.fetch,
+        workflowId: a?.workflow_id || a?.workflowId,
+        runId: a?.run_id || a?.runId,
+        inputs: a?.inputs || {},
+        confirmed: Boolean(a?.confirmed),
+        timeoutMs: a?.timeout_ms ?? a?.timeoutMs,
+        context: ctx,
+      }),
     },
     {
       name: 'cancel',
@@ -249,13 +322,17 @@ export function createSingleWorkflowTool({
       scope: 'atax:write',
       description: 'Cancel an active or queued Techne Workflow run and propagate cancellation to nested workflows and remote compute.',
       inputSchema: schema({
-        workflow_id: textField('Workflow ID.', 120),
-        workflowId: textField('Alias for workflow_id.', 120),
         run_id: textField('Run ID to cancel.', 120),
         runId: textField('Alias for run_id.', 120),
         reason: textField('Optional cancellation reason.', 500),
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.cancelWorkflowRun(a || {}, db, p, ctx),
+      handler: async (a, db, p, ctx = {}) => service.cancelWorkflowRun({
+        db,
+        principal: p,
+        runId: a?.run_id || a?.runId,
+        reason: a?.reason || 'cancelled_by_user',
+        context: ctx,
+      }),
     },
     {
       name: 'checkpoint',
@@ -271,7 +348,14 @@ export function createSingleWorkflowTool({
         nodeId: textField('Alias for node_id.', 120),
         phase: { type: 'string', enum: ['input', 'output'] },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.getCheckpoint(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.getCheckpoint({
+        db,
+        principal: p,
+        workflowId: a?.workflow_id || a?.workflowId,
+        runId: a?.run_id || a?.runId,
+        nodeId: a?.node_id || a?.nodeId,
+        phase: a?.phase,
+      }),
     },
     {
       name: 'history',
@@ -279,12 +363,19 @@ export function createSingleWorkflowTool({
       scope: 'atax:read',
       description: 'List Techne Workflows and/or execution run history for the authenticated principal.',
       inputSchema: schema({
-        workflow_id: textField('Optional workflow ID filter.', 120),
-        workflowId: textField('Alias for workflow_id.', 120),
-        kind: { type: 'string', enum: ['temporary', 'saved', 'all'] },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        kind: { type: 'string', enum: ['temporary', 'saved'] },
+        tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } },
+        query: textField('Optional keyword query.', 160),
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.listWorkflowHistory(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.listWorkflowHistory({
+        db,
+        principal: p,
+        kind: a?.kind || null,
+        tags: Array.isArray(a?.tags) ? a.tags : null,
+        query: a?.query || '',
+        limit: a?.limit || 50,
+      }),
     },
     {
       name: 'save',
@@ -296,8 +387,18 @@ export function createSingleWorkflowTool({
         workflowId: textField('Alias for workflow_id.', 120),
         name: textField('Optional preset name.', 200),
         description: textField('Optional preset description.', 2000),
+        slug: textField('Optional reusable workflow slug.', 120),
+        tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.saveWorkflow(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.saveWorkflow({
+        db,
+        principal: p,
+        workflowId: a?.workflow_id || a?.workflowId,
+        name: a?.name || null,
+        description: a?.description ?? null,
+        slug: a?.slug || null,
+        tags: Array.isArray(a?.tags) ? a.tags : null,
+      }),
     },
     {
       name: 'instantiate_for_goal',
@@ -311,9 +412,16 @@ export function createSingleWorkflowTool({
         goalId: textField('Alias for goal_id.', 120),
         goal_node_id: textField('Optional Goal workflow node ID.', 120),
         goalNodeId: textField('Alias for goal_node_id.', 120),
-        name: textField('Optional instance name.', 200),
+        label: textField('Optional display label.', 200),
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.instantiateWorkflowForGoal(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.instantiateGoalWorkflowNode({
+        db,
+        principal: p,
+        goalId: a?.goal_id || a?.goalId,
+        sourceWorkflowId: a?.source_workflow_id || a?.sourceWorkflowId,
+        goalNodeId: a?.goal_node_id || a?.goalNodeId || null,
+        label: a?.label || null,
+      }),
     },
     {
       name: 'save_back_to_preset',
@@ -323,10 +431,12 @@ export function createSingleWorkflowTool({
       inputSchema: schema({
         instance_workflow_id: textField('Goal-scoped instance workflow ID.', 120),
         instanceWorkflowId: textField('Alias for instance_workflow_id.', 120),
-        target_preset_id: textField('Optional target preset workflow ID.', 120),
-        targetPresetId: textField('Alias for target_preset_id.', 120),
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.saveGoalInstanceBackToPreset(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.saveGoalWorkflowInstanceBack({
+        db,
+        principal: p,
+        instanceWorkflowId: a?.instance_workflow_id || a?.instanceWorkflowId,
+      }),
     },
     {
       name: 'reconcile_stale',
@@ -334,20 +444,24 @@ export function createSingleWorkflowTool({
       scope: 'atax:write',
       description: 'Reconcile stale running Techne Workflow runs whose remote or local lease has expired.',
       inputSchema: schema({
-        stale_after_ms: { type: 'integer', minimum: 1000, maximum: 86400000 },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        stale_before_iso: textField('Optional ISO-8601 cutoff timestamp.', 64),
+        staleBeforeIso: textField('Alias for stale_before_iso.', 64),
+        limit: { type: 'integer', minimum: 1, maximum: 5000 },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.reconcileStaleRuns(a || {}, db, p, ctx),
+      handler: async (a, db, p) => service.reconcileStaleRuns({
+        db,
+        principal: p,
+        staleBeforeIso: a?.stale_before_iso || a?.staleBeforeIso || null,
+        limit: a?.limit || 500,
+      }),
     },
     {
       name: 'cleanup_expired',
       category: 'maintenance',
       scope: 'atax:write',
       description: 'Clean up expired temporary Techne Workflows and checkpoints.',
-      inputSchema: schema({
-        limit: { type: 'integer', minimum: 1, maximum: 500 },
-      }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.cleanupExpired(a || {}, db, p, ctx),
+      inputSchema: schema({}, [], true),
+      handler: async (_a, db, p) => service.cleanupExpiredWorkflows({ db, principal: p }),
     },
     {
       name: 'session.brain.options',
