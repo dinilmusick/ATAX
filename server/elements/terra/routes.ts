@@ -5,6 +5,11 @@ import {
   createTerraServiceFromEnv,
 } from './service.ts';
 import { syncBurrowToTechneCapability } from './burrowCapabilitySync.ts';
+import {
+  ensurePersistentTechneBurrow,
+  getPersistentTechneBurrow,
+  guardProtectedBurrowMutation,
+} from './techneBurrowBootstrap.ts';
 
 export interface TerraRouteResult {
   status: number;
@@ -58,6 +63,24 @@ export async function dispatchTerraRequest(
       return { status: 200, body: { accounts, fetchedAt: new Date().toISOString() } };
     }
 
+    if (path === '/api/terra/burrows/techne' && method === 'GET') {
+      const burrow = await getPersistentTechneBurrow(runtime.service, ownerKey);
+      return { status: 200, body: { burrow, managedBy: 'terra', canonicalExecutor: 'techne' } };
+    }
+
+    if (path === '/api/terra/burrows/techne/ensure' && method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await ensurePersistentTechneBurrow(runtime.service, runtime.env, {
+        ownerKey,
+        appUrl: typeof body.appUrl === 'string' ? body.appUrl : undefined,
+        coreRepoUrl: typeof body.coreRepoUrl === 'string' ? body.coreRepoUrl : undefined,
+        furnaceId: typeof body.furnaceId === 'string' ? body.furnaceId : undefined,
+        autoRegisterCapability:
+          typeof body.autoRegisterCapability === 'boolean' ? body.autoRegisterCapability : undefined,
+      });
+      return { status: result.created ? 201 : 200, body: result };
+    }
+
     if (path === '/api/terra/burrows' && method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const burrow = await runtime.service.createBurrow(body, ownerKey);
@@ -90,11 +113,13 @@ export async function dispatchTerraRequest(
 
     const burrowActionMatch = path.match(/^\/api\/terra\/burrows\/([^/]+)\/actions?$/);
     if (burrowActionMatch && method === 'POST') {
+      const burrowId = decodeURIComponent(burrowActionMatch[1]);
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      const result = await runtime.service.performAction(
-        decodeURIComponent(burrowActionMatch[1]),
-        String(body.action || '')
-      );
+      const action = String(body.action || '').trim().toLowerCase();
+      if (action === 'pause') {
+        await guardProtectedBurrowMutation(runtime.service, burrowId, 'pause', ownerKey);
+      }
+      const result = await runtime.service.performAction(burrowId, action);
       return { status: 200, body: result };
     }
 
@@ -118,6 +143,7 @@ export async function dispatchTerraRequest(
         return { status: 200, body: { burrow, autoCapability } };
       }
       if (method === 'DELETE') {
+        await guardProtectedBurrowMutation(runtime.service, burrowId, 'delete', ownerKey);
         const result = await runtime.service.deleteBurrow(burrowId);
         return { status: 200, body: result };
       }

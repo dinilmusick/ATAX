@@ -14,10 +14,12 @@ import {
   FERNA_FMRL_POLICY,
   FERNA_FURNACE_NODE_KIND,
   FERNA_FURNACE_NODE_OPERATIONS,
+  FERNA_GRAVITY_ROUTING_POLICY,
   FERNA_SHARD_CATEGORIES,
   FERNA_STACK_PROFILES,
   validateFernaFurnaceNode,
 } from './contract.mjs';
+import { evaluateGravityHardExclusions } from '../../gravity-policy.mjs';
 
 export const FERNA_WORKFLOW_EXTENSION_VERSION = '3.0.0';
 
@@ -100,7 +102,7 @@ export const FERNA_WORKFLOW_OPERATION_SPECS = Object.freeze({
       'script_output',
       'repo_url',
     ]),
-    description: 'Execute a general development/compute command inside a Furnace following FMRL CI preference order.',
+    description: 'Execute a general development/compute command inside a Furnace routed by Gravity.',
   }),
   build: Object.freeze({
     operation: 'build',
@@ -212,6 +214,21 @@ export function validateFernaWorkflowNode(node) {
     );
   }
 
+  if (node.useFmrlFallback === true || node.provider === 'fmrl_bridge' || node.provider === 'fmrl_disposable_public_bridge') {
+    const gate = evaluateGravityHardExclusions({
+      domain: 'ferna_furnace',
+      provider: 'fmrl_disposable_public_bridge',
+      furnaceContext: true,
+      userApprovedFmrlFallback: node.userApprovedFmrlFallback === true,
+      explicitUserApproval: node.explicitUserApproval === true,
+      primaryProvidersExhausted: node.primaryProvidersExhausted === true,
+      repository: String(node.repository || repoUrl || ''),
+    });
+    if (!gate.allowed) {
+      errors.push(`Ferna Furnace node "${id}": ${gate.reason}`);
+    }
+  }
+
   const normalizedNode = {
     ...node,
     kind: FERNA_FURNACE_NODE_KIND,
@@ -219,6 +236,7 @@ export function validateFernaWorkflowNode(node) {
     furnaceId: node.furnaceId || null,
     furnaceName: node.furnaceName || null,
     repoBranch: typeof node.repoBranch === 'string' && node.repoBranch.trim() ? node.repoBranch.trim() : 'main',
+    routingEngine: 'gravity',
     fmrlPolicy: FERNA_FMRL_POLICY.disposablePublicBridgePolicy,
   };
 
@@ -274,6 +292,8 @@ export async function executeFernaWorkflowNode({
     scriptContent,
     command,
     brainContext,
+    routingEngine: 'gravity',
+    gravityPolicy: FERNA_GRAVITY_ROUTING_POLICY,
     ciPreferenceOrder: FERNA_FMRL_POLICY.ciPreferenceOrder,
     principal,
     context,
@@ -326,6 +346,8 @@ export const FERNA_WORKFLOW_NODE_EXTENSION = Object.freeze({
   operations: FERNA_FURNACE_NODE_OPERATIONS,
   operationSpecs: FERNA_WORKFLOW_OPERATION_SPECS,
   ports: FERNA_WORKFLOW_PORTS,
+  routingEngine: 'gravity',
+  gravityPolicy: FERNA_GRAVITY_ROUTING_POLICY,
   policy: FERNA_FMRL_POLICY,
   checkInputCompatibility: checkFernaInputCompatibility,
   validateNode: validateFernaWorkflowNode,

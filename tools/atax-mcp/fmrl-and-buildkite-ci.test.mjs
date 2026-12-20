@@ -79,17 +79,43 @@ test('selectFernaCiTarget prefers Buildkite Remote -> CircleCI -> Buildkite Clou
   assert.equal(r4.provider, 'github_actions');
   assert.equal(r4.fmrlUsed, false);
 
-  const r5 = selectFernaCiTarget({
+  const r5Blocked = selectFernaCiTarget({
     ciAccounts: [ghAccount],
     remoteWorkers: [],
     repository: 'dinilmusick/pocket-calc',
     allowDirectGithubActions: false,
   });
-  assert.equal(r5.tier, 'D_FMRL_LAST_RESORT');
-  assert.equal(r5.fmrlUsed, true);
-  assert.equal(r5.lastDitchFallback, true);
-  assert.equal(r5.retentionPolicy.minRetentionHours, 168);
-  assert.equal(r5.retentionPolicy.minPrRunsBeforeDelete, 2000);
+  assert.equal(r5Blocked.tier, 'FMRL_APPROVAL_REQUIRED');
+  assert.equal(r5Blocked.fmrlUsed, false);
+  assert.equal(r5Blocked.fmrlApprovalRequired, true);
+  assert.equal(r5Blocked.routingEngine, 'gravity');
+
+  const r5Approved = selectFernaCiTarget({
+    ciAccounts: [ghAccount],
+    remoteWorkers: [],
+    repository: 'dinilmusick/pocket-calc',
+    allowDirectGithubActions: false,
+    allowFmrlFallback: true,
+    userApprovedFmrlFallback: true,
+  });
+  assert.equal(r5Approved.tier, 'D_FMRL_LAST_RESORT');
+  assert.equal(r5Approved.fmrlUsed, true);
+  assert.equal(r5Approved.lastDitchFallback, true);
+  assert.equal(r5Approved.explicitUserApproval, true);
+  assert.equal(r5Approved.routingEngine, 'gravity');
+  assert.equal(r5Approved.retentionPolicy.minRetentionHours, 168);
+  assert.equal(r5Approved.retentionPolicy.minPrRunsBeforeDelete, 2000);
+
+  const r5AtaxBlocked = selectFernaCiTarget({
+    ciAccounts: [ghAccount],
+    remoteWorkers: [],
+    repository: 'dinilmusick/ATAX',
+    allowDirectGithubActions: false,
+    allowFmrlFallback: true,
+    userApprovedFmrlFallback: true,
+  });
+  assert.equal(r5AtaxBlocked.fmrlUsed, false);
+  assert.equal(r5AtaxBlocked.code, 'FMRL_FORBIDDEN_FOR_ATAX_REPO');
 });
 
 test('Buildkite API adapter verifies identity, dispatches to ATAX Remote queue, inspects builds, and redacts secrets', async () => {

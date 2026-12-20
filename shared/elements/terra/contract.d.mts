@@ -86,6 +86,40 @@ export declare const TERRA_BURROW_STATUSES: readonly TerraBurrowStatus[];
 export declare const TERRA_BURROW_LINK_MODES: readonly TerraBurrowLinkMode[];
 export declare const TERRA_BURROW_ACTIONS: readonly TerraBurrowAction[];
 export declare const TERRA_PROVIDER_CATALOG: Readonly<Record<string, TerraProviderSpec>>;
+export declare const TERRA_GRAVITY_ROUTING_POLICY: Readonly<Record<string, unknown>>;
+export declare const TECHNE_WORKFLOW_BURROW_SPEC: Readonly<{
+  slug: 'techne-workflow-runtime';
+  name: string;
+  description: string;
+  role: 'canonical_workflow_executor';
+  managedBy: 'terra';
+  canonicalExecutor: 'techne';
+  routingEngine: 'gravity';
+  persistent: true;
+  systemManaged: true;
+  protectedFromDeletion: true;
+  protectedFromPause: true;
+  uiEnabled: true;
+  capabilitySlug: string;
+  capabilityName: string;
+  capabilityEndpointPath: string;
+  capabilityEndpointMethod: string;
+  linkMode: TerraBurrowLinkMode;
+}>;
+export declare const TERRA_BURROW_LIFECYCLE_POLICY: Readonly<{
+  ownerElement: 'terra';
+  unitName: 'Burrow';
+  routingEngine: 'gravity';
+  canonicalWorkflowExecutor: 'techne';
+  managedLifecycleActions: readonly TerraBurrowAction[];
+  persistentSystemBurrows: readonly string[];
+}>;
+export declare function isPersistentProtectedBurrow(burrow: Record<string, unknown> | null | undefined): boolean;
+export declare function buildTechneBurrowSeedInput(options?: {
+  appUrl?: string | null;
+  coreRepoUrl?: string | null;
+  furnaceId?: string | null;
+}): Record<string, unknown>;
 
 export declare function normalizeTerraSlug(raw: unknown, fallback?: string): string;
 export declare function normalizeTerraProvider(rawProvider: unknown, categoryHint?: string | null): string | null;

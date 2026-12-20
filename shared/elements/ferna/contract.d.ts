@@ -23,8 +23,18 @@ export interface FernaProviderSpec {
 export interface FernaFmrlPolicy {
   readonly element: 'ferna';
   readonly unitName: 'Furnace';
+  readonly routingEngine: 'gravity';
   readonly fmrlIncludedInFurnace: boolean;
+  readonly fmrlRetiredAsGeneralRouter: boolean;
+  readonly fmrlRequiresExplicitUserApproval: boolean;
+  readonly fmrlStronglyFencedFurnaceFallbackOnly: boolean;
   readonly disposablePublicBridgePolicy: 'last_resort_only';
+  readonly disposablePublicRepoLastDitchOnly: boolean;
+  readonly fmrlPoolMinRetentionDays: number;
+  readonly fmrlPoolMinRetentionHours: number;
+  readonly fmrlPoolMinPrRunsBeforeDelete: number;
+  readonly fmrlPoolLifecycleStrategy: string;
+  readonly preferredCiProviders: readonly string[];
   readonly ciPreferenceOrder: readonly string[];
   readonly codespaceMinDeleteAgeDays: number;
   readonly codespaceMinDeleteAgeHours: number;
@@ -83,7 +93,10 @@ export declare const FERNA_SHARD_CATEGORIES: readonly FernaShardCategory[];
 export declare const FERNA_FURNACE_STATUSES: readonly FernaFurnaceStatus[];
 export declare const FERNA_STACK_PROFILES: readonly FernaStackProfile[];
 export declare const FERNA_PROVIDER_CATALOG: Readonly<Record<string, FernaProviderSpec>>;
+export declare const FERNA_GRAVITY_ROUTING_POLICY: Readonly<Record<string, unknown>>;
 export declare const FERNA_FMRL_POLICY: FernaFmrlPolicy;
+export declare const FERNA_DEV_CAPABILITY_PATTERNS: readonly RegExp[];
+export declare function isSoftwareDevelopmentCapability(capability: Record<string, unknown> | null | undefined): boolean;
 
 export declare function normalizeFernaSlug(raw: unknown, fallback?: string): string;
 export declare function normalizeFernaProvider(rawProvider: unknown, categoryHint?: string | null): string | null;

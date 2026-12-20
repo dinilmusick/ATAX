@@ -1,11 +1,20 @@
 ---
 name: fmrl-cloud-dev
-description: Deterministic workload-aware FMRL development capability: routes standard CI/build/test to CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions, FMRL-* bridge), prioritizes connected online ATAX local workers FIRST over GitHub Codespaces for local-machine/CLI tasks to save Codespaces tokens, and coordinates preview deploys, Cloud Shell/browser debugging, and rotated AI repair.
+description: Retired as a general module/router. Software-development capabilities now live under Ferna-category Workflow nodes (Furnaces) with Gravity provider routing; the FMRL public-repository bridge is retained strictly as an explicitly user-approved, strongly fenced last-resort Furnace fallback.
 ---
 
-# FMRL Development Capability — Part of Ferna / Furnace (`fmrl-cloud-dev`)
+# FMRL Retirement Notice — Ferna Furnaces + Gravity Routing (`fmrl-cloud-dev`)
 
-FMRL now operates inside **Ferna (Furnace)** — the ATAX development, build, compile, and testing element. Build, test, run local-machine CLI workflows, deploy previews, debug in headless Chromium / Cloud Shell, and repair applications with **deterministic workload-aware prioritization** and **GitHub account-safety guardrails**.
+**FMRL is retired as a general module and compute router.**
+
+- **Software-development capabilities** (skills, scripts, repositories, CI/CD, Codespaces, and dev tooling) are consolidated under **Ferna-category Workflow nodes**, with **Furnaces** as stack-tailored development environments.
+- **Provider routing** across compute, CI, AI inference, hosting, and storage is handled by the standalone shared **Gravity Engine** (`shared/gravity-policy.mjs` and `tools/atax-mcp/gravity-router.mjs`). Repository-host CI is **hard-excluded** from general Techne workflow compute.
+- **Burrow lifecycle** is consolidated under **Terra**, including the persistent, Terra-managed **Techne Burrow** (`techne-workflow-runtime`) hosting the Techne Workflow application/runtime while preserving **Techne** as the canonical Workflow executor.
+- **FMRL Public-Repository Bridge (Strongly Fenced Last-Resort Furnace Fallback Only)**:
+  - Never selected automatically and never available outside a Ferna Furnace context.
+  - Requires **explicit user approval** (`userApprovedFmrlFallback: true` / `explicitUserApproval: true`) **and** exhaustion of all eligible Gravity-routed primary CI providers (Buildkite Remote agents, CircleCI, Buildkite Cloud, GitLab CI, Direct GitHub Actions).
+  - Strictly forbidden for `dinilmusick/ATAX`.
+  - Preserves the **7-day (168h) AND 2,000-PR-run** minimum pool retention lock (`tools/atax-mcp/fmrl-pool.mjs`), the **3-day (72h / 4,320 min)** minimum Codespace deletion age (`tools/atax-mcp/github-codespaces-lifecycle.mjs`), weighted multi-account rotation, account isolation, and zero credential exposure.
 
 ## Deterministic Workload Prioritization Matrix (Hardened)
 
