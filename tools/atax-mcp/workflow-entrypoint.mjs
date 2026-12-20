@@ -1,10 +1,14 @@
 /**
- * Canonical ATAX 3.0 Single Public MCP Tool Entrypoint: `atax_workflow`.
+ * Canonical ATAX 3.0 Public MCP Tool Entrypoints:
+ *   1. `atax_workflow` — primary Techne Workflow execution interface
+ *   2. `atax_workflow_debug` — inspect run checkpoints and per-node / per-edge data flow
+ *   3. `atax_workflow_nodes` — list available workflow nodes and their typed handles
+ *   4. `atax_workflow_handle_suggest` — suggest compatible nodes for a target workflow node handle
+ *   5. `atax_workflow_run_history` — list recently executed workflow runs (5m default, 30d max)
  *
- * This is the SOLE public executable MCP tool exposed by ATAX on `/mcp`.
- * No legacy consolidated, module, or direct execution tools are exposed.
+ * No other public executable MCP tools are exposed on `/mcp`.
  *
- * Required canonical lifecycle operations:
+ * Required canonical lifecycle operations on `atax_workflow`:
  *   operations.list, discover, compose, validate, execute, inspect, edit,
  *   rerun, resume, cancel, checkpoint, history, save
  *
@@ -14,6 +18,12 @@
  */
 
 import {
+  DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES,
+  MAX_WORKFLOW_RUN_HISTORY_DAYS,
+  PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
+  PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
 } from '../../shared/techne-workflow-contract.mjs';
 
@@ -535,7 +545,7 @@ export function createSingleWorkflowTool({
   return {
     name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
     description:
-      'Universal ATAX 3.0 Techne Workflow execution interface (the sole public MCP tool). '
+      'Universal ATAX 3.0 Techne Workflow execution interface (primary public MCP tool alongside four read-only workflow companion tools: atax_workflow_debug, atax_workflow_nodes, atax_workflow_handle_suggest, and atax_workflow_run_history). '
       + 'Call operation "operations.list" for authorized lifecycle operations, "discover" to inspect all registered module node categories '
       + '(Neura, Ferna, Hydra, Terra, Agora, Techne, and Work Continuity) and first-class capabilities (including private/public GitHub repository inspection and Vault-backed provider integrations), then "compose", "validate", "execute", '
       + '"inspect", "edit", "rerun", "resume", "cancel", "checkpoint", "history", or "save". '
@@ -581,4 +591,156 @@ export function createSingleWorkflowTool({
       return op.handler(opInput, db, principal, ctx);
     },
   };
+}
+
+/**
+ * Create the complete frozen public MCP tool set for ATAX 3.0:
+ * `atax_workflow` plus the 4 read-only companion endpoints:
+ * `atax_workflow_debug`, `atax_workflow_nodes`, `atax_workflow_handle_suggest`,
+ * and `atax_workflow_run_history`.
+ */
+export function createWorkflowPublicTools({
+  service,
+  invokeTool,
+  canUseScope = () => true,
+} = {}) {
+  if (!service) {
+    throw new Error('createWorkflowPublicTools requires a capabilityWorkflowService instance.');
+  }
+
+  const primaryWorkflowTool = createSingleWorkflowTool({
+    service,
+    invokeTool,
+    canUseScope,
+  });
+
+  const debugWorkflowTool = {
+    name: PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME,
+    description:
+      'Debug an executed Techne Workflow run via durable checkpoints and inspect the redacted data flowing through each node and edge of the ran workflow.',
+    scope: 'atax:read',
+    inputSchema: schema({
+      run_id: textField('Executed workflow run ID to debug (optional if workflow_id is provided to inspect its latest run).', 120),
+      runId: textField('Alias for run_id.', 120),
+      workflow_id: textField('Optional workflow ID (used to resolve the latest run when run_id is omitted, or to disambiguate).', 120),
+      workflowId: textField('Alias for workflow_id.', 120),
+      node_id: textField('Optional node ID filter to inspect checkpoints and data for a single node.', 120),
+      nodeId: textField('Alias for node_id.', 120),
+      edge_id: textField('Optional edge ID filter to inspect data flowing across a single edge.', 160),
+      edgeId: textField('Alias for edge_id.', 160),
+      include_payloads: { type: 'boolean', description: 'Include redacted node input/output, edge transfer, and checkpoint payloads (default true).' },
+      includePayloads: { type: 'boolean', description: 'Alias for include_payloads.' },
+    }),
+    invoke: async (args, db, principal) => service.debugWorkflowRun({
+      db,
+      principal,
+      runId: args?.run_id || args?.runId || null,
+      workflowId: args?.workflow_id || args?.workflowId || null,
+      nodeId: args?.node_id || args?.nodeId || null,
+      edgeId: args?.edge_id || args?.edgeId || null,
+      includePayloads: args?.include_payloads !== false && args?.includePayloads !== false,
+    }),
+  };
+
+  const listNodesTool = {
+    name: PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME,
+    description:
+      'Fetch all available nodes that can be used in a Techne Workflow (built-in control/transform nodes, registered module-category adapters, and capability endpoints) along with their typed input/output handles.',
+    scope: 'atax:read',
+    inputSchema: schema({
+      query: textField('Optional keyword filter across node IDs, names, descriptions, and capabilities.', 240),
+      category: textField('Optional capability category filter (all, stock, custom).', 64),
+      module_category: textField('Optional module category filter (neura, ferna, hydra, terra, agora, techne).', 64),
+      moduleCategory: textField('Alias for module_category.', 64),
+      include_builtins: { type: 'boolean', description: 'Include built-in workflow node types (default true).' },
+      includeBuiltins: { type: 'boolean', description: 'Alias for include_builtins.' },
+      include_module_nodes: { type: 'boolean', description: 'Include registered module-category adapter nodes (default true).' },
+      includeModuleNodes: { type: 'boolean', description: 'Alias for include_module_nodes.' },
+      include_capabilities: { type: 'boolean', description: 'Include capability endpoint nodes (default true).' },
+      includeCapabilities: { type: 'boolean', description: 'Alias for include_capabilities.' },
+    }),
+    invoke: async (args, db, principal) => service.listAvailableWorkflowNodes({
+      db,
+      principal,
+      query: args?.query || '',
+      category: args?.category || 'all',
+      moduleCategory: args?.module_category || args?.moduleCategory || null,
+      includeBuiltins: args?.include_builtins !== false && args?.includeBuiltins !== false,
+      includeModuleNodes: args?.include_module_nodes !== false && args?.includeModuleNodes !== false,
+      includeCapabilities: args?.include_capabilities !== false && args?.includeCapabilities !== false,
+    }),
+  };
+
+  const handleSuggestTool = {
+    name: PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME,
+    description:
+      'Target a specific handle of a node inside a Techne Workflow and return ranked suggestions of all compatible nodes (both existing graph nodes that avoid cycles and available catalog nodes) that can be connected there.',
+    scope: 'atax:read',
+    inputSchema: schema({
+      workflow_id: textField('Persisted workflow ID containing the target node (provide workflow_id or definition).', 120),
+      workflowId: textField('Alias for workflow_id.', 120),
+      definition: { type: 'object', description: 'Inline Techne Workflow definition containing the target node.' },
+      node_id: textField('Target node ID within the workflow.', 120),
+      nodeId: textField('Alias for node_id.', 120),
+      handle_id: textField('Optional handle ID on the target node (e.g., "output", "input", "true", "false", "items", "error"). Defaults to the primary handle for handle_direction.', 120),
+      handleId: textField('Alias for handle_id.', 120),
+      handle_direction: { type: 'string', enum: ['input', 'output'], description: 'Optional direction of the targeted handle ("input" or "output") to disambiguate or select default handle.' },
+      handleDirection: { type: 'string', enum: ['input', 'output'], description: 'Alias for handle_direction.' },
+      query: textField('Optional keyword filter to narrow suggested compatible nodes.', 240),
+      limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum number of catalog suggestions to return (default 50).' },
+    }),
+    invoke: async (args, db, principal) => service.suggestCompatibleNodesForHandle({
+      db,
+      principal,
+      workflowId: args?.workflow_id || args?.workflowId || null,
+      definition: args?.definition || null,
+      nodeId: args?.node_id || args?.nodeId || null,
+      handleId: args?.handle_id || args?.handleId || null,
+      handleDirection: args?.handle_direction || args?.handleDirection || null,
+      query: args?.query || '',
+      limit: args?.limit || 50,
+    }),
+  };
+
+  const runHistoryTool = {
+    name: PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
+    description:
+      `List recently executed Techne Workflow runs. Defaults to the previous ${DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES} minutes and accepts a custom history duration up to a maximum of ${MAX_WORKFLOW_RUN_HISTORY_DAYS} days.`,
+    scope: 'atax:read',
+    inputSchema: schema({
+      duration: textField(`Optional lookback duration string such as "5m", "30m", "2h", "7d", or "30d" (default "${DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES}m", max "${MAX_WORKFLOW_RUN_HISTORY_DAYS}d").`, 64),
+      duration_minutes: { type: 'number', minimum: 0.01, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60, description: 'Optional lookback duration in minutes (max 43200 = 30 days).' },
+      durationMinutes: { type: 'number', minimum: 0.01, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60, description: 'Alias for duration_minutes.' },
+      duration_hours: { type: 'number', minimum: 0.001, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24, description: 'Optional lookback duration in hours (max 720 = 30 days).' },
+      durationHours: { type: 'number', minimum: 0.001, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24, description: 'Alias for duration_hours.' },
+      duration_days: { type: 'number', minimum: 0.001, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS, description: `Optional lookback duration in days (max ${MAX_WORKFLOW_RUN_HISTORY_DAYS}).` },
+      durationDays: { type: 'number', minimum: 0.001, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS, description: 'Alias for duration_days.' },
+      duration_seconds: { type: 'number', minimum: 1, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60 * 60, description: 'Optional lookback duration in seconds (max 2592000 = 30 days).' },
+      durationSeconds: { type: 'number', minimum: 1, maximum: MAX_WORKFLOW_RUN_HISTORY_DAYS * 24 * 60 * 60, description: 'Alias for duration_seconds.' },
+      workflow_id: textField('Optional workflow ID filter.', 120),
+      workflowId: textField('Alias for workflow_id.', 120),
+      status: textField('Optional run status filter (e.g. completed, failed, cancelled, running).', 64),
+      limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum number of runs to return (default 100).' },
+    }),
+    invoke: async (args, db, principal) => service.listWorkflowRunHistory({
+      db,
+      principal,
+      duration: args?.duration ?? null,
+      durationMinutes: args?.duration_minutes ?? args?.durationMinutes ?? null,
+      durationHours: args?.duration_hours ?? args?.durationHours ?? null,
+      durationDays: args?.duration_days ?? args?.durationDays ?? null,
+      durationSeconds: args?.duration_seconds ?? args?.durationSeconds ?? null,
+      workflowId: args?.workflow_id || args?.workflowId || null,
+      status: args?.status || null,
+      limit: args?.limit || 100,
+    }),
+  };
+
+  return [
+    primaryWorkflowTool,
+    debugWorkflowTool,
+    listNodesTool,
+    handleSuggestTool,
+    runHistoryTool,
+  ];
 }
