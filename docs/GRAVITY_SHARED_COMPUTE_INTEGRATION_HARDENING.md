@@ -195,3 +195,41 @@ The provider-account create and edit selectors must share one canonical category
 - **Platform Integrations:** Google, Gmail, and Meta.
 
 The catalog must fail visibly during development if a registered provider has no explicit category. Do not silently put unknown providers into a generic infrastructure bucket. Both account creation and account editing must use the same group builder. Adding a provider requires adding it to the canonical manifest, its category, authentication/identity probe and capability-specific adapter; a UI-only entry is not a working integration.
+
+
+## Provider credential expiration and rotation alerts
+
+Credential expiry is part of the provider-account lifecycle and applies to both newly added and already configured accounts.
+
+### Data model and ownership
+
+- Store an optional `expires_at` timestamp against the credential record in the canonical private credential vault (prefer `atax_private.provider_credentials`, not an unvalidated UI-only metadata field). Existing credentials remain valid and have a null expiry until an owner sets one.
+- Expose a safe `expiresAt` field in authorized provider-account summaries. Never expose credential material or secret-bearing metadata.
+- Use an explicit UTC timestamp internally. The UI may accept a calendar date in the user's local timezone, but must normalize it consistently and display the effective date/time and timezone.
+- Expiry is distinct from last verification, OAuth access-token refresh expiry, credential rotation time, account disablement, and FMRL/workspace TTL. Do not conflate these lifecycle clocks.
+- Expiry can be set, changed, or cleared for an existing account without replacing or re-submitting its secret. It must be possible to set expiry during account creation as well.
+- Changes must be owner-authorized, scoped to the exact provider/account alias and credential version, audited, and concurrency-safe. Updating an expiry date must not rotate, reveal, or rewrite the secret.
+
+### UI and MCP surface
+
+- Account tiles show a clear expiry state: no date configured, expiring soon, expired, or current. Show the date and a path to edit it.
+- The account create/edit flow supports setting or clearing expiry. Existing account tiles must provide an expiry-only edit operation that does not require a new credential.
+- Expose equivalent read and write operations through the ATAX MCP capability/workflow interface so an agent can list expiry state and set, update, or clear it for an existing account. Use the same backend service and authorization rules as the UI; do not create a second expiry store or bypass the Vault.
+- MCP responses return only account identity, expiry state, and safe audit/result fields—never secret values.
+
+### Alerting and rotation lifecycle
+
+- Generate advance alerts at configurable lead times. Initial defaults: 30, 14, 7, and 1 day before expiry, plus an expired alert. Avoid duplicate alerts for the same account, credential version, expiry timestamp, and threshold.
+- Alerts identify the provider and account alias, expiry date, urgency, and the action to rotate/update the credential. Never include the credential itself.
+- Deliver alerts through the existing ATAX notification surface and expose the same pending/overdue state to the account tiles and MCP interface. Use a durable scheduled/periodic evaluation mechanism already supported by ATAX; do not add an in-process timer or assume a resident agent.
+- Recompute or invalidate pending alerts when an expiry is changed or cleared, a credential is rotated/revoked, or the account is deleted. Keep an audit trail of alert creation and acknowledgement/dismissal.
+- Expiration is advisory by default: do not automatically disable an account, revoke a provider key, or interrupt running workloads solely because the configured date has passed. Provider-specific hard expiry or revocation is a separate verified state. Surface expired credentials as urgent and require explicit owner action unless an independently verified provider response establishes that the credential is invalid.
+
+### Acceptance and tests
+
+- Migration safely adds nullable expiry support without breaking existing accounts or changing existing secret material.
+- Existing accounts can receive, change, and clear expiry through both UI and MCP without credential re-entry.
+- New account creation can set expiry in the same flow.
+- Alerts fire once at each configured threshold, remain durable across Worker restarts, and do not duplicate under concurrent evaluation.
+- Changing expiry, rotating credentials, revoking credentials, and deleting accounts correctly reconcile outstanding alerts.
+- Tests cover UTC/local-date boundaries, leap days, DST transitions, null expiry, already-expired dates, concurrent updates, stale credential versions, authorization failures, and secret redaction.
