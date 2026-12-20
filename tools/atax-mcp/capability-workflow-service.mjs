@@ -812,20 +812,25 @@ export function createCapabilityWorkflowService({
     // so cycles introduced by modifying a callee (e.g. A->B exists, now editing B->A)
     // are caught immediately.
     if (includeCallers && selfWorkflowId) {
+      // Bound caller scan to saved workflows (temporary workflows cannot be
+      // referenced as reusable subworkflows) and cap total fetches so
+      // Cloudflare Workers' 50-subrequest budget is never exhausted.
       const summaries = await store.listWorkflows(db, {
         ownerId: principal.id,
-        limit: 100,
+        kind: 'saved',
+        limit: 20,
         nowMs,
       }).catch(() => []);
       for (const item of summaries) {
-        if (item?.id && item.id !== selfWorkflowId && !seen.has(item.id)) {
+        if (item?.id && item.kind !== 'temporary' && item.id !== selfWorkflowId && !seen.has(item.id)) {
           seen.add(item.id);
           queue.push(item.id);
         }
       }
     }
 
-    while (queue.length > 0 && knownMap.size < 100) {
+    const maxTransitiveLoads = includeCallers ? 25 : 40;
+    while (queue.length > 0 && knownMap.size < maxTransitiveLoads) {
       const subId = queue.shift();
       if (subId === selfWorkflowId) continue;
       const full = await store.getWorkflow(db, {
@@ -3340,7 +3345,8 @@ export function createCapabilityWorkflowService({
     const totalWfNodes = nodesList.length;
     const completedWfNodes = nodesList.filter((n) => n.status === 'completed' && n.acceptancePassed !== false).length;
     const failedWfNodes = nodesList.filter((n) => n.status === 'failed' || n.status === 'timed_out').length;
-    const goalProgress = totalWfNodes > 0 ? Math.round((completedWfNodes / totalWfNodes) * 100) : 0;
+    const goalProgressRatio = totalWfNodes > 0 ? Number((completedWfNodes / totalWfNodes).toFixed(4)) : 0;
+    const goalProgress = Math.round(goalProgressRatio * 100);
     let nextGoalStatus = goalRow.status || 'in_progress';
     if (totalWfNodes > 0 && completedWfNodes === totalWfNodes) {
       nextGoalStatus = 'completed';
@@ -3361,7 +3367,7 @@ export function createCapabilityWorkflowService({
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({
           status: nextGoalStatus,
-          progress: goalProgress,
+          progress: goalProgressRatio,
           metadata: meta,
           updated_at: nowIso,
           ...(nextGoalStatus === 'completed' ? { completed_at: nowIso } : {}),
