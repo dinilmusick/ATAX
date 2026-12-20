@@ -107,6 +107,7 @@ export function createCapabilityWorkflowTools(service) {
         inputs: { type: 'object', description: 'Top-level workflow inputs accessible via $inputs.<key>' },
         confirmed: { type: 'boolean', description: 'Explicit confirmation for endpoints requiring side-effect confirmation' },
         timeout_ms: { type: 'integer', minimum: 500, maximum: 300000, description: 'Optional whole-run timeout in milliseconds' },
+        idempotency_key: text('Optional idempotency key to prevent duplicate execution on retries', 160),
       }),
       async (a, db, p, ctx = {}) => service.executeWorkflow({
         db,
@@ -118,6 +119,7 @@ export function createCapabilityWorkflowTools(service) {
         inputs: a.inputs || {},
         confirmed: Boolean(a.confirmed),
         timeoutMs: a.timeout_ms,
+        idempotencyKey: a.idempotency_key || null,
         context: ctx,
       })
     ),
@@ -182,6 +184,7 @@ export function createCapabilityWorkflowTools(service) {
           inputs: { type: 'object', description: 'Runtime inputs for the rerun' },
           confirmed: { type: 'boolean' },
           timeout_ms: { type: 'integer', minimum: 500, maximum: 300000 },
+          idempotency_key: text('Optional idempotency key to prevent duplicate rerun on retries', 160),
         },
         ['workflow_id']
       ),
@@ -194,6 +197,7 @@ export function createCapabilityWorkflowTools(service) {
         inputs: a.inputs || {},
         confirmed: Boolean(a.confirmed),
         timeoutMs: a.timeout_ms,
+        idempotencyKey: a.idempotency_key || null,
         context: ctx,
       })
     ),
@@ -307,6 +311,70 @@ export function createCapabilityWorkflowTools(service) {
     ),
 
     tool(
+      'atax_workflow_cancel',
+      'Cancel an in-flight Workflow run and propagate cancellation to active nested runs and remote dispatches.',
+      'atax:write',
+      schema(
+        {
+          run_id: text('Workflow run ID (r_...) to cancel', 64),
+          reason: text('Optional cancellation reason', 200),
+        },
+        ['run_id']
+      ),
+      async (a, db, p, ctx = {}) => service.cancelWorkflowRun({
+        db,
+        principal: p,
+        runId: a.run_id,
+        reason: a.reason || 'cancelled_by_user',
+        context: ctx,
+      })
+    ),
+
+    tool(
+      'atax_workflow_resume',
+      'Resume an interrupted Workflow run by reconciling durable dispatch records and hydrating already-completed node outputs without re-executing completed nodes.',
+      'atax:write',
+      schema(
+        {
+          workflow_id: text('Workflow ID (w_...) to resume', 64),
+          run_id: text('Interrupted run ID (r_...) to resume', 64),
+          inputs: { type: 'object', description: 'Optional top-level workflow inputs' },
+          confirmed: { type: 'boolean' },
+          timeout_ms: { type: 'integer', minimum: 500, maximum: 300000 },
+        },
+        ['workflow_id', 'run_id']
+      ),
+      async (a, db, p, ctx = {}) => service.resumeWorkflowRun({
+        db,
+        principal: p,
+        env: ctx.env || {},
+        fetcher: ctx.fetcher || globalThis.fetch,
+        workflowId: a.workflow_id,
+        runId: a.run_id,
+        inputs: a.inputs || {},
+        confirmed: Boolean(a.confirmed),
+        timeoutMs: a.timeout_ms,
+        context: ctx,
+      })
+    ),
+
+    tool(
+      'atax_workflow_reconcile_stale',
+      'Deterministically reconcile stale running Workflow executions whose execution leases have expired into terminal timed_out state while preserving all historical records and evidence.',
+      'atax:write',
+      schema({
+        stale_before_iso: text('Optional ISO-8601 cutoff timestamp for legacy runs without lease_expires_at (default: 5 minutes ago)', 64),
+        limit: { type: 'integer', minimum: 1, maximum: 5000, description: 'Maximum stale runs to reconcile in one call (default 500)' },
+      }),
+      async (a, db, p) => service.reconcileStaleRuns({
+        db,
+        principal: p,
+        staleBeforeIso: a.stale_before_iso || null,
+        limit: a.limit || 500,
+      })
+    ),
+
+    tool(
       'atax_workflow_cleanup_expired',
       'Deterministically purge expired temporary workflows (past 24-hour retention) for the authenticated principal.',
       'atax:write',
@@ -340,6 +408,9 @@ export const WORKFLOW_SURFACE_ALLOWED_TOOLS = Object.freeze([
   'atax_workflow_save',
   'atax_workflow_instantiate_for_goal',
   'atax_workflow_save_back_to_preset',
+  'atax_workflow_cancel',
+  'atax_workflow_resume',
+  'atax_workflow_reconcile_stale',
   'atax_workflow_cleanup_expired',
   // Durable Vision -> Goal -> Task -> WorkSocket control plane
   'atax_query_graph',
