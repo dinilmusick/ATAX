@@ -83,6 +83,16 @@ function toRouterRequest(a = {}) {
     requireRemoteEvidence: a.require_remote_evidence,
     allowDirectPrivateGithubActions: a.allow_direct_private_github_actions,
     forceFmrl: a.force_fmrl,
+    fmrlAuthorization: a.fmrl_authorization,
+    interactiveClient: a.interactive_client,
+    sourceAccount: a.source_account,
+    repository: a.repository,
+    ref: a.ref,
+    branch: a.branch,
+    workflow: a.workflow,
+    event: a.event,
+    command: a.command,
+    runner_os: a.runner_os,
     mode: a.mode,
   };
 }
@@ -709,7 +719,9 @@ export const unifiedTools = [
       local_runtime_sufficient: { type: 'boolean' },
       require_remote_evidence: { type: 'boolean' },
       allow_direct_private_github_actions: { type: 'boolean' },
-      force_fmrl: { type: 'boolean' },
+      force_fmrl: { type: 'boolean', description: 'Requests FMRL consideration only after non-FMRL evaluation; NEVER bypasses user approval or account selection.' },
+      interactive_client: { type: 'boolean', description: 'Set false for non-interactive clients (fails closed if only FMRL remains).' },
+      fmrl_authorization: { type: 'object', description: 'Workload-bound two-stage FMRL user authorization envelope (decision, approval_id, workload_fingerprint, expires_at, selected_host_account, optional source_account_authorization).' },
       preferred_providers: { type: 'array', items: { type: 'string', maxLength: 64 }, maxItems: 20 },
       fmrl_account: { type: 'string', maxLength: 48 },
       source_account: { type: 'string', maxLength: 48 },
@@ -738,7 +750,7 @@ export const unifiedTools = [
       const req = toRouterRequest({ ...a, capability: 'ci_cd' });
       const preDecision = allocateCiExecution(accounts, req);
 
-      if (preDecision.tier === 'D_FMRL_LAST_RESORT') {
+      if (preDecision.tier === 'D_FMRL_LAST_RESORT' && preDecision.selected) {
         if (!p.scopes?.has('atax:fmrl:execute') && !p.scopes?.has('atax:admin')) {
           throw new Error('atax:fmrl:execute scope required for disposable FMRL last-resort fallback');
         }
@@ -798,6 +810,11 @@ export const unifiedTools = [
           tier: result.tier,
           execution_mode: result.execution_mode,
           ci_execution_provider: result.ci_execution_provider,
+          fmrl_status: result.fmrl_status || null,
+          requires_user_decision: Boolean(result.requires_user_decision),
+          fmrl_prompt: result.fmrl_prompt || null,
+          eligible_fmrl_host_accounts: result.eligible_fmrl_host_accounts || [],
+          fmrl_authorization: result.fmrl_authorization || null,
           fmrl_workspace_account: result.fmrl_workspace_account,
           fmrl_used: Boolean(result.fmrl_used),
           provider: null,
@@ -836,6 +853,8 @@ export const unifiedTools = [
         tier: result.tier,
         execution_mode: result.execution_mode,
         ci_execution_provider: result.ci_execution_provider,
+        fmrl_status: result.fmrl_status || 'normal_provider_execution',
+        requires_user_decision: false,
         fmrl_workspace_account: result.fmrl_workspace_account,
         fmrl_used: result.fmrl_used,
         provider: result.selected.provider,
@@ -1219,7 +1238,9 @@ export const unifiedTools = [
       fmrl_account: { type: 'string', maxLength: 48, description: 'Optional healthy GitHub host account alias for FMRL pool execution' },
       source_account: { type: 'string', maxLength: 48, description: 'Optional GitHub source account alias with clone access to the private repository' },
       runner_os: { type: 'string', enum: ['ubuntu-latest', 'macos-15', 'macos-15-intel', 'macos-14'], description: 'Optional FMRL runner OS' },
-      force_fmrl: { type: 'boolean', description: 'Optional flag to route directly to Tier D FMRL' },
+      force_fmrl: { type: 'boolean', description: 'Requests FMRL consideration only after non-FMRL evaluation; NEVER bypasses user approval or account selection.' },
+      interactive_client: { type: 'boolean', description: 'Set false for non-interactive clients (fails closed if only FMRL remains).' },
+      fmrl_authorization: { type: 'object', description: 'Workload-bound two-stage FMRL user authorization envelope.' },
       ci_mode: { type: 'string', enum: ['direct', 'workflow'], description: 'Optional FMRL CI mode (direct or workflow)' },
       command: { type: 'string', maxLength: 4000, description: 'Optional secret-bound command for FMRL direct mode' },
       preview_url: { type: 'string', maxLength: 2048, description: 'Optional preview URL for headless browser verification' },
@@ -1255,6 +1276,8 @@ export const unifiedTools = [
         sourceAccount: a.source_account || null,
         runnerOs: a.runner_os || null,
         forceFmrl: Boolean(a.force_fmrl),
+        fmrlAuthorization: a.fmrl_authorization || null,
+        interactiveClient: a.interactive_client !== false,
         ciMode: a.ci_mode || null,
         command: a.command || null,
         previewUrl: a.preview_url || null,
