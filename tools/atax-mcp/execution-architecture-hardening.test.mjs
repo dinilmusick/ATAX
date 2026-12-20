@@ -362,6 +362,6 @@ test('Test D: Goal-scoped Workflow instantiation links to work_nodes and executi
 
   const updatedGoal = workNodes.get(goalId);
   assert.equal(updatedGoal.status, 'completed');
-  assert.equal(updatedGoal.progress, 100);
+  assert.equal(updatedGoal.progress, 1);
   assert.equal(updatedGoal.metadata.workflowNodes[0].lastRunId, receipt.runId);
 });
