@@ -624,8 +624,8 @@ test('Recovery (PR #2022 live hydra-tools): write, edit propagation, failover re
     env: {
       SUPABASE_URL: 'https://supabase.test',
       SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
-      GITHUB_TOKEN_DINILMUSICK: 'ghp_test_token_value',
-      GITLAB_TOKEN_TODADJP: 'glpat_test_token_value',
+      GITHUB_TOKEN_DINILMUSICK: 'test_github_token_fixture',
+      GITLAB_TOKEN_TODADJP: 'test_gitlab_token_fixture',
     },
     principal: { subject: 'dinilmusick' },
   };
