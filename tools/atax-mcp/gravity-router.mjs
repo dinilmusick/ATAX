@@ -4,6 +4,33 @@
  * Private source is routed only through isolated FMRL execution, never public CI.
  */
 import { getProviderManifest, resolveAccountCapabilities, SERVICE_TIERS, resolveServiceTier } from './provider-manifests.mjs';
+import {
+  GRAVITY_CONTRACT_VERSION,
+  GRAVITY_DOMAINS,
+  createGravityEngine,
+  createProfileRegistry,
+} from '../../shared/gravity/index.mjs';
+import {
+  GRAVITY_DOMAIN_PROFILE_IDS,
+  GRAVITY_DOMAIN_PROFILES,
+  GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
+  createAtaxGravityEngine,
+  createAtaxGravityProfileRegistry,
+  evaluateGravityHardExclusions,
+} from '../../shared/gravity-policy.mjs';
+
+export {
+  GRAVITY_CONTRACT_VERSION,
+  GRAVITY_DOMAINS,
+  GRAVITY_DOMAIN_PROFILE_IDS,
+  GRAVITY_DOMAIN_PROFILES,
+  GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
+  createGravityEngine,
+  createProfileRegistry,
+  createAtaxGravityEngine,
+  createAtaxGravityProfileRegistry,
+  evaluateGravityHardExclusions,
+};
 
 const DEFAULT_MAX_AGE_SECONDS = 900;
 
@@ -615,6 +642,30 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   const evaluatedAt = new Date(nowMs).toISOString();
   const visibility = request.visibility || 'private';
 
+  // Canonical Gravity hard exclusion: repo-host CI & FMRL must NEVER be used for general Techne workflow compute.
+  if (request.isGeneralTechneCompute === true) {
+    const gate = evaluateGravityHardExclusions({
+      domain: 'ferna_furnace',
+      provider: request.forceFmrl ? 'fmrl_disposable_public_bridge' : 'github_actions',
+      isGeneralTechneCompute: true,
+      furnaceContext: false,
+      repository: String(request.repository || ''),
+    });
+    return {
+      tier: 'NONE_ELIGIBLE',
+      execution_mode: 'blocked',
+      ci_execution_provider: 'none',
+      fmrl_workspace_account: null,
+      selected: null,
+      ranked_candidates: [],
+      candidates: [],
+      fmrl_used: false,
+      hard_exclusion_code: gate.code,
+      reason: gate.reason,
+      evaluatedAt,
+    };
+  }
+
   // Explicit account override by user
   if (request.explicitAccount && !request.forceFmrl) {
     const reqProvider = String(request.explicitAccount.provider || '').toLowerCase();
@@ -756,8 +807,17 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   }
 
   // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
+  // Strictly forbidden for dinilmusick/ATAX via canonical Gravity hard exclusions.
+  const fmrlAtaxGate = evaluateGravityHardExclusions({
+    domain: 'ferna_furnace',
+    provider: 'fmrl_disposable_public_bridge',
+    furnaceContext: true,
+    userApprovedFmrlFallback: true,
+    primaryProvidersExhausted: true,
+    repository: String(request.repository || ''),
+  });
   let fmrlEval = { selected: null, candidates: [] };
-  if (visibility === 'private' || request.forceFmrl) {
+  if ((visibility === 'private' || request.forceFmrl) && fmrlAtaxGate.code !== 'FMRL_FORBIDDEN_FOR_ATAX_REPO') {
     const fmrlAccountAlias =
       typeof request.fmrlAccount === 'string'
         ? request.fmrlAccount.trim().toUpperCase()
@@ -905,9 +965,32 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
  */
 export function routeComputeExecution(accounts = [], request = {}, nowMs = Date.now()) {
   const targetCapability = request.capability || 'compute';
-  const result = selectBestAccountForCapability(accounts, targetCapability, request, nowMs);
+  let result = selectBestAccountForCapability(accounts, targetCapability, request, nowMs);
+  let lowResourceEdgeFallbackUsed = false;
+
+  // If primary compute/container capacity is unavailable (or explicitly requested for a small/trivial workload),
+  // fall back to database-backed edge functions compute (Supabase Edge Functions, Neon, Firebase, Turso).
+  if (
+    !result.selected &&
+    targetCapability === 'compute' &&
+    request.allowLowResourceEdgeFallback !== false &&
+    !request.gpuRequired
+  ) {
+    const edgeFallbackResult = selectBestAccountForCapability(accounts, 'functions', request, nowMs);
+    if (edgeFallbackResult.selected) {
+      result = {
+        ...edgeFallbackResult,
+        reason: `Low-resource database/edge functions fallback selected (${edgeFallbackResult.selected.provider}:${edgeFallbackResult.selected.alias}) because primary compute candidates were unavailable.`,
+      };
+      lowResourceEdgeFallbackUsed = true;
+    }
+  }
+
   return {
     ...result,
+    gravityContractVersion: GRAVITY_CONTRACT_VERSION,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
+    lowResourceEdgeFallbackUsed,
     contractValidated: {
       runtime: request.runtime ?? 'any',
       os: request.os ?? 'linux',
@@ -974,6 +1057,9 @@ const GRAVITY_STORAGE_EXCLUDED_SET = new Set(GRAVITY_STORAGE_EXCLUDED_PROVIDERS)
 
 export const GRAVITY_STORAGE_ROUTING_PROFILE = Object.freeze({
   engine: 'gravity',
+  contractVersion: GRAVITY_CONTRACT_VERSION,
+  gravityDomain: GRAVITY_DOMAINS.STORAGE,
+  gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage,
   profileId: GRAVITY_STORAGE_PROFILE_ID,
   domain: 'storage',
   placementAlgorithm: GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
