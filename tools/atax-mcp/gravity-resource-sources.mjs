@@ -427,3 +427,122 @@ export async function routeFernaComputeViaGravity(accounts = [], request = {}, n
     evaluatedAt: new Date(nowMs).toISOString(),
   };
 }
+
+/**
+ * Routes any canonical ATAX capability (inference, deploy/hosting, storage/repository,
+ * compute/containers/functions/cloud_shell/ci_cd) through the canonical Gravity Engine
+ * runtime (\`shared/gravity/atax-runtime.mjs\`), returning an ordered failover chain
+ * and sanitized ineligible reasons without exposing credentials.
+ */
+export async function routeCapabilityViaGravity(accounts = [], capability = 'compute', request = {}, nowMs = Date.now()) {
+  const cap = String(capability || 'compute').trim().toLowerCase();
+  const domainKey =
+    cap === 'inference' || cap === 'ai_inference'
+      ? 'neura_inference'
+      : cap === 'deploy' || cap === 'hosting' || cap === 'burrow'
+        ? 'terra_burrow'
+        : cap === 'storage' || cap === 'repository' || cap === 'backup'
+          ? 'hydra_storage'
+          : 'ferna_furnace';
+  const gravityDomain =
+    domainKey === 'neura_inference'
+      ? GRAVITY_DOMAINS.AI_INFERENCE
+      : domainKey === 'terra_burrow'
+        ? GRAVITY_DOMAINS.HOSTING
+        : domainKey === 'hydra_storage'
+          ? GRAVITY_DOMAINS.STORAGE
+          : GRAVITY_DOMAINS.COMPUTE;
+
+  let filtered = Array.isArray(accounts) ? accounts : [];
+  if (request.provider) {
+    const targetProv = String(request.provider).trim().toLowerCase();
+    filtered = filtered.filter((a) => String(a.providerId || a.provider || '').toLowerCase() === targetProv);
+  }
+  if (Array.isArray(request.allowedProviders) && request.allowedProviders.length > 0) {
+    const allowed = new Set(request.allowedProviders.map((p) => String(p).trim().toLowerCase()));
+    filtered = filtered.filter((a) => allowed.has(String(a.providerId || a.provider || '').toLowerCase()));
+  }
+
+  const runtime = createAtaxGravityRuntime();
+  if (domainKey === 'neura_inference') {
+    runtime.discovery.registerSource(
+      createInferenceResourceSource({
+        id: 'atax-capability-inference-source',
+        accounts: filtered,
+        nowMs,
+      }),
+    );
+  } else {
+    runtime.discovery.registerSource(
+      createAccountPoolResourceSource({
+        id: `atax-capability-${cap}-source`,
+        domain: gravityDomain,
+        accounts: filtered,
+        capability: cap,
+        nowMs,
+      }),
+    );
+  }
+
+  const gravityReq = {
+    requirements: {
+      capability: cap,
+      ...(Array.isArray(request.preferredProviders) && request.preferredProviders.length > 0
+        ? { preferredProviders: request.preferredProviders }
+        : {}),
+      ...(domainKey === 'ferna_furnace' ? { furnaceContext: true } : {}),
+    },
+    ...(request.explicitAccount
+      ? {
+          pin: {
+            provider: String(request.explicitAccount.provider || '').toLowerCase(),
+            account: String(request.explicitAccount.alias || '').toUpperCase(),
+          },
+        }
+      : {}),
+  };
+
+  const decision = await runtime.route(domainKey, gravityReq, { nowMs });
+  const toCandidate = (rc) => {
+    const res = rc.resource;
+    const manifest = getProviderManifest(res.provider);
+    return {
+      resourceId: res.id,
+      provider: res.provider,
+      providerLabel: manifest?.display_name || res.provider,
+      alias: res.account,
+      identity: res.metadata?.identity ?? null,
+      capability: cap,
+      eligible: true,
+      remaining_native_quota: res.metadata?.quotaRemaining ?? res.quota?.remaining ?? null,
+      quota_total: res.quota?.total ?? null,
+      quota_used: res.quota?.used ?? null,
+      unit: res.metadata?.unit || res.quota?.unit || 'units',
+      reset_at: res.quota?.resetAt || null,
+      confidence: res.metadata?.confidence || 'observed',
+      health_state: res.health?.state || 'healthy',
+      weight: Number((rc.gravityScore * 100).toFixed(2)),
+      reason: `Gravity ${domainKey} selected ${res.provider}:${res.account} (score ${rc.gravityScore.toFixed(3)}).`,
+    };
+  };
+
+  const failoverChain = (decision.rankedCandidates || []).map(toCandidate);
+  return {
+    engine: 'gravity',
+    contractVersion: runtime.contractVersion,
+    domainKey,
+    capability: cap,
+    operationClass: request.operationClass || 'operate',
+    affinityHit: null,
+    selected: decision.selected ? toCandidate(decision.selected) : null,
+    failoverChain,
+    ineligibleAccounts: (decision.excludedCandidates || []).map((ex) => ({
+      provider: ex.resource?.provider || null,
+      alias: ex.resource?.account || null,
+      reasons: ex.reasons || [ex.reason || 'excluded_by_gravity'],
+      remaining_native_quota: ex.resource?.quota?.remaining ?? null,
+      unit: ex.resource?.quota?.unit || 'units',
+    })),
+    evaluatedAt: new Date(nowMs).toISOString(),
+  };
+}
