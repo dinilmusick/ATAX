@@ -53,3 +53,5 @@ export function routeFernaComputeViaGravity(
   request?: object,
   nowMs?: number
 ): Promise<GravityComputeRoutingResult>;
+
+export function routeCapabilityViaGravity(accounts?: any[], capability?: string, request?: Record<string, any>, nowMs?: number): Promise<Record<string, any>>;
