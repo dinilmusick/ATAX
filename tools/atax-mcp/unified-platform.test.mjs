@@ -13,8 +13,8 @@ import {
   computeCapabilityWeight,
   selectBestAccountForCapability,
   routeCicdExecution,
-  routeComputeExecution,
 } from './gravity-router.mjs';
+import { routeFernaComputeViaGravity } from './gravity-resource-sources.mjs';
 import {
   validateBackupPolicy,
   inspectRepositoryRef,
@@ -331,7 +331,7 @@ test('routeCicdExecution enforces strict order A -> B -> C -> D (FMRL strictly l
   assert.equal(tierD.fmrl_used, true);
 });
 
-test('Google Cloud Shell compute contract enforces 50 h/week, 5 GiB $HOME, and is never a git repo or isolated CI runner', () => {
+test('Google Cloud Shell compute contract enforces 50 h/week, 5 GiB $HOME, and is never a git repo or isolated CI runner', async () => {
   const gcpAccount = {
     provider: 'google_cloud',
     alias: 'PERSONAL',
@@ -341,7 +341,7 @@ test('Google Cloud Shell compute contract enforces 50 h/week, 5 GiB $HOME, and i
     },
   };
 
-  const validShell = routeComputeExecution([gcpAccount], {
+  const validShell = await routeFernaComputeViaGravity([gcpAccount], {
     capability: 'cloud_shell',
     persistentStorageMb: 4096,
     persistenceRequired: true,
