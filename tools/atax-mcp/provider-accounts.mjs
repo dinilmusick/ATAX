@@ -13,6 +13,10 @@ const EXTRA_PREFIX = Object.freeze({
   circleci: ['CIRCLECI_KEY_', 'CIRCLECI_TOKEN_'],
   azure_devops: ['AZURE_DEVOPS_KEY_', 'AZURE_DEVOPS_TOKEN_'],
   bitbucket: ['BITBUCKET_KEY_', 'BITBUCKET_TOKEN_'],
+  gitea: ['GITEA_KEY_', 'GITEA_TOKEN_'],
+  buildkite: ['BUILDKITE_KEY_', 'BUILDKITE_TOKEN_'],
+  semaphore: ['SEMAPHORE_KEY_', 'SEMAPHORE_TOKEN_'],
+  appveyor: ['APPVEYOR_KEY_', 'APPVEYOR_TOKEN_'],
   google_cloud: ['GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_'],
   modal: ['MODAL_KEY_', 'MODAL_TOKEN_'],
   blaxel: ['BLAXEL_KEY_', 'BLAXEL_TOKEN_'],
@@ -238,6 +242,10 @@ function collectAllUnifiedEntries(env) {
       else if(provider==='modal')accountId=env['MODAL_WORKSPACE_'+alias]||null;
       else if(provider==='blaxel')accountId=env['BLAXEL_WORKSPACE_'+alias]||null;
       else if(provider==='oracle_cloud')accountId=env['OCI_TENANCY_ID_'+alias]||env['ORACLE_CLOUD_TENANCY_ID_'+alias]||null;
+      else if(provider==='gitea')accountId=env['GITEA_OWNER_'+alias]||null;
+      else if(provider==='buildkite')accountId=env['BUILDKITE_ORG_'+alias]||null;
+      else if(provider==='semaphore')accountId=env['SEMAPHORE_ORG_'+alias]||null;
+      else if(provider==='appveyor')accountId=env['APPVEYOR_ACCOUNT_'+alias]||null;
       upsert({provider,alias,token:env[key],accountId,metadata});
     }
   }
