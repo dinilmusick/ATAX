@@ -2,12 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {inferenceTools, INFERENCE_PROVIDER_IDS} from './inference-tools.mjs';
 import {
-  computeEffectiveWeight,
-  rankWeightedAccounts,
+  getAccountUsage,
   recordAccountUsage,
   resetAccountUsage,
-  selectWeightedAccount,
-} from './weighted-rotation.mjs';
+} from './resource-telemetry.mjs';
+import { createAtaxGravityRuntime } from '../../shared/gravity/atax-runtime.mjs';
+import { createInferenceResourceSource } from './gravity-resource-sources.mjs';
 import {providerTools} from './provider-accounts.mjs';
 
 const findTool=(name)=>inferenceTools.find(x=>x.name===name);
@@ -25,20 +25,30 @@ const baseEnv={
   ]),
 };
 
-test('weighted-rotation applies usage spread, error penalty, and 429 cooldowns',()=>{
+test('gravity neura_inference applies usage spread, error penalty, and 429 cooldowns',async()=>{
   resetAccountUsage();
   const candidates=[
     {providerId:'groq',alias:'GROUP_A',weight:1},
     {providerId:'groq',alias:'GROUP_B',weight:1},
   ];
-  assert.equal(computeEffectiveWeight(candidates[0],1000),1);
+  const scoreFor=async(nowMs)=>{
+    const rt=createAtaxGravityRuntime();
+    rt.discovery.registerSource(createInferenceResourceSource({accounts:candidates,nowMs}));
+    return rt.route('neura_inference',{requirements:{}},{nowMs});
+  };
+  const d0=await scoreFor(1000);
+  assert.equal(d0.status,'routed');
   recordAccountUsage('groq','GROUP_A',{ok:true},1000);
-  assert.ok(computeEffectiveWeight(candidates[0],1000)<computeEffectiveWeight(candidates[1],1000));
+  const d1=await scoreFor(1000);
+  const sA=d1.rankedCandidates.find(c=>c.resource.account==='GROUP_A').gravityScore;
+  const sB=d1.rankedCandidates.find(c=>c.resource.account==='GROUP_B').gravityScore;
+  assert.ok(sA<sB,'usage spread must lower GROUP_A score after a call');
 
   recordAccountUsage('groq','GROUP_B',{ok:false,rateLimited:true},1000);
-  assert.equal(computeEffectiveWeight(candidates[1],2000),0);
-  assert.equal(selectWeightedAccount(candidates,0.5,2000).alias,'GROUP_A');
-  assert.equal(rankWeightedAccounts(candidates,2000)[0].candidate.alias,'GROUP_A');
+  assert.equal(getAccountUsage('groq','GROUP_B').cooldownUntil,61000);
+  const d2=await scoreFor(2000);
+  assert.equal(d2.selected.resource.account,'GROUP_A');
+  assert.ok(d2.excludedCandidates.some(e=>String(e?.resource?.id||e?.resourceId||e?.id||'').includes('GROUP_B')),'cooldown account must be excluded by Gravity');
   resetAccountUsage();
 });
 
