@@ -179,3 +179,17 @@ This work is complete only when:
 Start from the latest main and inspect the current implementation; do not assume this document's observations are still accurate. Trace actual call sites and update the plan when the repository has changed. Reuse existing contracts and adapters where correct. Avoid parallel routing engines, duplicate account registries, speculative provider support, broad unrelated refactors, and weakening security/retention safeguards.
 
 Implement the smallest coherent changes that satisfy the acceptance criteria. Run targeted tests first, then the full relevant suites. Report exact commands, results, skipped tests, provider credentials unavailable, and remaining risks. Do not claim live end-to-end success without a real provider execution and verified result.
+
+
+## Provider account catalog organization
+
+The provider-account create and edit selectors must share one canonical category map from `src/libraries/providerCatalog.ts`. The UI groups are:
+
+- **Repo & CI:** GitHub, GitLab, Bitbucket, and Gitea.
+- **CI:** CircleCI, Azure DevOps, AppVeyor, Semaphore, and Buildkite.
+- **Cloud Compute:** cloud runtimes and execution providers, including Cloudflare, Vercel, Daytona, E2B, SnapDeploy, Modal, Blaxel, Fly, Railway, Render, Northflank, Koyeb, Google Cloud, and Oracle Cloud.
+- **Storage & Databases:** Backblaze B2, Tigris, Neon, Supabase, Turso, and Firebase.
+- **AI & Inference:** inference-only providers.
+- **Platform Integrations:** Google, Gmail, and Meta.
+
+The catalog must fail visibly during development if a registered provider has no explicit category. Do not silently put unknown providers into a generic infrastructure bucket. Both account creation and account editing must use the same group builder. Adding a provider requires adding it to the canonical manifest, its category, authentication/identity probe and capability-specific adapter; a UI-only entry is not a working integration.
