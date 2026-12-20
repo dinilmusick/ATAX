@@ -370,6 +370,42 @@ export function createWorkflowPersistenceStore() {
       } catch (err) {
         const isDup = err?.code === 'UNIQUE_VIOLATION' || /duplicate record/i.test(String(err?.message || ''));
         if (!(isDup && run.status !== 'running')) throw err;
+        // Fallback REST PATCH so terminal run transitions are NEVER silently dropped
+        // even if a target database has not yet applied the ON CONFLICT upsert migration.
+        if (db && typeof db.request === 'function') {
+          try {
+            await db.request(
+              `capability_workflow_runs?id=eq.${encodeURIComponent(run.id)}&owner_subject=eq.${encodeURIComponent(run.ownerId)}`,
+              {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  status: run.status,
+                  node_summaries: run.nodeSummaries || [],
+                  final_output_summary: run.finalOutputSummary ?? null,
+                  failure: run.failure ?? null,
+                  duration_ms: Math.max(0, Number(run.durationMs) || 0),
+                  completed_at: run.completedAt || new Date().toISOString(),
+                  updated_at: run.updatedAt || new Date().toISOString(),
+                }),
+              }
+            );
+            await db.request(
+              `atax_capability_workflows?id=eq.${encodeURIComponent(run.workflowId)}&owner_subject=eq.${encodeURIComponent(run.ownerId)}`,
+              {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  status: run.status,
+                  last_run_id: run.id,
+                  updated_at: run.completedAt || run.updatedAt || new Date().toISOString(),
+                }),
+              }
+            );
+          } catch (patchErr) {
+            console.warn('[capability-workflow:recordRun-patch-fallback-error]', String(patchErr?.message || patchErr));
+          }
+        }
       }
       const existing = runsByWorkflow.get(run.workflowId) || [];
       const copy = JSON.parse(JSON.stringify(run));
@@ -415,6 +451,106 @@ export function createWorkflowPersistenceStore() {
         return rpcRes.value;
       }
       return [];
+    },
+
+    async findRunByIdempotencyKey(db, { ownerId, workflowId, idempotencyKey }) {
+      const cleanKey = String(idempotencyKey || '').trim();
+      if (!cleanKey) return null;
+      const localRuns = (runsByWorkflow.get(workflowId) || []).filter(
+        (r) => r.ownerId === ownerId && r.idempotencyKey === cleanKey
+      );
+      if (localRuns.length > 0) return JSON.parse(JSON.stringify(localRuns[0]));
+      if (db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request(
+            `capability_workflow_runs?select=*&owner_subject=eq.${encodeURIComponent(ownerId)}&workflow_id=eq.${encodeURIComponent(workflowId)}&idempotency_key=eq.${encodeURIComponent(cleanKey)}&limit=1`
+          );
+          if (Array.isArray(rows) && rows.length > 0) {
+            const r = rows[0];
+            return {
+              id: r.id,
+              workflowId: r.workflow_id,
+              workflowRevision: r.workflow_revision,
+              ownerId: r.owner_subject,
+              status: r.status,
+              nodeSummaries: Array.isArray(r.node_summaries) ? r.node_summaries : [],
+              finalOutputSummary: r.final_output_summary ?? null,
+              failure: r.failure ?? null,
+              durationMs: r.duration_ms ?? 0,
+              startedAt: r.started_at,
+              updatedAt: r.updated_at,
+              completedAt: r.completed_at,
+              expiresAt: r.expires_at ?? null,
+              idempotencyKey: r.idempotency_key ?? cleanKey,
+            };
+          }
+        } catch {
+          // Older schemas without idempotency_key column gracefully fall through.
+        }
+      }
+      return null;
+    },
+
+    async reconcileStaleRuns(db, { ownerId, staleBeforeIso = null, limit = 500, nowMs = Date.now() }) {
+      const cutoffMs = staleBeforeIso ? Date.parse(staleBeforeIso) : (nowMs - 5 * 60_000);
+      const effectiveCutoffIso = new Date(Number.isFinite(cutoffMs) ? cutoffMs : nowMs - 5 * 60_000).toISOString();
+      const nowIso = new Date(nowMs).toISOString();
+      let reconciledLocal = 0;
+      const localSampleIds = [];
+
+      for (const [wfId, list] of runsByWorkflow.entries()) {
+        for (const r of list) {
+          if (r.ownerId !== ownerId || r.status !== 'running') continue;
+          const leaseMs = r.leaseExpiresAt ? Date.parse(r.leaseExpiresAt) : NaN;
+          const updatedMs = Date.parse(r.updatedAt || r.startedAt || '');
+          const expired = Number.isFinite(leaseMs)
+            ? leaseMs <= nowMs
+            : (Number.isFinite(updatedMs) && updatedMs <= cutoffMs);
+          if (!expired) continue;
+          r.status = 'timed_out';
+          r.completedAt = r.completedAt || nowIso;
+          r.updatedAt = nowIso;
+          r.leaseExpiresAt = null;
+          r.reconciledAt = nowIso;
+          r.reconciliationReason = 'expired_execution_lease_reconciled';
+          r.failure = r.failure || {
+            code: 'EXECUTION_LEASE_EXPIRED',
+            message: 'Execution lease expired without a persisted terminal transition; reconciled to timed_out while preserving historical record.',
+            reconciled: true,
+            reconciledAt: nowIso,
+          };
+          reconciledLocal += 1;
+          if (localSampleIds.length < 20) localSampleIds.push(r.id);
+          const wf = workflows.get(wfId);
+          if (wf && wf.ownerId === ownerId && wf.status === 'running' && (wf.lastRunId === r.id || !wf.lastRunId)) {
+            wf.status = 'timed_out';
+            wf.updatedAt = nowIso;
+          }
+        }
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_runs_reconcile_stale_v1', {
+        owner_subject_in: ownerId,
+        stale_before_in: effectiveCutoffIso,
+        limit_in: Math.max(1, Math.min(Number(limit) || 500, 5000)),
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        return {
+          ...rpcRes.value,
+          reconciledLocalRuns: reconciledLocal,
+          preservedHistoricalRecords: true,
+        };
+      }
+      return {
+        ok: true,
+        reconciledRuns: reconciledLocal,
+        reconciledWorkflows: reconciledLocal,
+        reconciledLocalRuns: reconciledLocal,
+        reconciledAt: nowIso,
+        cutoff: effectiveCutoffIso,
+        preservedHistoricalRecords: true,
+        sampleRunIds: localSampleIds,
+      };
     },
 
     async saveCheckpoint(db, cp) {
@@ -1153,6 +1289,7 @@ export function createCapabilityWorkflowService({
     inputs = {},
     confirmed = false,
     timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+    idempotencyKey = null,
     nowMs = Date.now(),
     context = {},
     resumeRunId = null,
@@ -1251,6 +1388,38 @@ export function createCapabilityWorkflowService({
       }
     }
 
+    const cleanIdempotencyKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 160)
+      : null;
+    if (cleanIdempotencyKey && !resumeRunId) {
+      const priorRun = await store.findRunByIdempotencyKey(db, {
+        ownerId: principal.id,
+        workflowId: workflow.id,
+        idempotencyKey: cleanIdempotencyKey,
+      });
+      if (priorRun) {
+        return {
+          entityKind: WORKFLOW_ENTITY_KIND,
+          workflowId: workflow.id,
+          runId: priorRun.id,
+          workflowKind: workflow.kind,
+          workflowScope: workflow.scope || (workflow.kind === 'saved' ? 'reusable' : 'temporary'),
+          workflowRevision: priorRun.workflowRevision || workflow.revision,
+          status: priorRun.status,
+          idempotentReplay: true,
+          idempotencyKey: cleanIdempotencyKey,
+          steps: Array.isArray(priorRun.nodeSummaries) ? priorRun.nodeSummaries : [],
+          finalOutputSummary: priorRun.finalOutputSummary ?? null,
+          checkpoints: [],
+          failure: priorRun.failure ?? null,
+          startedAt: priorRun.startedAt,
+          completedAt: priorRun.completedAt,
+          durationMs: priorRun.durationMs ?? 0,
+          expiresAt: workflow.expiresAt ?? null,
+        };
+      }
+    }
+
     const run = createWorkflowRunRecord({
       workflow,
       ownerId: principal.id,
@@ -1258,7 +1427,11 @@ export function createCapabilityWorkflowService({
       ...(resumeRunId ? { idFactory: () => resumeRunId.replace(/^r_/, '') } : {}),
     });
     if (resumeRunId) run.id = resumeRunId;
+    const effectiveLeaseTimeoutMs = Math.min(Math.max(Number(timeoutMs) || DEFAULT_RUN_TIMEOUT_MS, 500), 300_000);
     run.status = 'running';
+    run.ownerExecutionId = run.id;
+    run.leaseExpiresAt = new Date(Math.max(nowMs, Date.now()) + effectiveLeaseTimeoutMs + 30_000).toISOString();
+    if (cleanIdempotencyKey) run.idempotencyKey = cleanIdempotencyKey;
 
     // Persist running state before node checkpoints/dispatches to satisfy FK constraints
     await store.recordRun(db, run);
@@ -2594,6 +2767,7 @@ export function createCapabilityWorkflowService({
     run.status = finalStatus;
     run.completedAt = completedIso;
     run.updatedAt = completedIso;
+    run.leaseExpiresAt = null;
     run.nodeSummaries = nodeSummaries;
     run.failure = failure;
     run.durationMs = Math.max(0, Date.now() - runStartMs);
@@ -2633,6 +2807,23 @@ export function createCapabilityWorkflowService({
     run.finalOutputSummary = receipt.finalOutputSummary;
 
     await store.recordRun(db, run);
+
+    const linkedGoalId = workflow.goalId || workflow.provenance?.goalId || null;
+    const linkedGoalNodeId = workflow.goalNodeId || workflow.provenance?.goalNodeId || null;
+    if (linkedGoalId && db && typeof db.request === 'function') {
+      const goalSync = await syncGoalWorkflowExecution({
+        db,
+        goalId: linkedGoalId,
+        goalNodeId: linkedGoalNodeId,
+        workflow,
+        run,
+        receipt,
+      });
+      if (goalSync) {
+        receipt.goalSync = goalSync;
+      }
+    }
+
     return receipt;
   }
 
@@ -2941,6 +3132,17 @@ export function createCapabilityWorkflowService({
       idFactory: createTemporaryWorkflowId,
     });
     const persisted = await store.saveWorkflow(db, instanceWorkflow);
+    const goalLink = (db && typeof db.request === 'function')
+      ? await attachWorkflowNodeToGoal({
+          db,
+          goalId: provenance.goalId,
+          goalNodeId: provenance.goalNodeId,
+          workflowId: persisted.id,
+          label: goalWorkflowNode.label || persisted.name || source.name,
+          provenance,
+          nowIso: persisted.createdAt,
+        })
+      : null;
     return {
       entityKind: WORKFLOW_ENTITY_KIND,
       workflowId: persisted.id,
@@ -2950,6 +3152,7 @@ export function createCapabilityWorkflowService({
       revision: persisted.revision,
       provenance,
       goalWorkflowNode,
+      ...(goalLink ? { goalLink } : {}),
       createdAt: persisted.createdAt,
     };
   }
@@ -3029,6 +3232,167 @@ export function createCapabilityWorkflowService({
     };
   }
 
+  async function loadGoalWorkNode(db, goalId) {
+    const cleanGoalId = String(goalId || '').trim();
+    if (!cleanGoalId || !db || typeof db.request !== 'function') return null;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanGoalId);
+    const filter = isUuid
+      ? `id=eq.${encodeURIComponent(cleanGoalId)}`
+      : `node_key=eq.${encodeURIComponent(cleanGoalId)}`;
+    try {
+      const rows = await db.request(`work_nodes?select=id,node_key,level,title,status,progress,metadata&${filter}&limit=1`);
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function attachWorkflowNodeToGoal({ db, goalId, goalNodeId, workflowId, label, provenance, nowIso }) {
+    const goalRow = await loadGoalWorkNode(db, goalId);
+    if (!goalRow) return null;
+    const meta = isObj(goalRow.metadata) ? { ...goalRow.metadata } : {};
+    const existingNodes = Array.isArray(meta.workflowNodes) ? [...meta.workflowNodes] : [];
+    const entry = {
+      goalNodeId,
+      workflowId,
+      label: label || workflowId,
+      scope: 'goal_instance',
+      sourceWorkflowId: provenance?.sourceWorkflowId || null,
+      sourceWorkflowRevision: provenance?.sourceWorkflowRevision ?? null,
+      status: 'ready',
+      lastRunId: null,
+      updatedAt: nowIso || new Date().toISOString(),
+    };
+    const idx = existingNodes.findIndex((n) => n && (n.goalNodeId === goalNodeId || n.workflowId === workflowId));
+    if (idx >= 0) {
+      existingNodes[idx] = { ...existingNodes[idx], ...entry };
+    } else {
+      existingNodes.push(entry);
+    }
+    meta.workflowNodes = existingNodes;
+    try {
+      await db.request(`work_nodes?id=eq.${encodeURIComponent(goalRow.id)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          metadata: meta,
+          updated_at: nowIso || new Date().toISOString(),
+        }),
+      });
+      return {
+        linked: true,
+        goalWorkNodeId: goalRow.id,
+        goalNodeId,
+        workflowNodeCount: existingNodes.length,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncGoalWorkflowExecution({ db, goalId, goalNodeId, workflow, run, receipt }) {
+    const goalRow = await loadGoalWorkNode(db, goalId);
+    if (!goalRow) return null;
+    const meta = isObj(goalRow.metadata) ? { ...goalRow.metadata } : {};
+    const nodesList = Array.isArray(meta.workflowNodes) ? [...meta.workflowNodes] : [];
+    const nowIso = run.completedAt || run.updatedAt || new Date().toISOString();
+    const completedSteps = Array.isArray(run.nodeSummaries)
+      ? run.nodeSummaries.filter((s) => s.status === 'completed').length
+      : 0;
+    const totalSteps = Array.isArray(run.nodeSummaries) ? run.nodeSummaries.length : 0;
+    const acceptancePassed = run.status === 'completed' && !run.failure && (totalSteps === 0 || completedSteps === totalSteps);
+    const evidence = {
+      workflowId: workflow.id,
+      workflowRevision: workflow.revision,
+      runId: run.id,
+      status: run.status,
+      completedSteps,
+      totalSteps,
+      durationMs: run.durationMs ?? 0,
+      completedAt: nowIso,
+      ...(run.failure ? { failure: run.failure } : {}),
+    };
+
+    const idx = nodesList.findIndex(
+      (n) => n && ((goalNodeId && n.goalNodeId === goalNodeId) || n.workflowId === workflow.id)
+    );
+    const updatedNodeEntry = {
+      ...(idx >= 0 ? nodesList[idx] : {}),
+      goalNodeId: goalNodeId || workflow.goalNodeId || `gwn_${workflow.id}`,
+      workflowId: workflow.id,
+      label: (idx >= 0 && nodesList[idx].label) || workflow.name || workflow.id,
+      scope: 'goal_instance',
+      sourceWorkflowId: workflow.provenance?.sourceWorkflowId || null,
+      sourceWorkflowRevision: workflow.provenance?.sourceWorkflowRevision ?? null,
+      status: run.status,
+      lastRunId: run.id,
+      durationMs: run.durationMs ?? 0,
+      acceptancePassed,
+      evidence,
+      updatedAt: nowIso,
+    };
+    if (idx >= 0) {
+      nodesList[idx] = updatedNodeEntry;
+    } else {
+      nodesList.push(updatedNodeEntry);
+    }
+
+    const totalWfNodes = nodesList.length;
+    const completedWfNodes = nodesList.filter((n) => n.status === 'completed' && n.acceptancePassed !== false).length;
+    const failedWfNodes = nodesList.filter((n) => n.status === 'failed' || n.status === 'timed_out').length;
+    const goalProgress = totalWfNodes > 0 ? Math.round((completedWfNodes / totalWfNodes) * 100) : 0;
+    let nextGoalStatus = goalRow.status || 'in_progress';
+    if (totalWfNodes > 0 && completedWfNodes === totalWfNodes) {
+      nextGoalStatus = 'completed';
+    } else if (failedWfNodes > 0) {
+      nextGoalStatus = 'failed';
+    } else if (completedWfNodes > 0) {
+      nextGoalStatus = 'in_progress';
+    }
+
+    meta.workflowNodes = nodesList;
+    meta.lastWorkflowExecution = evidence;
+    const existingEvidence = Array.isArray(meta.workflowEvidence) ? meta.workflowEvidence.slice(-19) : [];
+    meta.workflowEvidence = [...existingEvidence, evidence];
+
+    try {
+      await db.request(`work_nodes?id=eq.${encodeURIComponent(goalRow.id)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          status: nextGoalStatus,
+          progress: goalProgress,
+          metadata: meta,
+          updated_at: nowIso,
+          ...(nextGoalStatus === 'completed' ? { completed_at: nowIso } : {}),
+        }),
+      });
+      return {
+        synced: true,
+        goalWorkNodeId: goalRow.id,
+        goalId,
+        goalNodeId: updatedNodeEntry.goalNodeId,
+        goalStatus: nextGoalStatus,
+        goalProgress,
+        completedWorkflowNodes: completedWfNodes,
+        totalWorkflowNodes: totalWfNodes,
+        acceptancePassed,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function reconcileStaleRuns({ db, principal, staleBeforeIso = null, limit = 500, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    return store.reconcileStaleRuns(db, {
+      ownerId: principal.id,
+      staleBeforeIso,
+      limit,
+      nowMs,
+    });
+  }
+
   function getModuleNodeCatalog() {
     return adapterRegistry.describeCatalog();
   }
@@ -3052,6 +3416,7 @@ export function createCapabilityWorkflowService({
     cleanupExpiredWorkflows,
     resumeWorkflowRun,
     cancelWorkflowRun,
+    reconcileStaleRuns,
   };
 }
 

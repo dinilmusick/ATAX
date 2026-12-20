@@ -328,18 +328,29 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
   const workersMod = ATAX_MODULES.find((m) => m.id === 'ferna');
   assert.ok(workersMod && workersMod.toolPrefixes.includes('atax_compute_'));
 
-  // 3. Consolidated MCP surface includes them on atax_work_socket
+  // 3. Consolidated MCP surface exposes read/inspect ops on atax_work_socket while direct execution routes through Techne Workflows
   const workSocketEndpoint = CONSOLIDATED_ENDPOINTS.find((e) => e.name === 'atax_work_socket');
-  for (const opName of requiredOps) {
+  const readInspectOps = ['atax_compute_remote_messages_list', 'atax_compute_remote_android_command_inspect'];
+  const workflowOnlyOps = ['atax_compute_remote_message_send', 'atax_compute_remote_android_app_launch', 'atax_compute_remote_android_apps_list'];
+  for (const opName of readInspectOps) {
     assert.ok(
       workSocketEndpoint.operations.includes(opName),
       `Consolidated atax_work_socket must expose ${opName}`
+    );
+  }
+  for (const opName of workflowOnlyOps) {
+    assert.equal(
+      workSocketEndpoint.operations.includes(opName),
+      false,
+      `Direct-execution bypass ${opName} must not be exposed on atax_work_socket`
     );
   }
 
   // 4. Live /mcp operations.list exposes atax_compute_remote_message_send and atax_compute_remote_android_app_launch
   const sessionRpc = createSessionBindingRpcHandler();
   const workingBrains = [{ id: 'working-test-v2', name: 'ATAX Test Workspace', status: 'active' }];
+  const mockWfs = new Map();
+  const mockCps = new Map();
   env.__ledgerDb = {
     request: async (path) => {
       if (String(path).includes('atax_working_brains')) return workingBrains;
@@ -349,6 +360,21 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
       const handled = sessionRpc(rpcName, params);
       if (handled.handled) return handled.value;
       if (rpcName === 'atax_working_brain_list_v1') return workingBrains;
+      if (rpcName === 'atax_mcp_workflow_record_upsert_v1') {
+        mockWfs.set(params.payload.id, structuredClone(params.payload));
+        return params.payload;
+      }
+      if (rpcName === 'atax_mcp_workflow_record_get_v1') {
+        return mockWfs.get(params.workflow_id_in || params.p_workflow_id) || null;
+      }
+      if (rpcName === 'atax_mcp_workflow_checkpoint_put_v1') {
+        const cp = params.payload;
+        mockCps.set(`${cp.workflowId}::${cp.runId}::${cp.nodeId}::${cp.phase}`, structuredClone(cp));
+        return cp;
+      }
+      if (rpcName === 'atax_mcp_workflow_checkpoint_get_v1') {
+        return mockCps.get(`${params.workflow_id_in}::${params.run_id_in}::${params.node_id_in}::${params.phase_in}`) || null;
+      }
       return null;
     },
   };
@@ -374,8 +400,11 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
   assert.equal(opsRes.status, 200);
   const opsPayload = await opsRes.json();
   const listedNames = (opsPayload?.result?.structuredContent?.result?.operations || []).map((o) => o.name);
-  for (const opName of requiredOps) {
+  for (const opName of readInspectOps) {
     assert.ok(listedNames.includes(opName), `Live /mcp atax_work_socket operations.list must expose ${opName}`);
+  }
+  for (const opName of workflowOnlyOps) {
+    assert.equal(listedNames.includes(opName), false, `Live /mcp atax_work_socket operations.list must exclude bypass ${opName}`);
   }
 
   // 5. End-to-end Flipkart launch_app via Android automation command path (including background requires_user_action)
@@ -390,7 +419,8 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
     executionState: 'suspended',
   });
 
-  const launchRes = await handler(
+  // Direct call via atax_work_socket must be rejected at the server boundary
+  const directLaunchRes = await handler(
     new Request('https://atax.test/mcp', {
       method: 'POST',
       headers: {
@@ -413,8 +443,77 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
     }),
     env
   );
+  assert.equal(directLaunchRes.status, 200);
+  const directLaunchPayload = await directLaunchRes.json();
+  assert.equal(directLaunchPayload?.result?.isError, true);
+  assert.match(directLaunchPayload?.result?.content?.[0]?.text || '', /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
+
+  // Canonical execution runs through Techne Workflow (atax_capabilities -> atax_workflow_execute)
+  const launchRes = await handler(
+    new Request('https://atax.test/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.ATAX_MCP_TOKEN}`,
+        'content-type': 'application/json',
+        'mcp-session-id': sessionId,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 103,
+        method: 'tools/call',
+        params: {
+          name: 'atax_capabilities',
+          arguments: {
+            operation: 'atax_workflow_execute',
+            input: {
+              definition: {
+                nodes: [
+                  {
+                    id: 'launch',
+                    kind: 'capability_endpoint',
+                    capabilityCategory: 'stock',
+                    capabilityId: 'atax-platform',
+                    endpointId: 'atax_compute_remote_android_app_launch',
+                    input: { workerId: 'flipkart-phone-01', packageName: 'com.flipkart.android' },
+                    checkpoints: { output: true },
+                  },
+                ],
+                outputNodeId: 'launch',
+              },
+            },
+          },
+        },
+      }),
+    }),
+    env
+  );
   assert.equal(launchRes.status, 200);
-  const launchData = (await launchRes.json())?.result?.structuredContent?.result;
+  const wfReceipt = (await launchRes.json())?.result?.structuredContent?.result;
+  assert.equal(wfReceipt.status, 'completed');
+  const cpRes = await handler(
+    new Request('https://atax.test/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.ATAX_MCP_TOKEN}`,
+        'content-type': 'application/json',
+        'mcp-session-id': sessionId,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 104,
+        method: 'tools/call',
+        params: {
+          name: 'atax_capabilities',
+          arguments: {
+            operation: 'atax_workflow_checkpoint_get',
+            input: { workflow_id: wfReceipt.workflowId, run_id: wfReceipt.runId, node_id: 'launch', phase: 'output' },
+          },
+        },
+      }),
+    }),
+    env
+  );
+  const cpJson = await cpRes.json(); const cpResObj = cpJson?.result?.structuredContent?.result; const launchData = cpResObj?.data || cpResObj?.payload || cpResObj?.checkpoint?.payload || cpResObj?.content || wfReceipt?.finalOutputSummary?.value || wfReceipt?.finalOutputSummary;
   assert.equal(launchData.ok, true);
   assert.equal(launchData.command.action, 'launch_app');
   assert.equal(launchData.command.args.packageName, 'com.flipkart.android');

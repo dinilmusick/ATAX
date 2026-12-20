@@ -13,6 +13,22 @@ export const DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS = Object.freeze([
   'atax_code_execution_run',
 ]);
 
+/**
+ * Direct application/compute/messaging execution operations that must execute
+ * exclusively as Techne Workflow nodes rather than being invoked directly via
+ * atax_work_socket. Enforced at the MCP server boundary.
+ */
+export const DIRECT_EXECUTION_BYPASS_DENIED_OPERATIONS = Object.freeze([
+  'atax_github_codespace_exec',
+  'atax_compute_local_job_submit',
+  'atax_compute_local_job_cancel',
+  'atax_ci_run',
+  'atax_compute_request',
+  'atax_compute_remote_message_send',
+  'atax_compute_remote_android_apps_list',
+  'atax_compute_remote_android_app_launch',
+]);
+
 export const STOCK_CAPABILITY_GROUPS = Object.freeze([
   {
     id: 'stock-brains',
