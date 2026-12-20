@@ -1,3 +1,6 @@
+export declare const PUBLIC_MCP_WORKFLOW_TOOL_NAME: 'atax_workflow';
+export declare const SINGLE_MCP_WORKFLOW_OPERATIONS: readonly string[];
+export declare const SINGLE_MCP_EXTENDED_OPERATIONS: readonly string[];
 export const WORKFLOW_ENTITY_KIND: 'workflow';
 export const LEGACY_CAPABILITY_WORKFLOW_ENTITY_KIND: 'capability_workflow';
 export const GOAL_WORKFLOW_NODE_TYPE: 'workflow_node';
