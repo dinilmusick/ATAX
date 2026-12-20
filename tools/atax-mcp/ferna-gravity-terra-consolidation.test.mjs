@@ -242,19 +242,19 @@ test('Existing Codespace 72h and FMRL 7d + 2,000-PR-run retention protections re
   );
   assert.equal(matureCodespace.eligible, true);
   const youngPool = isFmrlPoolEligibleForDeletion(
-    { created_at: new Date(nowMs - 48 * 3600_000).toISOString(), pr_runs_completed: 5000 },
+    { created_at: new Date(nowMs - 48 * 3600_000).toISOString(), pr_run_count: 5000 },
     nowMs
   );
   assert.equal(youngPool.eligible, false);
 
   const lowRunPool = isFmrlPoolEligibleForDeletion(
-    { created_at: new Date(nowMs - 240 * 3600_000).toISOString(), pr_runs_completed: 1500 },
+    { created_at: new Date(nowMs - 240 * 3600_000).toISOString(), pr_run_count: 1500 },
     nowMs
   );
   assert.equal(lowRunPool.eligible, false);
 
   const eligiblePool = isFmrlPoolEligibleForDeletion(
-    { created_at: new Date(nowMs - 240 * 3600_000).toISOString(), pr_runs_completed: 2000 },
+    { created_at: new Date(nowMs - 240 * 3600_000).toISOString(), pr_run_count: 2000 },
     nowMs
   );
   assert.equal(eligiblePool.eligible, true);
