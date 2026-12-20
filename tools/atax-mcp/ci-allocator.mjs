@@ -20,6 +20,7 @@ import {
   defaultAccountRotatorState,
   recordEstimatedBurn,
 } from './account-rotator.mjs';
+import { FMRL_STATUS } from './fmrl-authorization.mjs';
 
 const DEFAULT_CI_DISPATCH_BURN_UNITS = Object.freeze({
   circleci: 100,
@@ -772,6 +773,8 @@ export async function executeCiWithFailover({
       tier: decision.tier,
       execution_mode: decision.execution_mode,
       ci_execution_provider: 'local_runtime',
+      fmrl_status: decision.fmrl_status || FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      requires_user_decision: false,
       fmrl_workspace_account: null,
       fmrl_used: false,
       provider: 'local_runtime',
@@ -792,13 +795,41 @@ export async function executeCiWithFailover({
     };
   }
 
+  // Structured FMRL authorization stop: zero FMRL dispatch side effects.
+  if (decision.tier === 'D_FMRL_LAST_RESORT' && !decision.selected) {
+    return {
+      ok: false,
+      error: decision.fmrl_authorization?.code || 'FMRL_AUTHORIZATION_REQUIRED',
+      tier: decision.tier,
+      execution_mode: decision.execution_mode || 'fmrl_authorization_required',
+      ci_execution_provider: 'none',
+      fmrl_status: decision.fmrl_status || FMRL_STATUS.FMRL_DECISION_REQUIRED,
+      fmrl_authorization: decision.fmrl_authorization || null,
+      requires_user_decision: Boolean(decision.requires_user_decision),
+      fmrl_prompt: decision.fmrl_prompt || null,
+      eligible_fmrl_host_accounts: decision.eligible_fmrl_host_accounts || [],
+      fmrl_workspace_account: null,
+      fmrl_used: false,
+      provider: null,
+      account: null,
+      selected: null,
+      candidates: decision.candidates || [],
+      attempts: [],
+      failover_used: false,
+      reason: decision.reason || 'Explicit user authorization is required before FMRL can be dispatched.',
+    };
+  }
+
   if (!decision.selected || !Array.isArray(decision.ranked_candidates) || decision.ranked_candidates.length === 0) {
     return {
       ok: false,
-      error: 'NO_ELIGIBLE_CI_PROVIDER',
+      error: decision.hard_exclusion_code || 'NO_ELIGIBLE_CI_PROVIDER',
       tier: decision.tier || 'NONE_ELIGIBLE',
       execution_mode: 'blocked',
       ci_execution_provider: 'none',
+      fmrl_status: decision.fmrl_status || FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+      fmrl_authorization: decision.fmrl_authorization || null,
+      requires_user_decision: Boolean(decision.requires_user_decision),
       fmrl_workspace_account: null,
       fmrl_used: false,
       provider: null,
@@ -811,12 +842,22 @@ export async function executeCiWithFailover({
     };
   }
 
-  const candidateQueue = request.explicitAccount
-    ? decision.ranked_candidates.slice(0, 1)
-    : decision.ranked_candidates.slice(0, Math.max(1, maxAttempts));
+  // Failover invariants:
+  // 1. Non-FMRL tiers NEVER fail over into D_FMRL_LAST_RESORT.
+  // 2. D_FMRL_LAST_RESORT NEVER rotates or substitutes another FMRL host account after failure.
+  const isAuthorizedFmrlRun = decision.tier === 'D_FMRL_LAST_RESORT';
+  const eligibleQueue = isAuthorizedFmrlRun
+    ? decision.ranked_candidates.filter((c) => c.tier === 'D_FMRL_LAST_RESORT').slice(0, 1)
+    : decision.ranked_candidates.filter((c) => c.tier !== 'D_FMRL_LAST_RESORT');
+
+  const candidateQueue = request.explicitAccount || isAuthorizedFmrlRun
+    ? eligibleQueue.slice(0, 1)
+    : eligibleQueue.slice(0, Math.max(1, maxAttempts));
 
   const attempts = [];
   let lastError = null;
+  let lastErrorCode = null;
+  let lastFmrlAuthorization = decision.fmrl_authorization || null;
 
   for (const candidate of candidateQueue) {
     const isFmrl = candidate.tier === 'D_FMRL_LAST_RESORT';
@@ -866,7 +907,12 @@ export async function executeCiWithFailover({
 
     acquireCiAccountLease(allocationState, candidate.provider, candidate.alias, nowMs);
     try {
-      const dispatchResult = await dispatchFn(candidateDecision, cred, { ...request, resolveCredential: request.resolveCredential || resolveCredential }, fetcher);
+      const dispatchResult = await dispatchFn(
+        candidateDecision,
+        cred,
+        { ...request, nowMs, resolveCredential: request.resolveCredential || resolveCredential },
+        fetcher
+      );
       recordCiAllocationOutcome(
         allocationState,
         candidate.provider,
@@ -900,6 +946,9 @@ export async function executeCiWithFailover({
         tier: candidateDecision.tier,
         execution_mode: candidateDecision.execution_mode,
         ci_execution_provider: candidateDecision.ci_execution_provider,
+        fmrl_status: isFmrl ? FMRL_STATUS.FMRL_DISPATCH_PERMITTED : FMRL_STATUS.NORMAL_PROVIDER_EXECUTION,
+        fmrl_authorization: decision.fmrl_authorization || null,
+        requires_user_decision: false,
         fmrl_workspace_account: candidateDecision.fmrl_workspace_account,
         fmrl_used: isFmrl,
         provider: candidate.provider,
@@ -925,6 +974,10 @@ export async function executeCiWithFailover({
         error: classified.error,
       });
       lastError = classified.error;
+      if (err && typeof err === 'object') {
+        if (err.code) lastErrorCode = err.code;
+        if (err.fmrlAuthorization) lastFmrlAuthorization = err.fmrlAuthorization;
+      }
     } finally {
       releaseCiAccountLease(allocationState, candidate.provider, candidate.alias);
     }
@@ -932,12 +985,15 @@ export async function executeCiWithFailover({
 
   return {
     ok: false,
-    error: 'CI_DISPATCH_FAILED',
+    error: lastErrorCode || 'CI_DISPATCH_FAILED',
     tier: decision.tier,
     execution_mode: decision.execution_mode,
     ci_execution_provider: decision.ci_execution_provider,
+    fmrl_status: lastFmrlAuthorization?.status || (isAuthorizedFmrlRun ? FMRL_STATUS.FMRL_AUTHORIZATION_REJECTED : FMRL_STATUS.NORMAL_PROVIDER_EXECUTION),
+    fmrl_authorization: lastFmrlAuthorization,
+    requires_user_decision: Boolean(lastFmrlAuthorization?.requires_user_decision),
     fmrl_workspace_account: decision.fmrl_workspace_account,
-    fmrl_used: decision.fmrl_used,
+    fmrl_used: false,
     provider: null,
     account: null,
     selected: null,
