@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import {
-  PUBLIC_MCP_WORKFLOW_TOOL_NAME,
+  PUBLIC_MCP_TOOL_NAMES,
   SINGLE_MCP_WORKFLOW_OPERATIONS,
 } from '../../shared/techne-workflow-contract.mjs';
 
@@ -43,10 +43,10 @@ function makeHandler(scopes = 'atax:read atax:write') {
     }), env).then((r) => r.json());
 }
 
-test('Legacy consolidated surface is removed: tools/list exposes ONLY atax_workflow', async () => {
+test('Legacy consolidated surface is removed: tools/list exposes ONLY atax_workflow and its 4 companion endpoints', async () => {
   const rpc = makeHandler();
   const res = await rpc('tools/list');
-  assert.deepEqual(res.result.tools.map((t) => t.name), [PUBLIC_MCP_WORKFLOW_TOOL_NAME]);
+  assert.deepEqual(res.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 });
 
 test('Legacy consolidated tool names fail closed with SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED', async () => {
