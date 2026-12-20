@@ -94,16 +94,16 @@ const STORAGE_DATABASE_GROUP_IDS = new Set([
   'firebase',
 ]);
 
-const COMMUNICATIONS_GROUP_IDS = new Set(['gmail', 'meta']);
+const COMMUNICATIONS_GROUP_IDS = new Set(['google', 'gmail', 'meta']);
 
 function deriveCategory(manifest: ProviderManifest): ProviderCategory {
   const id = manifest.provider_id;
   if (REPO_CI_GROUP_IDS.has(id)) return 'repo_ci';
   if (CI_GROUP_IDS.has(id)) return 'ci';
+  if (COMMUNICATIONS_GROUP_IDS.has(id)) return 'communications';
   if (INFERENCE_PROVIDER_IDS.has(id)) return 'inference';
   if (COMPUTE_GROUP_IDS.has(id)) return 'compute';
   if (STORAGE_DATABASE_GROUP_IDS.has(id)) return 'storage_database';
-  if (COMMUNICATIONS_GROUP_IDS.has(id)) return 'communications';
   throw new Error(`Provider "${id}" is missing an explicit UI category.`);
 }
 
@@ -135,7 +135,7 @@ export const PROVIDER_GROUPS: ReadonlyArray<Pick<ProviderGroup, 'id' | 'label'>>
   { id: 'compute', label: 'Cloud Compute' },
   { id: 'storage_database', label: 'Storage & Databases' },
   { id: 'inference', label: 'AI & Inference' },
-  { id: 'communications', label: 'Communications & Social' },
+  { id: 'communications', label: 'Platform Integrations' },
 ];
 
 export function getProviderGroups(): ProviderGroup[] {
