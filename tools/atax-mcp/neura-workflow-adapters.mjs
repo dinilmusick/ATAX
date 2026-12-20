@@ -72,11 +72,13 @@ export class NeuraWorkflowError extends Error {
 function principalHasScope(principal, requiredScope) {
   if (!requiredScope) return true;
   if (!principal || typeof principal !== 'object') return false;
-  const scopes = Array.isArray(principal.scopes)
-    ? principal.scopes
-    : typeof principal.scope === 'string'
-      ? principal.scope.split(/\s+/).filter(Boolean)
-      : [];
+  const scopes = principal.scopes instanceof Set
+    ? Array.from(principal.scopes)
+    : Array.isArray(principal.scopes)
+      ? principal.scopes
+      : typeof principal.scope === 'string'
+        ? principal.scope.split(/\s+/).filter(Boolean)
+        : [];
   if (scopes.includes('*') || scopes.includes('atax:admin')) return true;
   if (requiredScope === 'atax:read') {
     return scopes.includes('atax:read') || scopes.includes('atax:write') || principal.role === 'owner';
