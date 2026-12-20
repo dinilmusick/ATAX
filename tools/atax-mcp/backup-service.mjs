@@ -149,6 +149,9 @@ function buildAuthHeader(provider, credential, metadata = {}) {
   if (provider === 'bitbucket' && typeof metadata.username === 'string' && metadata.username.trim()) {
     return `Basic ${btoa(`${metadata.username.trim()}:${credential}`)}`;
   }
+  if (provider === 'gitea') {
+    return `token ${credential}`;
+  }
   return `Bearer ${credential}`;
 }
 
@@ -271,6 +274,32 @@ export async function inspectRepositoryRef(endpoint, credentialEntry, fetcher = 
       visibility: repoData?.is_private === false ? 'public' : 'private',
       defaultBranch: repoData?.mainbranch?.name || branch,
       error: brRes.ok ? null : `Bitbucket branch ${branch} lookup failed (HTTP ${brRes.status}).`,
+    };
+  }
+
+  if (provider === 'gitea') {
+    const baseUrl = String(meta.base_url || 'https://gitea.com').replace(/\/+$/, '');
+    const parts = repository.split('/').filter(Boolean);
+    const owner = parts.length >= 2 ? parts[0] : String(meta.owner || credentialEntry.accountId || '').trim();
+    const repoName = parts[parts.length - 1] || repository;
+    if (!owner || !repoName) {
+      return { ok: false, exists: false, status: 400, sha: null, visibility: null, error: 'Gitea requires owner/repo.' };
+    }
+    const repoRes = await fetcher(`${baseUrl}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`, { method: 'GET', headers, redirect: 'manual' });
+    if (!repoRes.ok) {
+      return { ok: false, exists: repoRes.status !== 404, status: repoRes.status, sha: null, visibility: null, error: `Gitea repo lookup failed (HTTP ${repoRes.status}).` };
+    }
+    const repoData = await repoRes.json().catch(() => ({}));
+    const brRes = await fetcher(`${baseUrl}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/branches/${encodeURIComponent(branch)}`, { method: 'GET', headers, redirect: 'manual' });
+    const brData = await brRes.json().catch(() => ({}));
+    return {
+      ok: brRes.ok,
+      exists: true,
+      status: brRes.status,
+      sha: brData?.commit?.id || null,
+      visibility: repoData?.private === false ? 'public' : 'private',
+      defaultBranch: repoData?.default_branch || branch,
+      error: brRes.ok ? null : `Gitea branch ${branch} lookup failed (HTTP ${brRes.status}).`,
     };
   }
 
