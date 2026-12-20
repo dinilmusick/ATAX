@@ -197,6 +197,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_workflow_checkpoint_put_v1',
   'atax_mcp_workflow_checkpoint_get_v1',
   'atax_mcp_workflow_cleanup_expired_v1',
+  'atax_mcp_workflow_runs_reconcile_stale_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
