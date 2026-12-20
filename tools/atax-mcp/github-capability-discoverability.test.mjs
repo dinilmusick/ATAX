@@ -1,9 +1,11 @@
+import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createCapabilityWorkflowService, createWorkflowPersistenceStore } from './capability-workflow-service.mjs';
 import { githubTools } from './github-tools.mjs';
-import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
+const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
 
 function fullPrincipal(id = 'principal-discover-test') {
   return {
@@ -52,8 +54,8 @@ test('Natural-language discovery returns atax_github_repository_inspect and atax
   );
 
   // Machine-readable execution contract & connector preference
-  assert.equal(repoInspectQuery.executionContract.mode, 'capability_workflow_only');
-  assert.equal(repoInspectQuery.executionContract.mcpEndpoint, 'atax_capabilities');
+  assert.equal(repoInspectQuery.executionContract.mode, 'single_mcp_techne_workflow');
+  assert.equal(repoInspectQuery.executionContract.mcpEndpoint, 'atax_workflow');
   assert.equal(repoInspectQuery.executionContract.accountDiscovery.endpointId, 'atax_provider_accounts_list');
   assert.equal(repoInspectQuery.executionContract.accountDiscovery.accountField, 'account');
   assert.equal(repoInspectQuery.executionContract.connectorPolicy.preferAtaxCapabilitiesOverGenericConnectors, true);
@@ -79,8 +81,8 @@ test('Natural-language discovery returns atax_github_repository_inspect and atax
   assert.ok(inspectEp.inputSchema?.properties?.account);
 
   // Recommended workflow matches discovered endpoint
-  assert.equal(repoInspectQuery.recommendedWorkflow.composeOperation, 'atax_workflow_compose');
-  assert.equal(repoInspectQuery.recommendedWorkflow.executeOperation, 'atax_workflow_execute');
+  assert.equal(repoInspectQuery.recommendedWorkflow.composeOperation, 'compose');
+  assert.equal(repoInspectQuery.recommendedWorkflow.executeOperation, 'execute');
   assert.equal(repoInspectQuery.recommendedWorkflow.definition.nodes[0].endpointId, 'atax_github_repository_inspect');
   assert.equal(repoInspectQuery.recommendedWorkflow.definition.nodes[0].capabilityId, 'atax-platform');
 
@@ -311,23 +313,16 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
     capabilities: {},
     clientInfo: { name: 'fresh-mcp-client', version: '1.0.0' },
   });
-  assert.match(initResp.result.instructions, /atax_capabilities_discover/);
+  assert.match(initResp.result.instructions, /atax_workflow/);
   assert.match(initResp.result.instructions, /generic/i);
   assert.match(initResp.result.instructions, /atax_github_repository_inspect/);
 
-  // 2. Consolidated 5-endpoint surface preserved
+  // 2. Single public MCP tool surface preserved
   const listResp = await postMcp('tools/list');
   const toolNames = listResp.result.tools.map((t) => t.name);
-  assert.deepEqual(toolNames, [
-    'atax_core',
-    'atax_brains',
-    'atax_work_socket',
-    'atax_capabilities',
-    'atax_deployment_proxy',
-  ]);
-  const capTool = listResp.result.tools.find((t) => t.name === 'atax_capabilities');
-  assert.match(capTool.description, /GitHub/i);
-  assert.match(capTool.description, /generic/i);
+  assert.deepEqual(toolNames, ['atax_workflow']);
+  const wfTool = listResp.result.tools.find((t) => t.name === 'atax_workflow');
+  assert.match(wfTool.description, /Techne Workflow/i);
 
   // 2b. Bind a Working Brain for the fresh client session
   const brainSelectResp = await postMcp('tools/call', {
@@ -351,9 +346,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
 
   // 4. Fresh client discovers how to inspect a private GitHub repo via natural language
   const discoverResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_capabilities_discover',
+      operation: 'discover',
       input: { query: 'inspect a private GitHub repo' },
     },
   });
@@ -367,9 +362,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
 
   // 5. Discover configured GitHub accounts using the discovered accountRouting endpoint
   const acctComposeResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_compose',
+      operation: 'compose',
       input: {
         name: 'List GitHub Accounts',
         definition: {
@@ -390,9 +385,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
   });
   const acctCompose = unwrapToolResult(acctComposeResp);
   const acctExecResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_execute',
+      operation: 'execute',
       input: { workflow_id: acctCompose.workflowId },
     },
   });
@@ -406,9 +401,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
 
   // 6. Omitting account fails closed when multiple GitHub accounts exist
   const missingAcctComposeResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_compose',
+      operation: 'compose',
       input: {
         name: 'Inspect without account',
         definition: {
@@ -431,9 +426,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
   });
   const missingAcctCompose = unwrapToolResult(missingAcctComposeResp);
   const missingAcctExecResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_execute',
+      operation: 'execute',
       input: { workflow_id: missingAcctCompose.workflowId },
     },
   });
@@ -443,9 +438,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
 
   // 7. Compose and execute private repo inspection + root listing + file read using discovered endpoints & account routing
   const inspectComposeResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_compose',
+      operation: 'compose',
       input: {
         name: 'Inspect Private Repo & Read README',
         definition: {
@@ -499,9 +494,9 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
   assert.equal(inspectCompose.nodeCount, 3);
 
   const inspectExecResp = await postMcp('tools/call', {
-    name: 'atax_capabilities',
+    name: 'atax_workflow',
     arguments: {
-      operation: 'atax_workflow_execute',
+      operation: 'execute',
       input: { workflow_id: inspectCompose.workflowId },
     },
   });
