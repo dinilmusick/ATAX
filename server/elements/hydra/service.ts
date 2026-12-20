@@ -28,7 +28,10 @@ import {
   deriveHydraAssetTags,
   evaluateHydraMirrorCapacityParity,
   evaluateMirrorFailureDomainDiversity,
+  GRAVITY_STORAGE_PROFILE_ID,
   planAutonomousMirrorDistribution,
+  routeStorageOperation,
+  routeStoragePlacement,
   selectDeterministicMirrorPlacement,
   searchHydraAssets,
   type HydraAutonomousDistributionPlan,
@@ -1963,26 +1966,19 @@ export class HydraService {
     shards: HydraShardRecord[],
     role: HydraLayoutRole,
     category: HydraCategory,
-    requiredBytes: number
+    requiredBytes: number,
+    options: { preferredShardId?: string | null; sensitivity?: HydraSensitivity | null; localOnly?: boolean } = {}
   ): HydraShardRecord | null {
-    const candidates = shards.filter(
-      (s) => s.role === role && s.category === category && s.enabled && s.writable && s.healthStatus === 'healthy'
-    );
-    if (candidates.length === 0) return null;
-    const fits = candidates.filter((s) => {
-      if (s.capacityStatus === 'verified' && s.quotaAvailableBytes !== null) {
-        return s.quotaAvailableBytes >= requiredBytes;
-      }
-      return true;
+    const decision = routeStoragePlacement<HydraShardRecord>({
+      role: role === 'primary' ? 'primary' : 'mirror',
+      category,
+      shards,
+      preferredShardId: options.preferredShardId ?? null,
+      sensitivity: options.sensitivity ?? null,
+      localOnly: options.localOnly ?? false,
+      asset: { sizeBytes: requiredBytes, classificationCategory: category },
     });
-    if (fits.length === 0) return null;
-    fits.sort((a, b) => {
-      const aVerified = a.capacityStatus === 'verified' ? 1 : 0;
-      const bVerified = b.capacityStatus === 'verified' ? 1 : 0;
-      if (aVerified !== bVerified) return bVerified - aVerified;
-      return (b.quotaAvailableBytes ?? -1) - (a.quotaAvailableBytes ?? -1);
-    });
-    return fits[0];
+    return decision.selectedShard;
   }
 
   private extractReplicas(asset: HydraAssetRecord): HydraReplicaEntry[] {
@@ -2133,15 +2129,40 @@ export class HydraService {
       );
     }
 
+    // Route primary + mirror placement through Gravity's dedicated storage-routing profile (hydra_storage_v1).
+    const writeRoute = routeStorageOperation({
+      operation: 'write',
+      asset: {
+        assetId: existingAsset?.assetId,
+        logicalPath: safePath,
+        sizeBytes: bytes.byteLength,
+        classificationCategory: classification.category,
+        sensitivity: classification.sensitivity,
+        localOnly: !classification.cloudAllowed,
+        primaryShardId: existingAsset?.primaryShardId || null,
+        mirrorShardId: existingAsset?.mirrorShardId || null,
+      },
+      category: classification.category,
+      sensitivity: classification.sensitivity,
+      localOnly: !classification.cloudAllowed,
+      preferredPrimaryShardId:
+        requestedPrimaryShard && requestedPrimaryShard.category === classification.category
+          ? requestedPrimaryShard.shardId
+          : existingAsset?.primaryShardId || null,
+      primaryShards,
+      mirrorShards,
+      shards,
+      currentMirrorShardId: existingAsset?.mirrorShardId || null,
+      requireVerifiedCapacity: Boolean(input.requireVerifiedCapacity),
+    }) as {
+      primaryShard: HydraShardRecord | null;
+      mirror: ReturnType<typeof selectDeterministicMirrorPlacement>;
+    };
+
     const primaryShard =
       requestedPrimaryShard && requestedPrimaryShard.category === classification.category
         ? requestedPrimaryShard
-        : this.selectShardForCategory(
-            shards,
-            'primary',
-            classification.category,
-            bytes.byteLength
-          );
+        : writeRoute.primaryShard;
     if (!primaryShard) {
       if (!classification.cloudAllowed) {
         throw new HydraServiceError(
@@ -2159,23 +2180,26 @@ export class HydraService {
 
     await this.syncAnalogousShardLinks(ownerSubject, { drive, shards });
 
-    // Autonomous deterministic mirror placement across compatible mirror pool:
-    // Default to exactly ONE verified backup copy per logical asset (no blanket
-    // fan-out to all mirror shards and zero extra primary-side copies).
-    const placementDecision = selectDeterministicMirrorPlacement({
-      asset: {
-        assetId: existingAsset?.assetId,
-        logicalPath: safePath,
-        sizeBytes: bytes.byteLength,
-        classificationCategory: classification.category,
-      },
-      category: classification.category,
-      primaryShard,
-      primaryShards,
-      mirrorShards,
-      currentMirrorShardId: existingAsset?.mirrorShardId || null,
-      requireVerifiedCapacity: Boolean(input.requireVerifiedCapacity),
-    });
+    // Re-evaluate mirror placement with the confirmed primaryShard via Gravity's storage-routing profile
+    // (exactly ONE verified backup copy per logical asset; zero extra primary clones).
+    const placementDecision =
+      writeRoute.primaryShard?.shardId === primaryShard.shardId
+        ? writeRoute.mirror
+        : selectDeterministicMirrorPlacement({
+            asset: {
+              assetId: existingAsset?.assetId,
+              logicalPath: safePath,
+              sizeBytes: bytes.byteLength,
+              classificationCategory: classification.category,
+              sensitivity: classification.sensitivity,
+            },
+            category: classification.category,
+            primaryShard,
+            primaryShards,
+            mirrorShards,
+            currentMirrorShardId: existingAsset?.mirrorShardId || null,
+            requireVerifiedCapacity: Boolean(input.requireVerifiedCapacity),
+          });
 
     const desiredMirrorShard = placementDecision.selectedShard;
     if (
@@ -2542,26 +2566,20 @@ export class HydraService {
     }
 
     const adapter = this.adapters.get(asset.classificationCategory);
-    const candidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
-    const seenShardIds = new Set<string>();
-    const pushCandidate = (role: HydraLayoutRole, shardId: string | null, key: string | null) => {
-      if (!shardId || !key || seenShardIds.has(shardId)) return;
-      seenShardIds.add(shardId);
-      candidates.push({ role, shardId, key });
-    };
-
-    pushCandidate('primary', asset.primaryShardId, asset.primaryObjectKey);
-    pushCandidate('mirror', asset.mirrorShardId, asset.mirrorObjectKey);
     const storedReplicas = this.extractReplicas(asset);
-    for (const r of storedReplicas.filter((entry) => entry.role === 'mirror')) {
-      pushCandidate(r.role, r.shardId, r.objectKey);
-    }
-    for (const r of storedReplicas.filter((entry) => entry.role === 'primary')) {
-      pushCandidate(r.role, r.shardId, r.objectKey);
-    }
-    for (const r of storedReplicas.filter((entry) => entry.role === 'physical_mirror')) {
-      pushCandidate(r.role, r.shardId, r.objectKey);
-    }
+    const readRoute = routeStorageOperation({
+      operation: 'read',
+      asset,
+      shards,
+      replicas: storedReplicas,
+    }) as {
+      orderedSources: Array<{ role: HydraLayoutRole; shardId: string; objectKey: string }>;
+      ineligibleSources: Array<{ role: HydraLayoutRole; shardId: string; objectKey: string }>;
+    };
+    const candidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [
+      ...readRoute.orderedSources.map((s) => ({ role: s.role, shardId: s.shardId, key: s.objectKey })),
+      ...readRoute.ineligibleSources.map((s) => ({ role: s.role, shardId: s.shardId, key: s.objectKey })),
+    ];
 
     let lastErr: Error | null = null;
     const damagedCandidates: Array<{ role: HydraLayoutRole; shardId: string; key: string }> = [];
@@ -2741,18 +2759,18 @@ export class HydraService {
     }
 
     const adapter = this.adapters.get(asset.classificationCategory);
-    const sourceCandidates: Array<{ shardId: string; key: string }> = [];
-    const seen = new Set<string>();
-    const pushSource = (shardId: string | null, key: string | null) => {
-      if (!shardId || !key || seen.has(shardId)) return;
-      seen.add(shardId);
-      sourceCandidates.push({ shardId, key });
+    const healRoute = routeStorageOperation({
+      operation: 'heal',
+      asset,
+      shards,
+      replicas: this.extractReplicas(asset),
+    }) as {
+      orderedSources: Array<{ shardId: string; objectKey: string }>;
     };
-    pushSource(asset.primaryShardId, asset.primaryObjectKey);
-    pushSource(asset.mirrorShardId, asset.mirrorObjectKey);
-    for (const r of this.extractReplicas(asset)) {
-      pushSource(r.shardId, r.objectKey);
-    }
+    const sourceCandidates: Array<{ shardId: string; key: string }> = healRoute.orderedSources.map((s) => ({
+      shardId: s.shardId,
+      key: s.objectKey,
+    }));
 
     let intactBytes: Uint8Array | null = null;
     let sourceShardId: string | null = null;
@@ -3013,25 +3031,19 @@ export class HydraService {
     const shards = await this.store.listShards(drive.driveId);
     const adapter = this.adapters.get(asset.classificationCategory);
 
-    const restoreCandidates: Array<{ shard: HydraShardRecord; key: string }> = [];
-    const seenRestore = new Set<string>();
-    const pushRestore = (shardId: string | null, key: string | null) => {
-      if (!shardId || !key || seenRestore.has(shardId)) return;
-      const sh = shards.find((s) => s.shardId === shardId && s.enabled);
-      if (!sh) return;
-      seenRestore.add(shardId);
-      restoreCandidates.push({ shard: sh, key });
+    const restoreRoute = routeStorageOperation({
+      operation: 'restore',
+      asset,
+      shards,
+      replicas: this.extractReplicas(asset),
+      excludeShardIds: asset.primaryShardId ? [asset.primaryShardId] : [],
+    }) as {
+      orderedSources: Array<{ shard: HydraShardRecord; objectKey: string }>;
     };
-    pushRestore(asset.mirrorShardId, asset.mirrorObjectKey);
-    for (const r of this.extractReplicas(asset)) {
-      if (r.role === 'mirror') pushRestore(r.shardId, r.objectKey);
-    }
-    for (const r of this.extractReplicas(asset)) {
-      if (r.role === 'primary' && r.shardId !== asset.primaryShardId) pushRestore(r.shardId, r.objectKey);
-    }
-    for (const r of this.extractReplicas(asset)) {
-      if (r.role === 'physical_mirror') pushRestore(r.shardId, r.objectKey);
-    }
+    const restoreCandidates: Array<{ shard: HydraShardRecord; key: string }> = restoreRoute.orderedSources.map((s) => ({
+      shard: s.shard,
+      key: s.objectKey,
+    }));
 
     if (restoreCandidates.length === 0) {
       throw new HydraServiceError(
@@ -3281,7 +3293,16 @@ export class HydraService {
             newCopyStillVerified = false;
           }
         }
-        if (newCopyStillVerified && !retainedTombstoneAssetIds.has(asset.assetId)) {
+        const retireGate = routeStorageOperation({
+          operation: 'retire_mirror',
+          oldMirrorShardId: pendingRetire.shardId,
+          replacementShardId: asset.mirrorShardId,
+          replacementVerified: newCopyStillVerified,
+          replacementExists: newCopyStillVerified,
+          replacementChecksumMatches: newCopyStillVerified,
+          replacementSizeMatches: newCopyStillVerified,
+        }) as { allowed: boolean };
+        if (retireGate.allowed && newCopyStillVerified && !retainedTombstoneAssetIds.has(asset.assetId)) {
           const oldShard = shardById.get(pendingRetire.shardId);
           if (oldShard) {
             await adapter.deleteObject(oldShard, pendingRetire.objectKey).catch(() => ({ deleted: false }));
@@ -3417,13 +3438,17 @@ export class HydraService {
         continue;
       }
 
-      // Step 1: Read & verify intact source bytes (prefer primary, fall back to verified current mirror)
+      // Step 1: Read & verify intact source bytes via Gravity read routing (prefer primary, fall back to verified mirror)
       let intactBytes: Uint8Array | null = null;
       let sourceShardId: string | null = null;
-      const sourceCandidates: Array<{ shardId: string | null; key: string | null }> = [
-        { shardId: asset.primaryShardId, key: asset.primaryObjectKey },
-        { shardId: asset.mirrorShardId, key: asset.mirrorObjectKey },
-      ];
+      const migrationReadRoute = routeStorageOperation({
+        operation: 'read',
+        asset,
+        shards: allShards,
+        replicas: this.extractReplicas(asset),
+      }) as { orderedSources: Array<{ shardId: string; objectKey: string }> };
+      const sourceCandidates: Array<{ shardId: string | null; key: string | null }> =
+        migrationReadRoute.orderedSources.map((s) => ({ shardId: s.shardId, key: s.objectKey }));
       for (const cand of sourceCandidates) {
         if (!cand.shardId || !cand.key) continue;
         const srcShard = shardById.get(cand.shardId);
@@ -3577,6 +3602,8 @@ export class HydraService {
             phase: hasOldCopyToRetire ? 'verified_awaiting_retire' : 'completed',
             fromShardId: previousMirrorShardId,
             toShardId: targetShard.shardId,
+            routingEngine: 'gravity',
+            routingProfile: GRAVITY_STORAGE_PROFILE_ID,
           },
           startedAt: nowStart,
           completedAt: verifiedAt,
@@ -3599,8 +3626,19 @@ export class HydraService {
           break;
         }
 
-        // Step 6: Safely retire old mirror copy ONLY AFTER replacement is verified and saved
-        if (hasOldCopyToRetire && previousMirrorShardId && previousMirrorObjectKey) {
+        // Step 6: Safely retire old mirror copy ONLY AFTER replacement is verified and Gravity retire_mirror guard approves
+        const step6RetireGate = hasOldCopyToRetire
+          ? (routeStorageOperation({
+              operation: 'retire_mirror',
+              oldMirrorShardId: previousMirrorShardId,
+              replacementShardId: targetShard.shardId,
+              replacementVerified: Boolean(verifyRes.exists && verifyRes.checksumMatches && verifyRes.sizeMatches),
+              replacementExists: verifyRes.exists,
+              replacementChecksumMatches: verifyRes.checksumMatches,
+              replacementSizeMatches: verifyRes.sizeMatches,
+            }) as { allowed: boolean })
+          : { allowed: false };
+        if (step6RetireGate.allowed && hasOldCopyToRetire && previousMirrorShardId && previousMirrorObjectKey) {
           const oldShard = shardById.get(previousMirrorShardId);
           if (oldShard) {
             await adapter.deleteObject(oldShard, previousMirrorObjectKey).catch(() => ({ deleted: false }));
