@@ -56,6 +56,14 @@ function providerAuthHeaders(provider, token, metadata = {}) {
     headers['Circle-Token'] = token;
     return headers;
   }
+  if (provider === 'gitea') {
+    headers.Authorization = `token ${token}`;
+    return headers;
+  }
+  if (provider === 'semaphore') {
+    headers.Authorization = `Token ${token}`;
+    return headers;
+  }
   if (provider === 'azure_devops') {
     if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
       headers.Authorization = `Bearer ${token}`;
@@ -409,6 +417,136 @@ export async function fetchProviderUsageSnapshot(
         source: 'circleci_api_v2',
         confidence: 'unavailable',
         note: 'CircleCI free tier grants 30,000 credits/month; org-wide remaining balance requires async usage_export_job or project insights.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'buildkite') {
+    const orgSlug = String(meta.org_slug || meta.org || accountId || '').trim();
+    const totalJobs = Number(meta.monthly_job_quota) || 1000;
+    if (orgSlug) {
+      const agentsRes = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/agents`,
+        { method: 'GET', headers }
+      );
+      if (agentsRes.res?.ok && Array.isArray(agentsRes.data)) {
+        const connected = agentsRes.data.filter((a) => a?.connection_state === 'connected').length;
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: totalJobs,
+            quota_used: null,
+            quota_remaining: null,
+            concurrency_total: Math.max(1, connected),
+            concurrency_remaining: Math.max(1, connected),
+            unit: 'jobs',
+            observed_at: nowIso,
+            source: 'buildkite_api_v2',
+            confidence: 'estimated_from_observed',
+            note: `Buildkite org "${orgSlug}" has ${connected} connected agent(s); monthly job consumption is tracked via pipeline builds.`,
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: totalJobs,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'jobs',
+        observed_at: nowIso,
+        source: 'buildkite_api_v2',
+        confidence: 'unavailable',
+        note: 'Configure org_slug metadata to observe Buildkite agent concurrency and pipeline usage.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'semaphore') {
+    const orgSlug = String(meta.org_slug || meta.org || accountId || '').trim();
+    const base = String(meta.base_url || (orgSlug ? `https://${orgSlug}.semaphoreci.com` : '')).replace(/\/+$/, '');
+    const totalMinutes = Number(meta.monthly_minutes_quota) || 1300;
+    if (base) {
+      const wfRes = await fetchJsonWithTimeout(fetcher, `${base}/api/v1alpha/projects`, { method: 'GET', headers });
+      if (wfRes.res?.ok) {
+        const count = Array.isArray(wfRes.data) ? wfRes.data.length : 0;
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: totalMinutes,
+            quota_used: null,
+            quota_remaining: null,
+            unit: 'minutes',
+            observed_at: nowIso,
+            source: 'semaphore_api_v1alpha',
+            confidence: 'unavailable',
+            note: `Semaphore org reachable (${count} project(s)); billing minute consumption is not exposed via v1alpha projects API.`,
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: totalMinutes,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'minutes',
+        observed_at: nowIso,
+        source: 'semaphore_api_v1alpha',
+        confidence: 'unavailable',
+        note: 'Configure org_slug or base_url for Semaphore API telemetry.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'appveyor') {
+    const totalMinutes = Number(meta.monthly_minutes_quota) || 1000;
+    const projRes = await fetchJsonWithTimeout(fetcher, 'https://ci.appveyor.com/api/projects', { method: 'GET', headers });
+    const count = projRes.res?.ok && Array.isArray(projRes.data) ? projRes.data.length : 0;
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: totalMinutes,
+        quota_used: null,
+        quota_remaining: null,
+        concurrency_total: Number(meta.concurrent_jobs) || 1,
+        unit: 'minutes',
+        observed_at: nowIso,
+        source: 'appveyor_api',
+        confidence: 'unavailable',
+        note: projRes.res?.ok
+          ? `AppVeyor account reachable (${count} project(s)); free tier includes 1 concurrent build job.`
+          : 'AppVeyor API did not return project telemetry.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'gitea') {
+    const base = String(meta.base_url || 'https://gitea.com').replace(/\/+$/, '');
+    const userRes = await fetchJsonWithTimeout(fetcher, `${base}/api/v1/user`, { method: 'GET', headers });
+    const selfHosted = meta.self_hosted_runners === true || base !== 'https://gitea.com';
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: selfHosted ? null : Number(meta.monthly_minutes_quota) || 2000,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'minutes',
+        observed_at: nowIso,
+        source: 'gitea_api_v1',
+        confidence: 'unavailable',
+        note: userRes.res?.ok
+          ? `Gitea instance (${base}) reachable for user ${userRes.data?.login || userRes.data?.username || 'authenticated'}.`
+          : 'Gitea API telemetry unavailable.',
       },
       manifest
     );
@@ -1735,6 +1873,183 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
     };
   }
 
+  if (selected.provider === 'buildkite') {
+    const orgSlug = String(request.org || request.orgSlug || meta.org_slug || meta.org || credentialEntry.accountId || '').trim();
+    const pipelineSlug = String(request.pipelineSlug || request.pipeline || meta.default_pipeline_slug || meta.pipeline_slug || '').trim();
+    if (!orgSlug || !pipelineSlug) {
+      throw new Error('Buildkite build dispatch requires orgSlug and pipelineSlug.');
+    }
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/pipelines/${encodeURIComponent(pipelineSlug)}/builds`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          commit: String(request.commit || 'HEAD'),
+          branch,
+          message: String(request.message || 'ATAX Ferna Gravity CI build'),
+          env: request.parameters || request.env || {},
+        }),
+      }
+    );
+    if (!res?.ok || !data?.id) {
+      throw makeHttpError(`Buildkite build dispatch failed (HTTP ${res?.status || 502}).`, res, networkError, data);
+    }
+    return {
+      execution_id: String(data.id),
+      tier: routeDecision.tier,
+      provider: 'buildkite',
+      ci_execution_provider: 'buildkite',
+      fmrl_workspace_account: null,
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data.state || 'scheduled'),
+      external_run_id: String(data.number ?? data.id),
+      external_number: data.number ?? null,
+      external_url: data.web_url || null,
+      orgSlug,
+      pipelineSlug,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'semaphore') {
+    const orgSlug = String(request.org || request.orgSlug || meta.org_slug || meta.org || credentialEntry.accountId || '').trim();
+    const base = String(meta.base_url || (orgSlug ? `https://${orgSlug}.semaphoreci.com` : '')).replace(/\/+$/, '');
+    const projectId = String(request.projectId || request.project || meta.project_id || '').trim();
+    if (!base || !projectId) {
+      throw new Error('Semaphore workflow dispatch requires orgSlug/base_url and projectId.');
+    }
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v1alpha/plumber-workflows`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          project_id: projectId,
+          reference: `refs/heads/${branch}`,
+          commit_sha: request.commit || undefined,
+          pipeline_file: String(request.pipelineFile || meta.pipeline_file || '.semaphore/semaphore.yml'),
+        }),
+      }
+    );
+    const wfId = data?.workflow_id || data?.ppl_id || data?.id;
+    if (!res?.ok || !wfId) {
+      throw makeHttpError(`Semaphore workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError, data);
+    }
+    return {
+      execution_id: String(wfId),
+      tier: routeDecision.tier,
+      provider: 'semaphore',
+      ci_execution_provider: 'semaphore',
+      fmrl_workspace_account: null,
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: 'running',
+      external_run_id: String(data?.ppl_id || wfId),
+      workflow_id: String(data?.workflow_id || wfId),
+      orgSlug,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'appveyor') {
+    const accountName = String(request.accountName || meta.account_name || credentialEntry.accountId || '').trim();
+    const projectSlug = String(request.projectSlug || request.project || meta.project_slug || '').trim();
+    if (!accountName || !projectSlug) {
+      throw new Error('AppVeyor build dispatch requires accountName and projectSlug.');
+    }
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+      fetcher,
+      'https://ci.appveyor.com/api/builds',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          accountName,
+          projectSlug,
+          branch,
+          environmentVariables: request.parameters || request.env || {},
+        }),
+      }
+    );
+    const buildId = data?.buildId || data?.version;
+    if (!res?.ok || !buildId) {
+      throw makeHttpError(`AppVeyor build dispatch failed (HTTP ${res?.status || 502}).`, res, networkError, data);
+    }
+    return {
+      execution_id: String(buildId),
+      tier: routeDecision.tier,
+      provider: 'appveyor',
+      ci_execution_provider: 'appveyor',
+      fmrl_workspace_account: null,
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data.status || 'queued'),
+      external_run_id: String(data.version || buildId),
+      external_number: data.buildNumber ?? null,
+      accountName,
+      projectSlug,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'gitea') {
+    const base = String(meta.base_url || 'https://gitea.com').replace(/\/+$/, '');
+    const repo = String(request.repository || '').trim();
+    const workflowId = String(request.workflowId || request.workflow || meta.default_workflow || 'ci.yml').trim();
+    const parts = repo.split('/').filter(Boolean);
+    const owner = parts.length >= 2 ? parts[0] : String(meta.owner || credentialEntry.accountId || '').trim();
+    const repoName = parts[parts.length - 1] || repo;
+    if (!owner || !repoName) {
+      throw new Error('Gitea Actions dispatch requires owner/repo.');
+    }
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/actions/workflows/${encodeURIComponent(workflowId)}/dispatches`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ref: branch,
+          inputs: request.parameters || request.inputs || {},
+        }),
+      }
+    );
+    if (!res?.ok) {
+      throw makeHttpError(`Gitea Actions workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError, data);
+    }
+    const runId = data?.id ? String(data.id) : `gitea-${owner}-${repoName}-${Date.now()}`;
+    return {
+      execution_id: runId,
+      tier: routeDecision.tier,
+      provider: 'gitea',
+      ci_execution_provider: 'gitea',
+      fmrl_workspace_account: null,
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: 'dispatched',
+      external_run_id: runId,
+      repository: `${owner}/${repoName}`,
+      workflowId,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
+      dispatchedAt,
+    };
+  }
+
   if (selected.provider === 'gitlab') {
     const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
     const projectId = String(request.projectId || request.repository || '').trim();
@@ -2087,6 +2402,95 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
       status: data?.state || 'unknown',
       conclusion: data?.result || null,
       external_url: data?._links?.web?.href || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'buildkite') {
+    const orgSlug = String(executionRecord.orgSlug || executionRecord.org || meta.org_slug || meta.org || credentialEntry.accountId || '').trim();
+    const pipelineSlug = String(executionRecord.pipelineSlug || executionRecord.pipeline || meta.default_pipeline_slug || meta.pipeline_slug || '').trim();
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/pipelines/${encodeURIComponent(pipelineSlug)}/builds/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Buildkite build inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      ci_execution_provider: 'buildkite',
+      alias,
+      status: data?.state || 'unknown',
+      conclusion: data?.state || null,
+      external_url: data?.web_url || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'semaphore') {
+    const orgSlug = String(executionRecord.orgSlug || executionRecord.org || meta.org_slug || meta.org || credentialEntry.accountId || '').trim();
+    const base = String(meta.base_url || (orgSlug ? `https://${orgSlug}.semaphoreci.com` : '')).replace(/\/+$/, '');
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v1alpha/pipelines/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Semaphore pipeline inspect failed (HTTP ${res?.status || 502}).`);
+    const ppl = data?.pipeline || data || {};
+    return {
+      execution_id: runId,
+      provider,
+      ci_execution_provider: 'semaphore',
+      alias,
+      status: ppl.state || 'unknown',
+      conclusion: ppl.result || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'appveyor') {
+    const accountName = String(executionRecord.accountName || meta.account_name || credentialEntry.accountId || '').trim();
+    const projectSlug = String(executionRecord.projectSlug || executionRecord.project || meta.project_slug || '').trim();
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://ci.appveyor.com/api/projects/${encodeURIComponent(accountName)}/${encodeURIComponent(projectSlug)}/build/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`AppVeyor build inspect failed (HTTP ${res?.status || 502}).`);
+    const build = data?.build || data || {};
+    return {
+      execution_id: runId,
+      provider,
+      ci_execution_provider: 'appveyor',
+      alias,
+      status: build.status || 'unknown',
+      conclusion: build.status || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'gitea') {
+    const base = String(meta.base_url || 'https://gitea.com').replace(/\/+$/, '');
+    const repo = String(executionRecord.repository || '').trim();
+    const parts = repo.split('/').filter(Boolean);
+    const owner = parts.length >= 2 ? parts[0] : String(meta.owner || credentialEntry.accountId || '').trim();
+    const repoName = parts[parts.length - 1] || repo;
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/actions/tasks`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Gitea Actions inspect failed (HTTP ${res?.status || 502}).`);
+    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+    const matched = runs.find((r) => String(r?.id) === runId) || runs[0] || null;
+    return {
+      execution_id: runId,
+      provider,
+      ci_execution_provider: 'gitea',
+      alias,
+      status: matched?.status || 'unknown',
+      conclusion: matched?.status || null,
+      external_url: matched?.url || null,
       checkedAt,
     };
   }
