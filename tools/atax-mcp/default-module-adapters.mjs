@@ -17,7 +17,7 @@ import {
 } from '../../shared/techne-workflow-contract.mjs';
 import {
   NEURA_WORKFLOW_NODE_KINDS,
-  NEURA_OPERATION_CATALOG,
+  NEURA_NODE_CATALOG,
 } from '../../shared/neura/contract.mjs';
 import {
   createNeuraWorkflowNodeRegistry,
@@ -140,7 +140,7 @@ export function createDefaultModuleAdapterRegistry({
 
   const neuraOperations = {};
   for (const kind of NEURA_WORKFLOW_NODE_KINDS) {
-    const catalogForKind = NEURA_OPERATION_CATALOG?.[kind];
+    const catalogForKind = NEURA_NODE_CATALOG.find((entry) => entry.kind === kind);
     neuraOperations[kind] = catalogForKind ? Object.keys(catalogForKind) : [];
   }
 
