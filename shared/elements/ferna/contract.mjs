@@ -37,12 +37,25 @@ export const FERNA_FMRL_POLICY = Object.freeze({
   fmrlPoolMinRetentionHours: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinRetentionHours,
   fmrlPoolMinPrRunsBeforeDelete: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinPrRunsBeforeDelete,
   fmrlPoolLifecycleStrategy: GRAVITY_RETENTION_PROTECTIONS.fmrlPoolLifecycleStrategy,
-  preferredCiProviders: Object.freeze(['buildkite', 'circleci', 'github_actions', 'gitlab_ci']),
+  preferredCiProviders: Object.freeze([
+    'buildkite',
+    'circleci',
+    'semaphore',
+    'appveyor',
+    'azure_devops',
+    'gitea_actions',
+    'github_actions',
+    'gitlab_ci',
+  ]),
   ciPreferenceOrder: Object.freeze([
     'local_runtime',
     'buildkite_remote_agent',
     'circleci',
     'buildkite_cloud',
+    'semaphore',
+    'appveyor',
+    'azure_devops',
+    'gitea_actions',
     'external_ci',
     'github_actions_direct',
     'fmrl_disposable_public_bridge',
@@ -110,6 +123,42 @@ export const FERNA_PROVIDER_CATALOG = Object.freeze({
     supportsSelfHostedRemoteAgents: true,
     defaultQueuePrefix: 'atax-remote',
     description: 'Hybrid CI/CD pipelines across Buildkite free-tier cloud and self-hosted ATAX Remote worker agents.',
+  }),
+  semaphore: Object.freeze({
+    id: 'semaphore',
+    label: 'Semaphore CI',
+    category: 'ci',
+    vaultProviders: Object.freeze(['semaphore']),
+    defaultUnit: 'minutes',
+    supportsDualUse: false,
+    description: 'High-speed cloud CI/CD pipelines with Linux, macOS, and Docker execution.',
+  }),
+  appveyor: Object.freeze({
+    id: 'appveyor',
+    label: 'AppVeyor',
+    category: 'ci',
+    vaultProviders: Object.freeze(['appveyor']),
+    defaultUnit: 'minutes',
+    supportsDualUse: false,
+    description: 'Hosted Windows, Linux, and macOS CI/CD builds across external Git repositories.',
+  }),
+  azure_devops: Object.freeze({
+    id: 'azure_devops',
+    label: 'Azure Pipelines',
+    category: 'ci',
+    vaultProviders: Object.freeze(['azure_devops']),
+    defaultUnit: 'minutes',
+    supportsDualUse: false,
+    description: 'Microsoft-hosted and self-hosted CI/CD pipelines for GitHub and Azure Repos.',
+  }),
+  gitea_actions: Object.freeze({
+    id: 'gitea_actions',
+    label: 'Gitea Actions',
+    category: 'ci',
+    vaultProviders: Object.freeze(['gitea']),
+    defaultUnit: 'minutes',
+    supportsDualUse: true,
+    description: 'GitHub-Actions-compatible CI/CD workflows running on Gitea Cloud or self-hosted Gitea runners.',
   }),
   fmrl_bridge: Object.freeze({
     id: 'fmrl_bridge',
@@ -270,6 +319,11 @@ export function normalizeFernaProvider(rawProvider, categoryHint = null) {
   if (key === 'github') return categoryHint === 'container' ? 'codespaces' : 'github_actions';
   if (key === 'fmrl' || key === 'github_fmrl' || key === 'fmrl_bridge') return 'fmrl_bridge';
   if (key === 'gitlab') return 'gitlab_ci';
+  if (key === 'gitea' || key === 'gitea_ci') return 'gitea_actions';
+  if (key === 'semaphore_ci') return 'semaphore';
+  if (key === 'appveyor_ci') return 'appveyor';
+  if (key === 'azure_pipelines') return 'azure_devops';
+  if (key === 'buildkite_cloud' || key === 'buildkite_remote_agent') return 'buildkite';
   if (key === 'dockerhub') return 'docker';
   if (key === 'remote' || key === 'local_worker' || key === 'remote_worker') return 'atax_remote';
   if (key === 'supabase' || key === 'supabase_edge' || key === 'supabase_functions') return 'supabase_edge_functions';
@@ -392,6 +446,10 @@ export const FERNA_DEV_CAPABILITY_PATTERNS = Object.freeze([
   /\bferna\b/,
   /\bfurnace\b/,
   /\bbuildkite\b/,
+  /\bsemaphore(?:[-_\s]?ci)?\b/,
+  /\bappveyor\b/,
+  /\bgitea(?:[-_\s]?actions)?\b/,
+  /\bazure[-_\s]?(?:devops|pipelines)\b/,
   /\bcircleci\b/,
   /\bgitlab[-_\s]?ci\b/,
   /\bcodespaces?\b/,
@@ -428,4 +486,3 @@ export function isSoftwareDevelopmentCapability(capability) {
   }
   return false;
 }
-
