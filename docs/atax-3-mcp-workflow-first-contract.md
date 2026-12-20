@@ -6,13 +6,15 @@ Status: **Authoritative MCP Client Contract (ATAX 3.0)**
 
 In ATAX 3.0, **Techne** owns the primary execution system, and the canonical executable artifact is **Workflow** (replacing the legacy **Capability Workflow** terminology in client-facing docs, prompts, and discovery guidance).
 
-MCP clients operate through a single Workflow-first execution loop on the `atax_capabilities` endpoint:
+ATAX 3.0 exposes **exactly one public executable MCP tool** on `/mcp`: **`atax_workflow`**. All legacy consolidated (`atax_core`, `atax_brains`, `atax_work_socket`, `atax_capabilities`, `atax_deployment_proxy`), module (`atax_module_*`), and direct execution tools have been removed.
 
-1. **Discover** module node categories, stock/custom capability schemas, and Vault account routing via `atax_capabilities_discover`.
-2. **Compose** a temporary (24-hour TTL) or saved Workflow graph via `atax_workflow_compose`.
-3. **Validate** node schemas, port compatibility, cycle freedom, nesting bounds, and secret isolation via `atax_workflow_validate`.
-4. **Execute** server-side through Techne via `atax_workflow_execute` (or `atax_workflow_rerun` for an existing Workflow), wiring node outputs directly to downstream inputs without client payload relay.
-5. **Inspect & Persist** bounded execution receipts via `atax_workflow_inspect`, retrieve opt-in node payloads via `atax_workflow_checkpoint_get`, promote reusable temporary Workflows via `atax_workflow_save`, and record durable discoveries in the session-bound Working Brain via `atax_domain_space_memory_store`.
+MCP clients operate through the canonical Techne Workflow lifecycle on `atax_workflow`:
+
+1. **List Operations**: `operations.list` returns the dynamically authorization-filtered operation catalogue and schemas.
+2. **Bind Session**: `session.brain.options` / `session.brain.select` / `session.context.get` manage MCP session Working Brain binding and lazy context hydration.
+3. **Discover**: `discover` inspects all registered module node categories (`neura`, `ferna`, `hydra`, `terra`, `agora`, `techne`) and stock/custom capabilities.
+4. **Compose & Validate**: `compose` and `validate` build and verify canonical Techne Workflow DAGs (typed ports, authorization, budgets, and transitive cycle prevention).
+5. **Execute, Inspect & Persist**: `execute`, `rerun`, `resume`, `cancel`, `inspect`, `edit`, `checkpoint`, `history`, and `save` run and manage Workflows end-to-end through the canonical Techne runtime.
 
 ## 2. Prohibition on Direct Capability Invocation
 
@@ -23,9 +25,9 @@ Capabilities are exposed **exclusively as Techne-category `capability_endpoint` 
   - `atax_code_execution_run`
 - **Connector preference**: Whenever ATAX provides a first-class capability (such as private/public GitHub repository inspection via `atax_github_repository_inspect` or file reading/directory listing via `atax_github_file_get` under `capabilityCategory: "stock"`, `capabilityId: "atax-platform"`), compose and execute it as a Techne `capability_endpoint` node with an explicit Vault `account` alias discovered via `atax_provider_accounts_list` rather than falling back to generic external connectors.
 
-## 3. Consolidated MCP Public Surface (Verified Registry)
+## 3. Single Public MCP Tool Surface (`atax_workflow`)
 
-The ATAX MCP gateway (`tools/atax-mcp/consolidated-tools.mjs`) exposes five stable top-level endpoints. Every endpoint supports `operations.list` to inspect the caller's authorized operations and schemas at runtime.
+The ATAX MCP gateway (`tools/atax-mcp/workflow-entrypoint.mjs`) exposes **one** public executable tool (`atax_workflow`). Legacy `consolidated-tools.mjs` and `module-tools.mjs` façades have been removed; calling any legacy tool name fails closed with `SINGLE_MCP_WORKFLOW_INTERFACE_REQUIRED`. The historical 5-endpoint breakdown below is preserved only as a migration mapping reference (every capability is now invoked as a typed Techne Workflow node via `atax_workflow`).
 
 | Endpoint | Role | Verified Registered Operations |
 | --- | --- | --- |
