@@ -338,7 +338,7 @@ export const FERNA_DEV_CAPABILITY_PATTERNS = Object.freeze([
   /\bgithub[-_\s]?(?:actions|ci|repo|pr|branch|pull[-_\s]?request|commit|code)\b/,
   /\b(?:ci[-_/\s]?cd|continuous[-_\s]?integration)\b/,
   /\b(?:dev[-_\s]?env|development[-_\s]?environment|software[-_\s]?dev(?:elopment)?|code[-_\s]?build|compile|linter|typecheck|unit[-_\s]?test|repo[-_\s]?tool|skipo)\b/,
-  /\batax_(?:ferna|ci|buildkite|github_(?:branch|file|pull_request|commit|codespace|workflow|check_runs|job_logs)|compute_local)\b/,
+  /\batax_(?:ferna|ci|buildkite|github_(?:branch|file|pull_request|commit|codespace|workflow|check_runs|job_logs)|compute_local)(?:_|\b)/,
 ]);
 
 /**
