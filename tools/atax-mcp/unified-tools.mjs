@@ -8,9 +8,8 @@ import {
   evaluateCapabilityEligibility,
   computeCapabilityWeight,
   normalizeUsageSnapshot,
-  routeCicdExecution,
-  routeComputeExecution,
 } from './gravity-router.mjs';
+import { routeFernaComputeViaGravity } from './gravity-resource-sources.mjs';
 import {
   validateBackupPolicy,
   executeBackupSync,
@@ -575,7 +574,7 @@ export const unifiedTools = [
           evaluated_at: decision.evaluatedAt,
         };
       }
-      const decision = routeComputeExecution(accounts, req);
+      const decision = await routeFernaComputeViaGravity(accounts, req);
       return {
         router: 'compute',
         capability: decision.capability,
@@ -928,7 +927,7 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const decision = routeComputeExecution(accounts, toRouterRequest(a));
+      const decision = await routeFernaComputeViaGravity(accounts, toRouterRequest(a));
       if (decision.selected) {
         await safeRecordExecution(db, p, {
           router_kind: 'compute',
