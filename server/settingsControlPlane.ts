@@ -967,10 +967,27 @@ export function jsonHeaders(): Record<string, string> {
   };
 }
 
+export interface SettingsProviderLifecycleHookEvent {
+  eventType: 'account_added' | 'account_updated' | 'account_enabled' | 'account_disabled' | 'account_revoked';
+  provider: string;
+  accountAlias: string;
+}
+
 export async function dispatchSettingsRequest(
   request: Request,
-  controller: ReturnType<typeof createSettingsControlPlane>
+  controller: ReturnType<typeof createSettingsControlPlane>,
+  hooks?: {
+    onProviderAccountLifecycleEvent?: (event: SettingsProviderLifecycleHookEvent) => Promise<unknown> | void;
+  }
 ): Promise<{ status: number; body: unknown; headers?: Headers } | null> {
+  const emitLifecycle = async (event: SettingsProviderLifecycleHookEvent) => {
+    if (!hooks?.onProviderAccountLifecycleEvent || !event.provider || !event.accountAlias) return;
+    try {
+      await hooks.onProviderAccountLifecycleEvent(event);
+    } catch {
+      // Non-blocking: Hydra reconciliation retries durably without failing Vault mutations.
+    }
+  };
   const url = new URL(request.url);
   const path = url.pathname;
 
@@ -1113,6 +1130,13 @@ export async function dispatchSettingsRequest(
     try {
       const body = await readJson();
       const result = await controller.upsertProvider(request, body);
+      if (result.status >= 200 && result.status < 300) {
+        await emitLifecycle({
+          eventType: 'account_added',
+          provider: String(body.provider || ''),
+          accountAlias: String(body.alias || ''),
+        });
+      }
       return { status: result.status, body: result.body };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
@@ -1145,12 +1169,16 @@ export async function dispatchSettingsRequest(
   if (enabledMatch && request.method === 'PATCH') {
     try {
       const body = await readJson();
-      const result = await controller.setEnabled(
-        request,
-        decodeURIComponent(enabledMatch[1]),
-        decodeURIComponent(enabledMatch[2]),
-        body.enabled
-      );
+      const provider = decodeURIComponent(enabledMatch[1]);
+      const alias = decodeURIComponent(enabledMatch[2]);
+      const result = await controller.setEnabled(request, provider, alias, body.enabled);
+      if (result.status >= 200 && result.status < 300) {
+        await emitLifecycle({
+          eventType: body.enabled === false ? 'account_disabled' : 'account_enabled',
+          provider,
+          accountAlias: alias,
+        });
+      }
       return { status: result.status, body: result.body };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
@@ -1161,12 +1189,16 @@ export async function dispatchSettingsRequest(
   if (updateMatch && request.method === 'PATCH') {
     try {
       const body = await readJson();
-      const result = await controller.updateProvider(
-        request,
-        decodeURIComponent(updateMatch[1]),
-        decodeURIComponent(updateMatch[2]),
-        body
-      );
+      const provider = decodeURIComponent(updateMatch[1]);
+      const alias = decodeURIComponent(updateMatch[2]);
+      const result = await controller.updateProvider(request, provider, alias, body);
+      if (result.status >= 200 && result.status < 300) {
+        await emitLifecycle({
+          eventType: 'account_updated',
+          provider,
+          accountAlias: alias,
+        });
+      }
       return { status: result.status, body: result.body };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
@@ -1175,11 +1207,16 @@ export async function dispatchSettingsRequest(
 
   const deleteMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)$/);
   if (deleteMatch && request.method === 'DELETE') {
-    const result = await controller.deleteProvider(
-      request,
-      decodeURIComponent(deleteMatch[1]),
-      decodeURIComponent(deleteMatch[2])
-    );
+    const provider = decodeURIComponent(deleteMatch[1]);
+    const alias = decodeURIComponent(deleteMatch[2]);
+    const result = await controller.deleteProvider(request, provider, alias);
+    if (result.status >= 200 && result.status < 300) {
+      await emitLifecycle({
+        eventType: 'account_revoked',
+        provider,
+        accountAlias: alias,
+      });
+    }
     return { status: result.status, body: result.body };
   }
 
