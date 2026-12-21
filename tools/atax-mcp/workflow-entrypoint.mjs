@@ -27,6 +27,7 @@ import {
   PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
   PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
+  PUBLIC_MCP_PLAN_TOOL_NAME,
 } from '../../shared/techne-workflow-contract.mjs';
 import {
   getWorkingBrainSummary,
@@ -37,6 +38,7 @@ import {
   moveWorkingBrainViewportForward,
   stepWorkingBrainViewport,
 } from './brain-store.mjs';
+import { executePlanEndpoint } from './plan-orchestration-service.mjs';
 
 function textField(description, maxLength = 4000) {
   return { type: 'string', maxLength, description };
@@ -991,6 +993,138 @@ export function createWorkflowPublicTools({
     },
   };
 
+  const planTool = {
+    name: PUBLIC_MCP_PLAN_TOOL_NAME,
+    description:
+      'Primary top-level orchestration and planning endpoint for MCP clients. Use action "assess" to decide whether a user request should become a structured plan, whether to reuse or create a Working Brain, and get ready-to-execute commands to create and connect Visions; use action "create_visions" to bind/create a Working Brain, create connected Visions (enforcing an acyclic DAG), and automatically spawn ATAX internal LLMs to flesh each Vision into Goals and each Goal into validated Techne Workflows; use action "status" to inspect ordering and fleshing progress; use action "edit" to update Visions, connections, or Goals and re-flesh edited Visions.',
+    scope: 'atax:read',
+    inputSchema: schema({
+      action: {
+        type: 'string',
+        enum: ['assess', 'create_visions', 'status', 'inspect', 'edit'],
+        description: 'Plan orchestration action (defaults to "assess" when objective/prompt is provided, "create_visions" when visions is provided, "edit" when edit fields are provided, or "status" otherwise).',
+      },
+      objective: textField('User objective or high-level request to assess for structured planning.', 2000),
+      prompt: textField('Alias for objective.', 2000),
+      domain_tags: { type: 'array', maxItems: 24, items: textField('Domain tag.', 80) },
+      working_brain_id: textField('Existing Working Brain ID (or scopeKey) to use or inspect.', 160),
+      workingBrainId: textField('Alias for working_brain_id.', 160),
+      working_brain_name: textField('Existing Working Brain exact name (or suggested name during assess).', 160),
+      workingBrainName: textField('Alias for working_brain_name.', 160),
+      create_working_brain: {
+        type: 'object',
+        description: 'Create and bind a dedicated Working Brain for this plan (requires atax:write scope).',
+        properties: {
+          name: textField('Human-readable Working Brain name.', 120),
+          description: textField('Topic/plan description for this Working Brain.', 1000),
+          domain_tags: { type: 'array', maxItems: 24, items: textField('Domain tag.', 80) },
+        },
+        required: ['name', 'description'],
+        additionalProperties: false,
+      },
+      createWorkingBrain: {
+        type: 'object',
+        description: 'Alias for create_working_brain.',
+      },
+      visions: {
+        type: 'array',
+        maxItems: 30,
+        description: 'Visions to create inside the Working Brain for action "create_visions".',
+        items: {
+          type: 'object',
+          properties: {
+            key: textField('Optional symbolic key for referencing this Vision in connections/depends_on.', 80),
+            title: textField('Vision title.', 140),
+            description: textField('Vision scope and acceptance description.', 1000),
+            domain_tags: { type: 'array', maxItems: 24, items: textField('Domain tag.', 80) },
+            depends_on: { type: 'array', maxItems: 20, items: textField('Upstream Vision key or ID.', 120) },
+          },
+          required: ['title'],
+          additionalProperties: false,
+        },
+      },
+      connections: {
+        type: 'array',
+        maxItems: 60,
+        description: 'Directed acyclic connections between Visions ({ from, to, label }).',
+        items: {
+          type: 'object',
+          properties: {
+            from: textField('Source Vision key or ID.', 120),
+            to: textField('Target Vision key or ID.', 120),
+            label: textField('Optional relationship label (e.g. enables, feeds_into).', 64),
+          },
+          required: ['from', 'to'],
+          additionalProperties: false,
+        },
+      },
+      auto_flesh: {
+        type: 'boolean',
+        description: 'Automatically spawn internal ATAX LLMs to flesh each created Vision into Goals and each Goal into executable Techne Workflows (default true).',
+      },
+      autoFlesh: { type: 'boolean', description: 'Alias for auto_flesh.' },
+      await_fleshing: {
+        type: 'boolean',
+        description: 'Wait for internal LLM fleshing of Visions -> Goals -> Workflows to finish before returning (default false when background execution is available).',
+      },
+      awaitFleshing: { type: 'boolean', description: 'Alias for await_fleshing.' },
+      provider_id: textField('Optional preferred internal LLM provider ID for fleshing.', 64),
+      model_id: textField('Optional preferred internal LLM model ID for fleshing.', 120),
+      update_visions: {
+        type: 'array',
+        maxItems: 30,
+        description: 'Vision patches for action "edit" ({ vision_id, title, description, domain_tags, status }).',
+        items: { type: 'object' },
+      },
+      add_visions: {
+        type: 'array',
+        maxItems: 20,
+        description: 'Additional Visions to add during action "edit".',
+        items: { type: 'object' },
+      },
+      remove_vision_ids: {
+        type: 'array',
+        maxItems: 20,
+        items: textField('Vision ID to remove.', 120),
+      },
+      add_connections: {
+        type: 'array',
+        maxItems: 40,
+        description: 'Additional Vision connections to add during action "edit" (acyclic DAG enforced).',
+        items: { type: 'object' },
+      },
+      remove_connection_ids: {
+        type: 'array',
+        maxItems: 40,
+        items: textField('Connection edge ID to remove.', 120),
+      },
+      update_goals: {
+        type: 'array',
+        maxItems: 40,
+        description: 'Goal patches for action "edit" ({ goal_id, title, description, domain_tags, status }).',
+        items: { type: 'object' },
+      },
+      reflesh_vision_ids: {
+        type: 'array',
+        maxItems: 20,
+        items: textField('Vision ID to re-flesh with internal LLMs during action "edit".', 120),
+      },
+      reflesh_edited: {
+        type: 'boolean',
+        description: 'Re-flesh all Visions modified in update_visions during action "edit".',
+      },
+    }),
+    invoke: async (args, db, principal, ctx = {}) => executePlanEndpoint({
+      args,
+      db,
+      principal,
+      ctx,
+      workflowService: service,
+      workingBrainSessionService,
+      canUseScope,
+    }),
+  };
+
   return [
     primaryWorkflowTool,
     debugWorkflowTool,
@@ -998,5 +1132,6 @@ export function createWorkflowPublicTools({
     handleSuggestTool,
     runHistoryTool,
     workingBrainLoadTool,
+    planTool,
   ];
 }
