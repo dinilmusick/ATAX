@@ -2,6 +2,7 @@ import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import {
   CANONICAL_CAPABILITIES,
@@ -512,7 +513,7 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
   };
 
   const listed = await rpc('tools/list');
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
   const disc = await rpc('tools/call', {
     name: 'atax_workflow',
