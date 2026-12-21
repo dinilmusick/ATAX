@@ -3,7 +3,7 @@ import {openLedger} from './data-api-ledger.mjs';
 /** Database-held server policy and Vault secrets, never deployment env vars. */
 const ALIAS=/^[A-Z][A-Z0-9_]{0,47}$/;
 const INFERENCE_PROVIDERS=new Set([
-  'google','groq','cerebras','together','nvidia','openrouter','huggingface','anthropic','openai'
+  'google','groq','cerebras','together','nvidia','vercel_ai','zai','openrouter','huggingface','anthropic','openai'
 ]);
 const SETTINGS=new Set([
   'MCP_OWNER_SUBJECT','MCP_GITHUB_OWNER','MCP_FMRL_ALLOWED_TARGETS',
