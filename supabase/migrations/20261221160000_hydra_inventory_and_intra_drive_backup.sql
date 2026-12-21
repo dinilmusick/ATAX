@@ -37,16 +37,16 @@ ALTER TABLE public.hydra_assets
 UPDATE public.hydra_assets
 SET
   asset_kind = CASE
-    WHEN category = 'git' THEN 'repository'
-    WHEN category = 'database' THEN 'database_export'
+    WHEN classification_category = 'git' THEN 'repository'
+    WHEN classification_category = 'database' THEN 'database_export'
     ELSE asset_kind
   END,
   intra_drive_eligible = CASE
-    WHEN category = 'git' AND is_backup_copy = false THEN true
+    WHEN classification_category = 'git' AND is_backup_copy = false THEN true
     ELSE intra_drive_eligible
   END
-WHERE (category = 'git' AND asset_kind = 'file')
-   OR (category = 'database' AND asset_kind = 'file');
+WHERE (classification_category = 'git' AND asset_kind = 'file')
+   OR (classification_category = 'database' AND asset_kind = 'file');
 
 CREATE INDEX IF NOT EXISTS idx_hydra_assets_parent
   ON public.hydra_assets (drive_id, parent_asset_id);
