@@ -2617,9 +2617,13 @@ export async function discoverProviderIdentity(
   if (provider === 'google' && Array.isArray(data?.models)) {
     verifiedIdentity = `gemini:${data.models.length}_models`;
     summary = `Verified Google AI Studio key (${data.models.length} models listed).`;
-  } else if (['groq', 'cerebras', 'nvidia', 'anthropic', 'openai'].includes(provider) && Array.isArray(data?.data)) {
+  } else if (['groq', 'cerebras', 'nvidia', 'zai', 'anthropic', 'openai'].includes(provider) && Array.isArray(data?.data)) {
     verifiedIdentity = `${provider}:${data.data.length}_models`;
     summary = `Verified ${manifest.label} API key (${data.data.length} models accessible).`;
+  } else if (provider === 'vercel_ai' && data && typeof data === 'object' && !data.error) {
+    const balance = data.balance !== undefined ? `$${data.balance} balance` : 'credits verified';
+    verifiedIdentity = `vercel_ai:${balance}`;
+    summary = `Verified Vercel AI Gateway API key (${balance}).`;
   } else if (provider === 'together' && (Array.isArray(data) || Array.isArray(data?.data))) {
     const count = Array.isArray(data) ? data.length : data.data.length;
     verifiedIdentity = `together:${count}_models`;
