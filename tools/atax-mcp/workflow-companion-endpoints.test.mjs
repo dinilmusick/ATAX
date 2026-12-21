@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import {
+  addCustomEdge,
+  addStickyNote,
+  createBrain,
+  createWorkingBrain,
+  mountBrainIntoWorking,
+  upsertWorkingBrainMask,
+} from './brain-store.mjs';
+import {
   DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES,
   MAX_WORKFLOW_RUN_HISTORY_DAYS,
   PUBLIC_MCP_TOOL_NAMES,
@@ -338,4 +346,230 @@ test('atax_working_brain_load bootstraps session Working Brain selection and ret
     create: { name: 'Should Fail', description: 'Read-only principal cannot create.' },
   });
   assert.equal(deniedCreate.isError, true);
+});
+
+test('atax_workflow_handle_suggest filters by compatibility first and re-ranks compatible suggestions using active Working Brain 64D semantic distortions', async () => {
+  const workflowDef = {
+    name: 'Hydra Downstream Routing',
+    nodes: [
+      { id: 'n_upstream', kind: 'script', config: { expression: 'input' } },
+      { id: 'n_hydra', kind: 'hydra_drive', operation: 'list', config: {} },
+      { id: 'n_terra', kind: 'terra_burrow', operation: 'status', config: {} },
+      { id: 'n_ferna', kind: 'ferna_furnace', operation: 'status', config: {} },
+    ],
+    edges: [{ source: 'n_upstream', target: 'n_hydra' }],
+  };
+
+  // Brain A warps "hydra" <-> "terra" closer together in 64D semantic fabric
+  const { workingBrain: brainA } = createWorkingBrain({
+    name: 'Terra Semantic Distortion Brain',
+    description: 'Pulls hydra assets closely toward terra deployment tokens.',
+    domainTags: ['hydra', 'terra'],
+  });
+  const noteA1 = addStickyNote({
+    scopeKey: brainA.scopeKey,
+    title: 'Hydra Asset Source',
+    content: 'Hydra drive artifacts feed directly into deployment.',
+    domainTags: ['hydra', 'hydra-drive'],
+    x: 100,
+    y: 100,
+  });
+  const noteA2 = addStickyNote({
+    scopeKey: brainA.scopeKey,
+    title: 'Terra Deployment Target',
+    content: 'Terra burrow hosts and deploys hydra artifacts.',
+    domainTags: ['terra', 'terra-burrow'],
+    x: 140,
+    y: 120,
+  });
+  addCustomEdge({
+    scopeKey: brainA.scopeKey,
+    source: noteA1.id,
+    target: noteA2.id,
+    label: 'deploys-to',
+    weight: 1,
+  });
+
+  // Brain B warps "hydra" <-> "ferna" closer together in 64D semantic fabric
+  const { workingBrain: brainB } = createWorkingBrain({
+    name: 'Ferna Semantic Distortion Brain',
+    description: 'Pulls hydra assets closely toward ferna furnace compute tokens.',
+    domainTags: ['hydra', 'ferna'],
+  });
+  const noteB1 = addStickyNote({
+    scopeKey: brainB.scopeKey,
+    title: 'Hydra Artifact Source',
+    content: 'Hydra drive artifacts feed compute builds.',
+    domainTags: ['hydra', 'hydra-drive'],
+    x: 100,
+    y: 100,
+  });
+  const noteB2 = addStickyNote({
+    scopeKey: brainB.scopeKey,
+    title: 'Ferna Furnace Compute',
+    content: 'Ferna furnace compiles and executes hydra workloads.',
+    domainTags: ['ferna', 'ferna-furnace'],
+    x: 140,
+    y: 120,
+  });
+  addCustomEdge({
+    scopeKey: brainB.scopeKey,
+    source: noteB1.id,
+    target: noteB2.id,
+    label: 'builds-in',
+    weight: 1,
+  });
+
+  // Session A bound to Brain A
+  const harnessA = makeTestHarness();
+  const loadA = await harnessA.callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, { working_brain_id: brainA.id });
+  assert.ok(!loadA.isError, `Loading Brain A failed: ${JSON.stringify(loadA)}`);
+
+  const suggestA = await harnessA.callTool(PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME, {
+    definition: workflowDef,
+    node_id: 'n_hydra',
+    handle_direction: 'output',
+    limit: 50,
+  });
+  assert.ok(!suggestA.isError, `Handle suggest on Brain A failed: ${JSON.stringify(suggestA)}`);
+  const resA = suggestA.structuredContent.result;
+  assert.equal(resA.workingBrainRanking.active, true);
+  assert.equal(resA.workingBrainRanking.workingBrainId, brainA.id);
+  assert.equal(resA.workingBrainRanking.distortionApplied, true);
+  assert.ok(resA.workingBrainRanking.pinnedTagCount > 0);
+  assert.ok(resA.workingBrainRanking.warpPairCount > 0);
+
+  // Compatibility + cycle gate must still exclude upstream node
+  const existingIdsA = (resA.existingWorkflowNodes || []).map((n) => n.nodeId);
+  assert.ok(!existingIdsA.includes('n_upstream'), 'cycle-creating upstream node must remain excluded');
+  assert.equal(existingIdsA[0], 'n_terra', `Brain A should rank n_terra first among existing nodes, got ${JSON.stringify(existingIdsA)}`);
+
+  const terraCatalogA = resA.suggestions.find((s) => s.nodeKind === 'terra_burrow');
+  const fernaCatalogA = resA.suggestions.find((s) => s.nodeKind === 'ferna_furnace');
+  assert.ok(terraCatalogA && fernaCatalogA, 'both terra_burrow and ferna_furnace should be compatible suggestions');
+  assert.ok(terraCatalogA.semanticDistortion.boost > 0, `expected positive distortion boost for terra_burrow in Brain A, got ${JSON.stringify(terraCatalogA.semanticDistortion)}`);
+  assert.ok(terraCatalogA.score > fernaCatalogA.score, `expected terra_burrow (${terraCatalogA.score}) to outrank ferna_furnace (${fernaCatalogA.score}) in Brain A`);
+  assert.ok(terraCatalogA.semanticDistortion.warpedTokenMatches.length > 0, 'expected warpedTokenMatches telemetry for terra_burrow in Brain A');
+
+  // Session B bound to Brain B
+  const harnessB = makeTestHarness();
+  const loadB = await harnessB.callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, { working_brain_id: brainB.id });
+  assert.ok(!loadB.isError, `Loading Brain B failed: ${JSON.stringify(loadB)}`);
+
+  const suggestB = await harnessB.callTool(PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME, {
+    definition: workflowDef,
+    node_id: 'n_hydra',
+    handle_direction: 'output',
+    limit: 50,
+  });
+  assert.ok(!suggestB.isError, `Handle suggest on Brain B failed: ${JSON.stringify(suggestB)}`);
+  const resB = suggestB.structuredContent.result;
+  assert.equal(resB.workingBrainRanking.active, true);
+  assert.equal(resB.workingBrainRanking.workingBrainId, brainB.id);
+  assert.equal(resB.workingBrainRanking.distortionApplied, true);
+
+  const existingIdsB = (resB.existingWorkflowNodes || []).map((n) => n.nodeId);
+  assert.ok(!existingIdsB.includes('n_upstream'), 'cycle-creating upstream node must remain excluded in Brain B');
+  assert.equal(existingIdsB[0], 'n_ferna', `Brain B should flip ranking and put n_ferna first, got ${JSON.stringify(existingIdsB)}`);
+
+  const terraCatalogB = resB.suggestions.find((s) => s.nodeKind === 'terra_burrow');
+  const fernaCatalogB = resB.suggestions.find((s) => s.nodeKind === 'ferna_furnace');
+  assert.ok(fernaCatalogB.semanticDistortion.boost > 0, `expected positive distortion boost for ferna_furnace in Brain B, got ${JSON.stringify(fernaCatalogB.semanticDistortion)}`);
+  assert.ok(fernaCatalogB.score > terraCatalogB.score, `expected ferna_furnace (${fernaCatalogB.score}) to outrank terra_burrow (${terraCatalogB.score}) in Brain B`);
+});
+
+test('atax_workflow_handle_suggest inherits mounted Long-Term Brain distortions and respects Semantic Zone Masks', async () => {
+  const workflowDef = {
+    name: 'Mounted Brain Distortion Test',
+    nodes: [
+      { id: 'n_hydra', kind: 'hydra_drive', operation: 'list', config: {} },
+    ],
+    edges: [],
+  };
+
+  // Create a Long-Term Brain with hydra <-> terra semantic distortion
+  const ltBrain = createBrain({
+    name: 'LT Hydra Terra Brain',
+    description: 'Long-term knowledge associating hydra with terra.',
+    domainTags: ['hydra', 'terra'],
+  });
+  const ltNote1 = addStickyNote({
+    scopeKey: ltBrain.scopeKey,
+    title: 'Hydra Storage',
+    content: 'Hydra drive stores artifacts.',
+    domainTags: ['hydra', 'hydra-drive'],
+    x: 100,
+    y: 100,
+  });
+  const ltNote2 = addStickyNote({
+    scopeKey: ltBrain.scopeKey,
+    title: 'Terra Runtime',
+    content: 'Terra burrow deploys artifacts.',
+    domainTags: ['terra', 'terra-burrow'],
+    x: 130,
+    y: 110,
+  });
+  addCustomEdge({
+    scopeKey: ltBrain.scopeKey,
+    source: ltNote1.id,
+    target: ltNote2.id,
+    label: 'feeds',
+    weight: 1,
+  });
+
+  // Create a clean Working Brain with no local notes and mount the Long-Term Brain
+  const { workingBrain: wb } = createWorkingBrain({
+    name: 'Mounted Distortion Working Brain',
+    description: 'Clean working brain inheriting mounted LT brain distortion.',
+    domainTags: ['workflow'],
+  });
+  mountBrainIntoWorking({
+    workingBrainId: wb.id,
+    brainId: ltBrain.id,
+    op: 'add',
+    weight: 1.0,
+  });
+
+  const harness = makeTestHarness();
+  const loadRes = await harness.callTool(PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME, { working_brain_id: wb.id });
+  assert.ok(!loadRes.isError);
+
+  const mountedSuggest = await harness.callTool(PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME, {
+    definition: workflowDef,
+    node_id: 'n_hydra',
+    handle_direction: 'output',
+    limit: 50,
+  });
+  assert.ok(!mountedSuggest.isError);
+  const mountedRes = mountedSuggest.structuredContent.result;
+  assert.equal(mountedRes.workingBrainRanking.distortionApplied, true);
+  assert.ok(mountedRes.workingBrainRanking.composedFromCount >= 1);
+  const terraMounted = mountedRes.suggestions.find((s) => s.nodeKind === 'terra_burrow');
+  assert.ok(terraMounted && terraMounted.semanticDistortion.boost > 0, `expected mounted LT brain to boost terra_burrow, got ${JSON.stringify(terraMounted?.semanticDistortion)}`);
+
+  // Now mute the terra semantic zone via a Semantic Zone Mask
+  upsertWorkingBrainMask({
+    workingBrainId: wb.id,
+    label: 'Mute Terra Zone',
+    anchorTags: ['terra', 'terra-burrow'],
+    intensity: 0,
+    radius: 0.9,
+    enabled: true,
+  });
+
+  const maskedSuggest = await harness.callTool(PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME, {
+    definition: workflowDef,
+    node_id: 'n_hydra',
+    handle_direction: 'output',
+    limit: 50,
+  });
+  assert.ok(!maskedSuggest.isError);
+  const maskedRes = maskedSuggest.structuredContent.result;
+  assert.ok(maskedRes.workingBrainRanking.activeMaskCount >= 1);
+  const terraMasked = maskedRes.suggestions.find((s) => s.nodeKind === 'terra_burrow');
+  const maskedBoost = terraMasked?.semanticDistortion?.boost ?? 0;
+  assert.ok(
+    maskedBoost < terraMounted.semanticDistortion.boost,
+    `expected Semantic Zone Mask to attenuate terra_burrow distortion boost (${maskedBoost} < ${terraMounted.semanticDistortion.boost})`
+  );
 });
