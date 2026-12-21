@@ -56,10 +56,85 @@ export interface HydraMultiLaneDiversityData {
   violations: Array<{ code: string; failureDomain: string; lanes: string[]; message: string }>;
 }
 
+export interface HydraInventorySummaryData {
+  resources: Array<{
+    resourceRecordId: string;
+    provider: string;
+    accountAlias: string;
+    resourceKind: string;
+    resourceName: string;
+    targetNamespace: string;
+    status: string;
+    managedByHydrive: boolean;
+    objectCount: number;
+    errorCode?: string | null;
+    errorDetail?: string | null;
+  }>;
+  totalResources: number;
+  activeResources: number;
+  errorResources: number;
+}
+
+export interface HydraIntraDriveSummaryData {
+  policies: Array<{
+    policyId: string;
+    assetId: string;
+    eligible: boolean;
+    sourceShardClass: string;
+    targetShardClass: string | null;
+    status: string;
+    statusReason?: string | null;
+  }>;
+  placements: Array<{
+    intraPlacementId: string;
+    assetId: string;
+    sourceShardClass: string;
+    targetShardClass: string;
+    destinationPrefix: string;
+    placementState: string;
+    verificationStatus: string;
+    verifiedAt?: string | null;
+    lastErrorMessage?: string | null;
+  }>;
+  eligibleCount: number;
+  verifiedCount: number;
+  pendingDestinationCount: number;
+  failedCount: number;
+}
+
+export interface HydraSchedulerStateData {
+  scheduleMode: string;
+  intervalMinutes: number;
+  lastRunCompletedAt: string | null;
+  nextDueAt: string | null;
+  cycleCount: number;
+  activeStage: string;
+  consecutiveFailures: number;
+  lastErrorMessage?: string | null;
+}
+
+export interface HydraTwoPlaneHealthData {
+  topLevelStatus: 'healthy' | 'degraded' | 'unconfigured';
+  blockers: string[];
+  interDrive: { status: string; totalAssets: number; verifiedAssets: number; uncoveredAssets: number };
+  intraDrive: {
+    status: string;
+    eligibleAssets: number;
+    verifiedAssets: number;
+    pendingDestinationAssets: number;
+    pendingBackupAssets: number;
+    failedAssets: number;
+  };
+}
+
 interface HydraMultiLanePanelProps {
   laneTiles: HydraLaneTileData[];
   diversity?: HydraMultiLaneDiversityData;
   unusableAccounts: HydraUnusableAccountItem[];
+  inventorySummary?: HydraInventorySummaryData;
+  intraDriveSummary?: HydraIntraDriveSummaryData;
+  schedulerState?: HydraSchedulerStateData | null;
+  twoPlaneHealth?: HydraTwoPlaneHealthData;
   onRefresh: () => Promise<void>;
 }
 
@@ -81,6 +156,10 @@ export const HydraMultiLanePanel: React.FC<HydraMultiLanePanelProps> = ({
   laneTiles,
   diversity,
   unusableAccounts,
+  inventorySummary,
+  intraDriveSummary,
+  schedulerState,
+  twoPlaneHealth,
   onRefresh,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -320,6 +399,127 @@ export const HydraMultiLanePanel: React.FC<HydraMultiLanePanelProps> = ({
                 )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {(twoPlaneHealth || intraDriveSummary || inventorySummary || schedulerState) && (
+        <div
+          data-testid="hydra-two-plane-inventory-panel"
+          className="grid grid-cols-1 lg:grid-cols-3 gap-3 border-t border-[var(--atax-theme-node-border)] pt-3"
+        >
+          {/* Two-Plane Coverage & Intra-Drive Backup */}
+          <div className="border border-[var(--atax-theme-node-border)] rounded-sm p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono font-bold uppercase text-[var(--atax-theme-node-text)]">
+                Intra-Drive Cross-Class Plane
+              </span>
+              <span
+                className={`px-1.5 py-0.5 text-[10px] font-mono uppercase rounded-xs border ${
+                  twoPlaneHealth?.intraDrive.status === 'healthy'
+                    ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
+                    : twoPlaneHealth?.intraDrive.status === 'degraded'
+                      ? 'border-rose-500/40 text-rose-300 bg-rose-500/10'
+                      : 'border-amber-500/40 text-amber-300 bg-amber-500/10'
+                }`}
+              >
+                {twoPlaneHealth?.intraDrive.status || 'not_applicable'}
+              </span>
+            </div>
+            <div className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] space-y-0.5">
+              <div>
+                Eligible: {intraDriveSummary?.eligibleCount ?? 0} · Verified: {intraDriveSummary?.verifiedCount ?? 0}
+              </div>
+              <div>
+                Pending Destination: {intraDriveSummary?.pendingDestinationCount ?? 0} · Failed: {intraDriveSummary?.failedCount ?? 0}
+              </div>
+              {twoPlaneHealth && (
+                <div>
+                  Inter-Drive: {twoPlaneHealth.interDrive.verifiedAssets}/{twoPlaneHealth.interDrive.totalAssets} verified ({twoPlaneHealth.interDrive.status})
+                </div>
+              )}
+            </div>
+            {twoPlaneHealth && twoPlaneHealth.blockers.length > 0 && (
+              <ul className="text-[10px] font-mono text-amber-300 list-disc pl-4 space-y-0.5">
+                {twoPlaneHealth.blockers.slice(0, 3).map((b, i) => (
+                  <li key={i}>{b}</li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => runAction('Preview Intra-Drive', '/api/hydra/intra-drive/run', { dryRun: true, maxBatchSize: 25 })}
+                className="px-2 py-0.5 text-[10px] font-mono border border-[var(--atax-theme-node-border)] rounded-xs hover:border-[var(--atax-theme-accent)] disabled:opacity-40"
+              >
+                Dry-Run Intra-Drive
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => runAction('Run Intra-Drive Backup', '/api/hydra/intra-drive/run', { dryRun: false, maxBatchSize: 25 })}
+                className="px-2 py-0.5 text-[10px] font-mono border border-sky-500/40 text-sky-300 bg-sky-500/10 rounded-xs hover:bg-sky-500/20 disabled:opacity-40"
+              >
+                Run Intra-Drive
+              </button>
+            </div>
+          </div>
+
+          {/* Account-Wide Discovered Resources */}
+          <div className="border border-[var(--atax-theme-node-border)] rounded-sm p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono font-bold uppercase text-[var(--atax-theme-node-text)]">
+                Account-Wide Inventory
+              </span>
+              <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+                {inventorySummary?.activeResources ?? 0}/{inventorySummary?.totalResources ?? 0} active
+              </span>
+            </div>
+            {inventorySummary && inventorySummary.resources.length > 0 ? (
+              <div className="flex flex-col gap-1 max-h-28 overflow-y-auto">
+                {inventorySummary.resources.slice(0, 8).map((r) => (
+                  <div key={r.resourceRecordId} className="text-[10px] font-mono flex items-center justify-between gap-2">
+                    <span className="truncate text-[var(--atax-theme-node-text)]">
+                      {r.provider} · {r.resourceName} ({r.resourceKind})
+                    </span>
+                    <span
+                      className={
+                        r.status === 'active' || r.status === 'renamed'
+                          ? 'text-emerald-300 uppercase'
+                          : 'text-amber-300 uppercase'
+                      }
+                    >
+                      {r.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+                No account-wide provider resources inventoried yet.
+              </div>
+            )}
+          </div>
+
+          {/* Durable Scheduler Checkpoint */}
+          <div className="border border-[var(--atax-theme-node-border)] rounded-sm p-3 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono font-bold uppercase text-[var(--atax-theme-node-text)]">
+                Durable Scheduler
+              </span>
+              <span className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">
+                {schedulerState?.activeStage || 'idle'}
+              </span>
+            </div>
+            <div className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] space-y-0.5">
+              <div>Mode: {schedulerState?.scheduleMode || 'daily'} · Cycles: {schedulerState?.cycleCount ?? 0}</div>
+              <div>Last Run: {formatTimeShort(schedulerState?.lastRunCompletedAt)}</div>
+              <div>Next Due: {formatTimeShort(schedulerState?.nextDueAt)}</div>
+              {schedulerState?.lastErrorMessage && (
+                <div className="text-rose-300 truncate">Error: {schedulerState.lastErrorMessage}</div>
+              )}
+            </div>
           </div>
         </div>
       )}
