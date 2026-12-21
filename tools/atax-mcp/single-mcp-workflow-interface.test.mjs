@@ -340,7 +340,7 @@ test('Live HTTP /mcp client verification: real HTTP transport enforces single to
     // 1. Confirm 1-tool catalogue over live HTTP
     const listRes = await postRpc('tools/list');
     assert.equal(listRes.status, 200);
-    assert.deepEqual(listRes.json.result.tools.map((t) => t.name), ['atax_workflow']);
+    assert.deepEqual(listRes.json.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
     // 2. Confirm legacy tool fails over live HTTP
     const legacyRes = await postRpc('tools/call', { name: 'atax_brains', arguments: { operation: 'operations.list' } });
