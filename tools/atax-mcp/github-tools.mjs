@@ -202,6 +202,84 @@ async function repositoryInfo(repo,ctx,token) {
     permissions:normalized.permissions,
   };
 }
+async function autoIndexCreatedRepoInHydra(env, verified, accountAlias, fetcher = fetch) {
+  const supabaseUrl = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const alias = String(accountAlias || '').trim().toUpperCase();
+  const fullName = String(verified?.repository || '').trim();
+  const repoName = fullName.split('/').pop() || '';
+  if (!supabaseUrl || !serviceKey || !fullName || !repoName || alias === 'DEXTRO1N1LAEVO') {
+    return { hydra_indexed: false };
+  }
+  const headers = {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  const drivesResp = await fetcher(`${supabaseUrl}/rest/v1/hydra_drives?select=drive_id,owner_subject&limit=1`, { headers });
+  if (!drivesResp?.ok) return { hydra_indexed: false };
+  const drives = await drivesResp.json();
+  const drive = Array.isArray(drives) ? drives[0] : null;
+  if (!drive?.drive_id) return { hydra_indexed: false };
+
+  const shardsResp = await fetcher(
+    `${supabaseUrl}/rest/v1/hydra_shards?drive_id=eq.${encodeURIComponent(drive.drive_id)}&category=eq.git&select=shard_id,role,provider,account_alias`,
+    { headers }
+  );
+  const shards = shardsResp?.ok ? await shardsResp.json() : [];
+  const primaryShard = (Array.isArray(shards) ? shards : []).find(
+    (s) => s.role === 'primary' && String(s.provider || '').toLowerCase() === 'github' && String(s.account_alias || '').toUpperCase() === alias
+  );
+  const mirrorShard = (Array.isArray(shards) ? shards : []).find(
+    (s) => s.role === 'mirror' && String(s.provider || '').toLowerCase() === 'gitlab'
+  );
+  if (!primaryShard?.shard_id) return { hydra_indexed: false };
+
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fullName)));
+  const checksum = Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const slug = repoName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48) || 'repo';
+  const assetId = `hast_git_${slug}_${checksum.slice(0, 8)}`;
+  const nowIso = new Date().toISOString();
+  const branch = String(verified?.default_branch || 'main').trim() || 'main';
+  const logicalPath = `/git/${alias}/${repoName}`;
+
+  const insResp = await fetcher(`${supabaseUrl}/rest/v1/hydra_assets?on_conflict=drive_id,logical_path`, {
+    method: 'POST',
+    headers: { ...headers, Prefer: 'resolution=ignore-duplicates' },
+    body: JSON.stringify({
+      asset_id: assetId,
+      drive_id: drive.drive_id,
+      owner_subject: drive.owner_subject,
+      logical_path: logicalPath,
+      folder_path: `/git/${alias}`,
+      filename: repoName,
+      mime_type: 'application/x-git-repository',
+      size_bytes: 0,
+      sha256_checksum: checksum,
+      classification_category: 'git',
+      classification_reason: 'Auto-indexed on GitHub repository creation',
+      sensitivity: 'standard',
+      protection_status: 'degraded_mirror_pending',
+      primary_shard_id: primaryShard.shard_id,
+      primary_object_key: `${fullName}::${branch}`,
+      mirror_shard_id: mirrorShard?.shard_id || null,
+      metadata: {
+        repository: fullName,
+        provider: 'github',
+        accountAlias: alias,
+        visibility: verified?.visibility || 'private',
+        defaultBranch: branch,
+        githubRepoId: verified?.id || null,
+        indexedOnCreateAt: nowIso,
+      },
+      created_at: nowIso,
+      updated_at: nowIso,
+    }),
+  });
+  return { hydra_indexed: Boolean(insResp?.ok), hydra_asset_id: insResp?.ok ? assetId : null };
+}
+
 async function createRepository(a,_db,p,ctx){
   const env=ctx.env;
   const selected=resolveProviderAccount(env,p,'github',a.account);
@@ -216,7 +294,8 @@ async function createRepository(a,_db,p,ctx){
   if(result.full_name!==`${owner}/${name}`)throw new Error('Created repository owner/name mismatch');
   const verified=await repositoryInfo(result.full_name,ctx,token);
   if(verified.visibility!==visibility)throw new Error('Created repository visibility mismatch');
-  return {operation:'create_permanent_repository',account:selected.alias,...verified,verified:true,disposable:false};
+  const hydraHook=await autoIndexCreatedRepoInHydra(env,verified,selected.alias,ctx.fetcher).catch(()=>({hydra_indexed:false}));
+  return {operation:'create_permanent_repository',account:selected.alias,...verified,verified:true,disposable:false,...hydraHook};
 }
 async function inspectRepository(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
