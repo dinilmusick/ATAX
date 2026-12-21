@@ -21,6 +21,10 @@ import {
 } from '../../../shared/elements/hydra/contract.mjs';
 import nacl from '../vendor/sealed-box.mjs';
 import { resolveUnifiedCredential } from '../provider-accounts.mjs';
+import {
+  dispatchCapabilityArtifactToCi,
+  NON_REPO_CI_PROVIDERS,
+} from '../capability-artifact-dispatcher.mjs';
 
 /**
  * First-class Hydra / Hydrive Capability Workflow tools for ATAX MCP.
@@ -1918,6 +1922,47 @@ async function hydraSync(args, db, principal, rawCtx) {
 
   const startedAt = new Date().toISOString();
   const runId = `hsync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+  // Thin-orchestrator external CI mode: select module-hydra CI YAML artifact from Supabase,
+  // inject Hydrive variables, and dispatch to non-repo CI (CircleCI/Semaphore/Buildkite/AppVeyor)
+  // so the Cloudflare Worker never loops over repositories or hits the 50-subrequest limit.
+  const executionMode = String(args?.execution_mode || '').trim().toLowerCase();
+  if (executionMode === 'external_ci' || args?.dispatch_external_ci === true) {
+    const ciDispatch = await dispatchCapabilityArtifactToCi({
+      db: ctx?.db || null,
+      accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
+      credentialLookup: ctx?.credentialLookup || null,
+      capability: 'module-hydra',
+      artifactSlug: args?.ci_artifact_slug || null,
+      repository: args?.mirror_repository || 'dinilmusick/ATAX',
+      ref: args?.ref || 'main',
+      preferredCiProviders: Array.isArray(args?.preferred_ci_providers)
+        ? args.preferred_ci_providers
+        : NON_REPO_CI_PROVIDERS,
+      forbidGitHubCi: Boolean(args?.forbid_github_ci),
+      workloadType: 'hydra_sync',
+      variables: {
+        DRIVE_ID: drive.drive_id,
+        GITHUB_ACCOUNT: String(args?.github_account || 'DINILMUSICK').toUpperCase(),
+        GITLAB_ACCOUNT: String(args?.gitlab_account || 'TODADJP').toUpperCase(),
+        TARGET_REPOSITORY: String(args?.mirror_repository || ''),
+        MAX_REPOS: Math.max(1, Math.min(200, Number(args?.max_repos_per_shard || 50))),
+      },
+      fetcher: getFetchImpl(ctx),
+    });
+    return {
+      ok: Boolean(ciDispatch.ok),
+      runId,
+      driveId: drive.drive_id,
+      triggerType: args?.trigger_type || 'manual',
+      executionMode: 'external_ci',
+      orchestratorMode: 'thin_worker_external_ci',
+      startedAt,
+      completedAt: new Date().toISOString(),
+      providerIndependence: independence,
+      ciDispatch,
+    };
+  }
   const tokenMap = await resolveHydraTokenMap(ctx);
   const fetchImpl = getFetchImpl(ctx);
   const shardById = new Map(shards.map((s) => [s.shardId, s]));
@@ -2476,6 +2521,11 @@ export const hydraTools = [
       trigger_type: { type: 'string', enum: ['manual', 'scheduled', 'recovery'] },
       owner_subject: { type: 'string', maxLength: 128 },
       max_repos_per_shard: { type: 'integer', minimum: 1, maximum: 200 },
+      execution_mode: { type: 'string', enum: ['external_ci', 'inline'], description: 'Use external_ci (thin Cloudflare Worker orchestrator -> CircleCI/Semaphore/Buildkite via module-hydra capability artifact) to avoid Worker subrequest caps.' },
+      dispatch_external_ci: { type: 'boolean', description: 'Shortcut to run thin-orchestrator external non-repo CI dispatch via module-hydra capability YAML artifact.' },
+      ci_artifact_slug: { type: 'string', maxLength: 120, description: 'Optional module-hydra CI YAML artifact slug (e.g. hydra-sync-mirror-circleci, hydra-sync-mirror-semaphore).' },
+      preferred_ci_providers: { type: 'array', items: { type: 'string', maxLength: 64 } },
+      forbid_github_ci: { type: 'boolean' },
       dispatch_gitlab_mirror: { type: 'boolean' },
       mirror_repository: { type: 'string', maxLength: 200 },
       force_gitlab_mirror: { type: 'boolean' },
