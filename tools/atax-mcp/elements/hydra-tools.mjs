@@ -1336,6 +1336,115 @@ async function hydraAssetRestore(args, db, principal, rawCtx) {
   };
 }
 
+const HYDRA_RESERVED_REPOS = /^(?:FMRL(?:-|$)|ATAX$)/i;
+
+async function discoverGitHubShardRepositories({
+  ctx,
+  drive,
+  owner,
+  primaryShards,
+  mirrorShards,
+  tokenMap,
+  fetchImpl,
+  maxReposPerShard = 50,
+}) {
+  const existingRows = await supabaseRest(
+    ctx,
+    `hydra_assets?drive_id=eq.${encodeURIComponent(drive.drive_id)}&select=logical_path,primary_object_key,protection_status&limit=500`
+  ).catch(() => []);
+  const existingPaths = new Set(
+    (Array.isArray(existingRows) ? existingRows : []).map((r) => String(r.logical_path || '').toLowerCase())
+  );
+
+  let discovered = 0;
+  let indexed = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const primaryShard of primaryShards) {
+    if (String(primaryShard.provider || '').toLowerCase() !== 'github') continue;
+    const accountAlias = String(primaryShard.accountAlias || '').trim().toUpperCase();
+    if (!accountAlias || accountAlias === 'DEXTRO1N1LAEVO') continue;
+    const token = getTokenForShard(tokenMap, primaryShard, ctx?.env);
+    if (!token) continue;
+
+    const resp = await fetchImpl(
+      `https://api.github.com/user/repos?per_page=${Math.min(100, maxReposPerShard)}&sort=updated&affiliation=owner`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'ATAX/1.0',
+        },
+      }
+    ).catch(() => null);
+    if (!resp || !resp.ok) continue;
+    const repos = await resp.json().catch(() => []);
+    if (!Array.isArray(repos)) continue;
+
+    const mirrorShard =
+      mirrorShards.find((s) => s.category === 'git' && String(s.provider || '').toLowerCase() === 'gitlab') || null;
+
+    for (const repo of repos.slice(0, maxReposPerShard)) {
+      const fullName = String(repo?.full_name || '').trim();
+      const repoName = String(repo?.name || '').trim();
+      if (!fullName || !repoName) continue;
+      if (HYDRA_RESERVED_REPOS.test(repoName)) continue;
+      discovered += 1;
+
+      const logicalPath = `/git/${accountAlias}/${repoName}`;
+      if (existingPaths.has(logicalPath.toLowerCase())) continue;
+
+      const defaultBranch = String(repo?.default_branch || 'main').trim() || 'main';
+      const checksum = await sha256Hex(new TextEncoder().encode(fullName));
+      const slug = repoName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48) || 'repo';
+      const assetId = `hast_git_${slug}_${checksum.slice(0, 8)}`;
+
+      try {
+        await supabaseRest(ctx, 'hydra_assets?on_conflict=drive_id,logical_path', {
+          method: 'POST',
+          prefer: 'resolution=ignore-duplicates',
+          body: {
+            asset_id: assetId,
+            drive_id: drive.drive_id,
+            owner_subject: owner,
+            logical_path: logicalPath,
+            folder_path: `/git/${accountAlias}`,
+            filename: repoName,
+            mime_type: 'application/x-git-repository',
+            size_bytes: Math.max(0, Number(repo?.size || 0) * 1024),
+            sha256_checksum: checksum,
+            classification_category: 'git',
+            classification_reason: `Auto-discovered from primary GitHub shard ${primaryShard.shardId}`,
+            sensitivity: 'standard',
+            protection_status: 'degraded_mirror_pending',
+            primary_shard_id: primaryShard.shardId,
+            primary_object_key: `${fullName}::${defaultBranch}`,
+            mirror_shard_id: mirrorShard?.shardId || null,
+            metadata: {
+              repository: fullName,
+              provider: 'github',
+              accountAlias,
+              visibility: repo?.private ? 'private' : 'public',
+              defaultBranch,
+              githubRepoId: repo?.id || null,
+              discoveredAt: nowIso,
+            },
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+        });
+        existingPaths.add(logicalPath.toLowerCase());
+        indexed += 1;
+      } catch {
+        // Keep sync resilient across individual repo insert errors.
+      }
+    }
+  }
+
+  return { discovered, indexed };
+}
+
 async function hydraSync(args, db, principal, rawCtx) {
   const ctx = resolveRuntimeCtx(db, principal, rawCtx);
   if (typeof ctx?.hydraExecutor === 'function') {
@@ -1356,6 +1465,17 @@ async function hydraSync(args, db, principal, rawCtx) {
   const tokenMap = await resolveHydraTokenMap(ctx);
   const fetchImpl = getFetchImpl(ctx);
   const shardById = new Map(shards.map((s) => [s.shardId, s]));
+
+  const discovery = await discoverGitHubShardRepositories({
+    ctx,
+    drive,
+    owner,
+    primaryShards,
+    mirrorShards,
+    tokenMap,
+    fetchImpl,
+    maxReposPerShard: Math.max(1, Math.min(100, Number(args?.max_repos_per_shard || 50))),
+  }).catch(() => ({ discovered: 0, indexed: 0 }));
 
   const assetRows = await supabaseRest(
     ctx,
@@ -1677,6 +1797,8 @@ async function hydraSync(args, db, principal, rawCtx) {
     driveId: drive.drive_id,
     triggerType: args.trigger_type || 'manual',
     status,
+    repositoriesDiscovered: discovery.discovered,
+    repositoriesIndexed: discovery.indexed,
     assetsScanned,
     assetsReplicated,
     assetsVerified,
