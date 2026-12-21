@@ -511,6 +511,75 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, run });
     }
 
+    if (url.pathname === '/api/hydra/inventory' && method === 'GET') {
+      const snapshot = await runtime.service.getInventorySnapshot(owner);
+      return safeResponse(200, { ok: true, ...snapshot });
+    }
+
+    if (url.pathname === '/api/hydra/inventory/scan' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra inventory scan');
+      const result = await runtime.service.scanAccountInventory(owner, {
+        provider: String(body.provider || ''),
+        accountAlias: String(body.accountAlias || ''),
+        dryRun: body.dryRun === true,
+        maxPages: typeof body.maxPages === 'number' ? body.maxPages : 5,
+        provisionManagedIfEmpty: body.provisionManagedIfEmpty !== false,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/intra-drive' && method === 'GET') {
+      const snapshot = await runtime.service.getIntraDriveSnapshot(owner);
+      return safeResponse(200, { ok: true, ...snapshot });
+    }
+
+    if (url.pathname === '/api/hydra/intra-drive/policy' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra intra-drive policy update');
+      const policy = await runtime.service.setIntraDrivePolicy(owner, {
+        assetId: String(body.assetId || ''),
+        eligible: body.eligible === true,
+        reason: String(body.reason || (body.eligible ? 'Operator opt-in' : 'Operator disabled')),
+        targetShardClass: typeof body.targetShardClass === 'string' ? (body.targetShardClass as any) : undefined,
+        preferredTargetShardId: typeof body.preferredTargetShardId === 'string' ? body.preferredTargetShardId : undefined,
+      });
+      return safeResponse(200, { ok: true, policy });
+    }
+
+    if (url.pathname === '/api/hydra/intra-drive/run' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra intra-drive backup run');
+      const result = await runtime.service.runIntraDriveBackup(owner, {
+        assetId: typeof body.assetId === 'string' ? body.assetId : undefined,
+        dryRun: body.dryRun === true,
+        maxBatchSize: typeof body.maxBatchSize === 'number' ? body.maxBatchSize : 25,
+      });
+      return safeResponse(200, { ok: true, result });
+    }
+
+    if (url.pathname === '/api/hydra/intra-drive/restore' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra intra-drive restore');
+      const restored = await runtime.service.restoreIntraDriveBackup(owner, String(body.assetId || ''));
+      return safeResponse(200, {
+        ok: true,
+        assetId: restored.assetId,
+        intraPlacementId: restored.intraPlacementId,
+        sourceClass: restored.sourceClass,
+        targetClass: restored.targetClass,
+        verifiedSha256: restored.verifiedSha256,
+        sizeBytes: restored.sizeBytes,
+        manifest: restored.manifest,
+        restoredAt: restored.restoredAt,
+      });
+    }
+
+    if (url.pathname === '/api/hydra/scheduler' && method === 'GET') {
+      const checkpoint = await runtime.service.getSchedulerState(owner);
+      return safeResponse(200, { ok: true, scheduler: checkpoint });
+    }
+
     return safeResponse(404, { error: 'Hydra endpoint not found.', code: 'NOT_FOUND' });
   } catch (err) {
     if (err instanceof HydraServiceError) {
@@ -537,4 +606,77 @@ export async function dispatchHydraRequest(
       code: status === 400 ? 'FORBIDDEN_CREDENTIALS' : 'HYDRA_INTERNAL_ERROR',
     });
   }
+}
+
+/**
+ * Bounded Cloudflare Worker cron entrypoint (`scheduled()` handler).
+ * Discovers due Hydra drives in Supabase and advances each by a bounded number
+ * of durable checkpointed stages so cron runs stay well within Worker limits.
+ */
+export async function runHydraCronTick(
+  env: Record<string, string | undefined> = {},
+  options: { maxDrives?: number; maxStagesPerDrive?: number; maxBatchSize?: number } = {}
+): Promise<{
+  checkedDrives: number;
+  triggeredDrives: number;
+  results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }>;
+}> {
+  const supabaseUrl = String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey) {
+    return { checkedDrives: 0, triggeredDrives: 0, results: [] };
+  }
+  const maxDrives = Math.max(1, Math.min(20, options.maxDrives ?? 5));
+  const resp = await fetch(
+    `${supabaseUrl}/rest/v1/hydra_drives?select=drive_id,owner_subject,sync_schedule_mode,sync_interval_minutes&sync_schedule_mode=neq.manual&limit=${maxDrives}`,
+    {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        Accept: 'application/json',
+      },
+    }
+  ).catch(() => null);
+  if (!resp || !resp.ok) {
+    return { checkedDrives: 0, triggeredDrives: 0, results: [] };
+  }
+  const drives = (await resp.json().catch(() => [])) as Array<Record<string, unknown>>;
+  if (!Array.isArray(drives) || drives.length === 0) {
+    return { checkedDrives: 0, triggeredDrives: 0, results: [] };
+  }
+
+  const runtime = createHydraRouteRuntime(env);
+  const results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }> = [];
+  let triggeredDrives = 0;
+
+  for (const row of drives) {
+    const ownerSubject = String(row.owner_subject || '').trim();
+    if (!ownerSubject) continue;
+    try {
+      const tick = await runtime.service.runDurableScheduledCycle(ownerSubject, {
+        maxStagesThisTick: options.maxStagesPerDrive ?? 2,
+        maxBatchSize: options.maxBatchSize ?? 25,
+      });
+      if (tick.triggered) triggeredDrives += 1;
+      results.push({
+        ownerSubject,
+        triggered: tick.triggered,
+        cycleCompleted: tick.cycleCompleted,
+        nextStage: tick.nextStage,
+      });
+    } catch {
+      results.push({
+        ownerSubject,
+        triggered: false,
+        cycleCompleted: false,
+        nextStage: 'error',
+      });
+    }
+  }
+
+  return {
+    checkedDrives: drives.length,
+    triggeredDrives,
+    results,
+  };
 }
