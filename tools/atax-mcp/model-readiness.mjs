@@ -522,7 +522,7 @@ async function fetchCatalogModelsForReadiness(env, fetcher, providerFilter = nul
   const params = new URLSearchParams({
     select: 'model_id,provider_id,runtime_model_id,display_name,capabilities,enabled,provider_model_metadata',
     enabled: 'eq.true',
-    limit: '500',
+    limit: '2000',
   });
   if (providerFilter) {
     params.set('provider_id', `eq.${providerFilter}`);
@@ -545,17 +545,67 @@ async function persistModelReadinessRow(rest, fetcher, row, readiness) {
     ...existingMeta,
     readiness: redactSecretFields(readiness),
   };
+  const nowIso = new Date().toISOString();
+  const isReady = readiness?.status === 'ready';
+  const liveVerifiedAt = isReady ? (readiness.testedAt || nowIso) : undefined;
+
+  if (row._synthetic) {
+    const providerId = String(row.provider_id || '').trim().toLowerCase();
+    const runtimeModelId = String(row.runtime_model_id || row.model_id || '').trim();
+    const displayName = String(row.display_name || runtimeModelId || row.model_id).trim();
+    const capabilities = Array.isArray(row.capabilities) && row.capabilities.length > 0
+      ? row.capabilities
+      : ['chat', 'text'];
+    const upsertBody = {
+      model_id: String(row.model_id),
+      provider_id: providerId,
+      runtime_model_id: runtimeModelId,
+      display_name: displayName,
+      dimensions: { reasoning: 70, planning: 65, tool_use: 65, context: 70, execution: 70 },
+      intelligence_score: 68,
+      capabilities,
+      confidence: 0.7,
+      score_version: 'live-readiness-v1',
+      evidence: { source: readiness?.source || 'live_provider_catalogue', traceId: readiness?.traceId || null },
+      enabled: true,
+      live_verified_at: readiness?.testedAt || nowIso,
+      live_source: 'authenticated-provider-model-probe',
+      provider_model_metadata: nextMeta,
+      updated_at: nowIso,
+    };
+    const res = await fetcher(`${rest.baseUrl}/rest/v1/atax_intelligence_models?on_conflict=model_id`, {
+      method: 'POST',
+      headers: {
+        ...rest.headers,
+        prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(upsertBody),
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, modelId: row.model_id };
+    }
+    return { ok: true, status: res.status, modelId: row.model_id, upserted: true };
+  }
+
   const encodedId = encodeURIComponent(String(row.model_id));
+  const patchBody = {
+    provider_model_metadata: nextMeta,
+    updated_at: nowIso,
+    ...(liveVerifiedAt
+      ? {
+          enabled: true,
+          live_verified_at: liveVerifiedAt,
+          live_source: 'authenticated-provider-model-probe',
+        }
+      : {}),
+  };
   const res = await fetcher(`${rest.baseUrl}/rest/v1/atax_intelligence_models?model_id=eq.${encodedId}`, {
     method: 'PATCH',
     headers: {
       ...rest.headers,
       prefer: 'return=minimal',
     },
-    body: JSON.stringify({
-      provider_model_metadata: nextMeta,
-      updated_at: new Date().toISOString(),
-    }),
+    body: JSON.stringify(patchBody),
   });
   if (!res.ok) {
     return { ok: false, status: res.status, modelId: row.model_id };
@@ -1531,7 +1581,7 @@ export async function runModelReadinessTest({
     if (isReady) readyModels.push(summaryItem);
     else unavailableModels.push(summaryItem);
 
-    if (!agg.row._synthetic && rest) {
+    if (rest && (!agg.row._synthetic || isReady)) {
       toPersist.push({ row: agg.row, readiness });
     }
   }
