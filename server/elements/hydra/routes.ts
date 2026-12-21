@@ -620,6 +620,7 @@ export async function runHydraCronTick(
   checkedDrives: number;
   triggeredDrives: number;
   results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }>;
+  b2Backup?: { ok: boolean; backedUp?: number; failed?: number; skipped?: string };
 }> {
   const supabaseUrl = String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -674,9 +675,37 @@ export async function runHydraCronTick(
     }
   }
 
+  let b2Backup: { ok: boolean; backedUp?: number; failed?: number; skipped?: string } | undefined;
+  try {
+    const b2Account = String(env.HYDRA_CRON_B2_ACCOUNT || 'TODADJP').trim().toUpperCase();
+    const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
+    if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && b2Account) {
+      const { backupGithubAccountToB2 } = await import('../../../tools/atax-mcp/backblaze-backup-tools.mjs');
+      const res = await backupGithubAccountToB2(
+        {
+          github_account: ghAccount,
+          b2_account: b2Account,
+          bucket_name: String(env.HYDRA_CRON_B2_BUCKET || 'atax-github-backups').trim(),
+          limit: Math.max(1, Math.min(10, Number(env.HYDRA_CRON_B2_BATCH_LIMIT || 5))),
+          skip_unchanged: true,
+        },
+        env,
+        null
+      );
+      b2Backup = {
+        ok: Boolean(res?.ok),
+        backedUp: Number(res?.counts?.backed_up ?? 0),
+        failed: Number(res?.counts?.failed ?? 0),
+      };
+    }
+  } catch (err) {
+    b2Backup = { ok: false, skipped: err instanceof Error ? err.message.slice(0, 120) : 'b2_tick_error' };
+  }
+
   return {
     checkedDrives: drives.length,
     triggeredDrives,
     results,
+    ...(b2Backup ? { b2Backup } : {}),
   };
 }
