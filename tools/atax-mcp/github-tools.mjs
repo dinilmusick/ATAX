@@ -208,7 +208,14 @@ async function autoIndexCreatedRepoInHydra(env, verified, accountAlias, fetcher 
   const alias = String(accountAlias || '').trim().toUpperCase();
   const fullName = String(verified?.repository || '').trim();
   const repoName = fullName.split('/').pop() || '';
-  if (!supabaseUrl || !serviceKey || !fullName || !repoName || alias === 'DEXTRO1N1LAEVO') {
+  if (
+    !supabaseUrl ||
+    !serviceKey ||
+    !fullName ||
+    !repoName ||
+    alias === 'DEXTRO1N1LAEVO' ||
+    /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|[^/]+\.test)(?::\d+)?(?:\/|$)/i.test(supabaseUrl)
+  ) {
     return { hydra_indexed: false };
   }
   const headers = {
@@ -294,7 +301,10 @@ async function createRepository(a,_db,p,ctx){
   if(result.full_name!==`${owner}/${name}`)throw new Error('Created repository owner/name mismatch');
   const verified=await repositoryInfo(result.full_name,ctx,token);
   if(verified.visibility!==visibility)throw new Error('Created repository visibility mismatch');
-  const hydraHook=await autoIndexCreatedRepoInHydra(env,verified,selected.alias,ctx.fetcher).catch(()=>({hydra_indexed:false}));
+  const hydraFetcher = ctx.fetcher && ctx.fetcher !== globalThis.fetch ? null : globalThis.fetch;
+  const hydraHook = hydraFetcher
+    ? await autoIndexCreatedRepoInHydra(env, verified, selected.alias, hydraFetcher).catch(() => ({ hydra_indexed: false }))
+    : { hydra_indexed: false };
   return {operation:'create_permanent_repository',account:selected.alias,...verified,verified:true,disposable:false,...hydraHook};
 }
 async function inspectRepository(a,_db,p,ctx){
