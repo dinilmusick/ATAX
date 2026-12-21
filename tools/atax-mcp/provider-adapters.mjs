@@ -1578,7 +1578,7 @@ export async function fetchProviderUsageSnapshot(
     }
   }
 
-  if (['groq', 'cerebras', 'openai', 'together', 'nvidia', 'anthropic', 'google', 'huggingface'].includes(provider)) {
+  if (['groq', 'cerebras', 'openai', 'together', 'nvidia', 'vercel_ai', 'zai', 'anthropic', 'google', 'huggingface'].includes(provider)) {
     const probeUrl =
       provider === 'huggingface'
         ? 'https://huggingface.co/api/whoami-v2'
@@ -2741,6 +2741,8 @@ const INFERENCE_CATALOGUE_ENDPOINTS = Object.freeze({
   cerebras: 'https://api.cerebras.ai/v1/models',
   together: 'https://api.together.xyz/v1/models',
   nvidia: 'https://integrate.api.nvidia.com/v1/models',
+  vercel_ai: 'https://ai-gateway.vercel.sh/v1/models',
+  zai: 'https://api.z.ai/api/paas/v4/models',
   openrouter: 'https://openrouter.ai/api/v1/models',
   huggingface: 'https://router.huggingface.co/v1/models',
   openai: 'https://api.openai.com/v1/models',
@@ -2753,7 +2755,7 @@ function sanitizeCatalogueErrorMessage(message, token = '') {
     out = out.split(token).join('[REDACTED]');
   }
   out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1[REDACTED]');
-  out = out.replace(/\b(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9_-]{8,}|csk-[A-Za-z0-9_-]{8,}|nvapi-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]');
+  out = out.replace(/\b(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9_-]{8,}|csk-[A-Za-z0-9_-]{8,}|nvapi-[A-Za-z0-9_-]{8,}|vck_[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]');
   return out.slice(0, 240);
 }
 
@@ -2780,10 +2782,10 @@ function classifyCatalogueModel(provider, item, runtimeModelId, displayName) {
         modalities.add('text');
       }
     }
-  } else if (provider === 'together') {
+  } else if (provider === 'together' || provider === 'vercel_ai') {
     const t = String(item?.type || '').trim().toLowerCase();
     if (t) {
-      if (['embedding', 'image', 'moderation', 'rerank', 'audio'].includes(t)) {
+      if (['embedding', 'image', 'video', 'moderation', 'rerank', 'audio'].includes(t)) {
         chatCapable = false;
         capabilities.add(t);
         modalities.add(t);
