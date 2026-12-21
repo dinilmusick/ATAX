@@ -110,7 +110,15 @@ function resolveOwnerSubject(ctx, args) {
 }
 
 function mapShardRow(row) {
-  const credentialBound = row.category === 'physical' ? true : Boolean(row.credential_ref && row.account_alias);
+  const hasExplicitCredentialCols =
+    Object.prototype.hasOwnProperty.call(row, 'credential_ref') ||
+    Object.prototype.hasOwnProperty.call(row, 'provider_account_id');
+  const credentialBound =
+    row.category === 'physical'
+      ? true
+      : hasExplicitCredentialCols
+        ? Boolean(row.credential_ref && row.account_alias)
+        : Boolean(row.account_alias);
   const effectiveHealth =
     !credentialBound && row.health_status === 'healthy' ? 'degraded' : row.health_status;
   return {
