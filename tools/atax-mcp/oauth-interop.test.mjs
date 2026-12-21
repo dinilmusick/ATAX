@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import {webcrypto} from 'node:crypto';
 import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
 const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
@@ -71,7 +72,7 @@ test('Provider-neutral EdDSA resource audience and owner policy unlock only the 
   const accepted=await rpc(await jwt());
   assert.equal(accepted.status,200);
   const names=(await accepted.json()).result.tools.map(x=>x.name);
-  assert.deepEqual(names, ['atax_workflow']);
+  assert.deepEqual(names, [...PUBLIC_MCP_TOOL_NAMES]);
   assert.ok(!names.includes('atax_verification_claim'));
   const other=await rpc(await jwt({sub:'other-user'}));
   const otherNames=(await other.json()).result.tools.map(x=>x.name);

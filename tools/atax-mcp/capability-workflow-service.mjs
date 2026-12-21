@@ -33,6 +33,7 @@ import {
   WORKFLOW_INVOKE_NODE_KIND,
   applyWorkflowEdit,
   normalizeWorkflowTags,
+  boundPayloadForCheckpoint,
   buildBoundedExecutionReceipt,
   containsEmbeddedCredentials,
   createSavedWorkflowRecord,
@@ -43,8 +44,10 @@ import {
   isTemporaryWorkflowExpired,
   redactSecretFields,
   BRAIN_CONTEXT_NODE_KIND,
+  WORKFLOW_NODE_KINDS,
   validateBrainContextNode,
   validateWorkflowDefinition,
+  validateWorkflowPortCompatibility,
   isWorkflowInvokeNode,
   getTargetWorkflowId,
   resolveNodeModuleCategory,
@@ -57,6 +60,13 @@ import {
   createGoalWorkflowNodeInstance,
   saveGoalWorkflowInstanceBackToPreset,
 } from '../../shared/capability-workflow-contract.mjs';
+import {
+  BUILT_IN_NODE_KIND_TO_CATEGORY,
+  WORKFLOW_MODULE_CATEGORIES,
+  getWorkflowNodeHandles,
+  areHandleTypesCompatible,
+  parseWorkflowHistoryDuration,
+} from '../../shared/techne-workflow-contract.mjs';
 import {
   FERNA_FURNACE_NODE_KIND,
   validateFernaFurnaceNode,
@@ -153,15 +163,32 @@ function resolveTemplateValue(value, { inputs, nodeOutputs }) {
   return value;
 }
 
-function buildNodeInput(node, { edges, inputs, nodeOutputs }) {
+function buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector = null }) {
   const staticInput = isObj(node.input) ? resolveTemplateValue(node.input, { inputs, nodeOutputs }) : {};
   const merged = { ...staticInput };
 
   // Wire incoming edges directly from upstream node outputs inside the Worker
-  for (const edge of edges) {
+  for (let i = 0; i < edges.length; i += 1) {
+    const edge = edges[i];
     if (edge.target !== node.id) continue;
+    const edgeId = edge.id || `${edge.source}->${edge.target}#${i}`;
     const upstreamValue = nodeOutputs.get(edge.source);
-    if (upstreamValue === undefined) continue;
+    if (upstreamValue === undefined) {
+      if (Array.isArray(edgeTraceCollector)) {
+        edgeTraceCollector.push({
+          edgeId,
+          source: edge.source,
+          sourceHandle: edge.sourceHandle || edge.sourceField || 'out',
+          sourceField: edge.sourceField || null,
+          target: edge.target,
+          targetHandle: edge.targetHandle || edge.targetField || 'in',
+          targetField: edge.targetField || null,
+          status: 'missing_source_output',
+          data: null,
+        });
+      }
+      continue;
+    }
     const extracted = edge.sourceField ? readPath(upstreamValue, edge.sourceField) : upstreamValue;
     if (edge.targetField) {
       merged[edge.targetField] = extracted;
@@ -169,6 +196,25 @@ function buildNodeInput(node, { edges, inputs, nodeOutputs }) {
       Object.assign(merged, extracted);
     } else {
       merged.input = extracted;
+    }
+    if (Array.isArray(edgeTraceCollector)) {
+      const bounded = boundPayloadForCheckpoint(extracted, MAX_CHECKPOINT_BYTES);
+      edgeTraceCollector.push({
+        edgeId,
+        source: edge.source,
+        sourceHandle: edge.sourceHandle || edge.sourceField || 'out',
+        sourceField: edge.sourceField || null,
+        target: edge.target,
+        targetHandle: edge.targetHandle || edge.targetField || 'in',
+        targetField: edge.targetField || null,
+        status: 'transferred',
+        data: {
+          payload: bounded.payload,
+          sizeBytes: bounded.sizeBytes,
+          truncated: bounded.truncated,
+          redacted: bounded.redacted,
+        },
+      });
     }
   }
 
@@ -217,6 +263,7 @@ export function createWorkflowPersistenceStore() {
   const workflows = new Map(); // id -> workflow record
   const runsByWorkflow = new Map(); // workflowId -> run[]
   const checkpoints = new Map(); // `${workflowId}::${runId}::${nodeId}::${phase}` -> checkpoint record
+  const debugTracesByRun = new Map(); // `${workflowId}::${runId}` -> debug trace
 
   async function tryRpc(db, rpcName, params) {
     if (!db || typeof db.rpc !== 'function') return { supported: false, value: null };
@@ -617,6 +664,184 @@ export function createWorkflowPersistenceStore() {
         deletedWorkflows: Math.max(deletedLocal, deletedRemote),
         cleanedAt: new Date(nowMs).toISOString(),
       };
+    },
+
+    async saveRunDebugTrace(_db, trace) {
+      if (!trace || !trace.workflowId || !trace.runId) return trace;
+      const key = `${trace.workflowId}::${trace.runId}`;
+      debugTracesByRun.set(key, JSON.parse(JSON.stringify(trace)));
+      if (debugTracesByRun.size > 500) {
+        const oldestKey = debugTracesByRun.keys().next().value;
+        if (oldestKey) debugTracesByRun.delete(oldestKey);
+      }
+      return trace;
+    },
+
+    async getRunDebugTrace(_db, { ownerId, workflowId, runId }) {
+      const key = `${workflowId}::${runId}`;
+      const trace = debugTracesByRun.get(key) || null;
+      if (!trace) return null;
+      if (trace.ownerId && ownerId && trace.ownerId !== ownerId) {
+        const err = new Error('Workflow run owner authorization failed.');
+        err.code = 'UNAUTHORIZED';
+        throw err;
+      }
+      return JSON.parse(JSON.stringify(trace));
+    },
+
+    async listCheckpointsForRun(db, { ownerId, workflowId, runId }) {
+      const prefix = `${workflowId}::${runId}::`;
+      const found = new Map();
+      for (const [cpKey, cp] of checkpoints.entries()) {
+        if (!cpKey.startsWith(prefix)) continue;
+        if (cp.ownerId && ownerId && cp.ownerId !== ownerId) continue;
+        found.set(`${cp.nodeId}::${cp.phase}`, JSON.parse(JSON.stringify(cp)));
+      }
+      if (db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request(
+            `capability_workflow_checkpoints?select=*&owner_subject=eq.${encodeURIComponent(ownerId)}&workflow_id=eq.${encodeURIComponent(workflowId)}&run_id=eq.${encodeURIComponent(runId)}&limit=256`
+          );
+          if (Array.isArray(rows)) {
+            for (const row of rows) {
+              if (!row?.node_id || !row?.phase) continue;
+              const k = `${row.node_id}::${row.phase}`;
+              if (!found.has(k)) {
+                found.set(k, {
+                  id: row.id,
+                  workflowId: row.workflow_id || workflowId,
+                  runId: row.run_id || runId,
+                  ownerId: row.owner_subject || ownerId,
+                  nodeId: row.node_id,
+                  phase: row.phase,
+                  payload: row.payload,
+                  sizeBytes: row.size_bytes ?? 0,
+                  truncated: Boolean(row.truncated),
+                  redacted: Boolean(row.redacted),
+                  capturedAt: row.captured_at || row.created_at || null,
+                });
+              }
+            }
+          }
+        } catch {
+          // Gracefully fall back to local checkpoints when direct REST table access is unavailable.
+        }
+      }
+      return Array.from(found.values());
+    },
+
+    async getRunById(db, { ownerId, workflowId = null, runId }) {
+      if (!runId) return null;
+      if (workflowId) {
+        const local = (runsByWorkflow.get(workflowId) || []).find((r) => r.id === runId && r.ownerId === ownerId);
+        if (local) return JSON.parse(JSON.stringify(local));
+      } else {
+        for (const list of runsByWorkflow.values()) {
+          const match = list.find((r) => r.id === runId && r.ownerId === ownerId);
+          if (match) return JSON.parse(JSON.stringify(match));
+        }
+      }
+      if (db && typeof db.request === 'function') {
+        try {
+          const wfFilter = workflowId ? `&workflow_id=eq.${encodeURIComponent(workflowId)}` : '';
+          const rows = await db.request(
+            `capability_workflow_runs?select=*&owner_subject=eq.${encodeURIComponent(ownerId)}&id=eq.${encodeURIComponent(runId)}${wfFilter}&limit=1`
+          );
+          if (Array.isArray(rows) && rows.length > 0) {
+            const r = rows[0];
+            return {
+              id: r.id,
+              workflowId: r.workflow_id,
+              workflowRevision: r.workflow_revision,
+              ownerId: r.owner_subject,
+              status: r.status,
+              nodeSummaries: Array.isArray(r.node_summaries) ? r.node_summaries : [],
+              finalOutputSummary: r.final_output_summary ?? null,
+              failure: r.failure ?? null,
+              durationMs: r.duration_ms ?? 0,
+              startedAt: r.started_at,
+              updatedAt: r.updated_at,
+              completedAt: r.completed_at,
+              definitionSnapshot: r.definition_snapshot ?? null,
+            };
+          }
+        } catch {
+          // Fall through if table unavailable
+        }
+      }
+      return null;
+    },
+
+    async listRecentRuns(db, { ownerId, sinceMs, untilMs = Date.now(), workflowId = null, status = null, limit = 50 }) {
+      const merged = new Map();
+      const sinceIso = new Date(sinceMs).toISOString();
+      const fetchLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+
+      const addRun = (r, wfMeta = null) => {
+        if (!r || !r.id) return;
+        if (r.ownerId && r.ownerId !== ownerId) return;
+        if (workflowId && r.workflowId !== workflowId) return;
+        if (status && r.status !== status) return;
+        const tsMs = Date.parse(r.startedAt || r.updatedAt || r.completedAt || '');
+        if (!Number.isFinite(tsMs) || tsMs < sinceMs || tsMs > untilMs) return;
+        const localWf = wfMeta || workflows.get(r.workflowId) || null;
+        merged.set(r.id, {
+          runId: r.id,
+          workflowId: r.workflowId,
+          workflowName: localWf?.definition?.name || localWf?.name || r.workflowName || r.workflowId,
+          workflowKind: localWf?.kind || r.workflowKind || null,
+          workflowRevision: r.workflowRevision ?? 1,
+          status: r.status,
+          durationMs: r.durationMs ?? 0,
+          startedAt: r.startedAt || null,
+          completedAt: r.completedAt || null,
+          stepCount: Array.isArray(r.nodeSummaries) ? r.nodeSummaries.length : (r.stepCount ?? 0),
+          failure: r.failure ?? null,
+          finalOutputSummary: r.finalOutputSummary ?? null,
+        });
+      };
+
+      if (db && typeof db.request === 'function') {
+        try {
+          const wfFilter = workflowId ? `&workflow_id=eq.${encodeURIComponent(workflowId)}` : '';
+          const statusFilter = status ? `&status=eq.${encodeURIComponent(status)}` : '';
+          const rows = await db.request(
+            `capability_workflow_runs?select=*&owner_subject=eq.${encodeURIComponent(ownerId)}&started_at=gte.${encodeURIComponent(sinceIso)}${wfFilter}${statusFilter}&order=started_at.desc&limit=${fetchLimit}`
+          );
+          if (Array.isArray(rows)) {
+            for (const r of rows) {
+              addRun({
+                id: r.id,
+                workflowId: r.workflow_id,
+                workflowRevision: r.workflow_revision,
+                ownerId: r.owner_subject,
+                status: r.status,
+                nodeSummaries: Array.isArray(r.node_summaries) ? r.node_summaries : [],
+                finalOutputSummary: r.final_output_summary ?? null,
+                failure: r.failure ?? null,
+                durationMs: r.duration_ms ?? 0,
+                startedAt: r.started_at,
+                updatedAt: r.updated_at,
+                completedAt: r.completed_at,
+              });
+            }
+          }
+        } catch {
+          // Gracefully fall back to local run store when REST table query is unavailable.
+        }
+      }
+
+      for (const [wfId, list] of runsByWorkflow.entries()) {
+        if (workflowId && wfId !== workflowId) continue;
+        const wf = workflows.get(wfId) || null;
+        for (const r of list) {
+          addRun(r, wf);
+        }
+      }
+
+      return Array.from(merged.values())
+        .sort((a, b) => Date.parse(b.startedAt || '') - Date.parse(a.startedAt || ''))
+        .slice(0, fetchLimit);
     },
 
     // Snapshot for UI dashboard routes
@@ -1556,6 +1781,8 @@ export function createCapabilityWorkflowService({
     const remoteTargetsUsed = new Set();
     const dispatchIds = [];
     const nestedRuns = [];
+    const runNodeTraces = new Map();
+    const runEdgeTraces = [];
     const currentCallChain = [..._callChain, `${workflow.id}@r${workflow.revision ?? 1}`];
     const callProvenance = createWorkflowCallProvenance({
       parentWorkflowId: _callProvenanceParent?.workflowId || null,
@@ -1606,8 +1833,27 @@ export function createCapabilityWorkflowService({
 
       const node = nodeById.get(nodeId);
       const kind = node.kind || 'capability_endpoint';
-      const nodeInput = buildNodeInput(node, { edges, inputs, nodeOutputs });
+      const nodeInput = buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector: runEdgeTraces });
       const nodeStart = Date.now();
+      const boundedInputTrace = boundPayloadForCheckpoint(nodeInput, MAX_CHECKPOINT_BYTES);
+      runNodeTraces.set(node.id, {
+        nodeId: node.id,
+        kind,
+        moduleCategory: resolveNodeModuleCategory(node, adapterRegistry),
+        capabilityId: node.capabilityId || null,
+        endpointId: node.endpointId || null,
+        operation: node.operation || null,
+        status: 'running',
+        durationMs: 0,
+        input: {
+          payload: boundedInputTrace.payload,
+          sizeBytes: boundedInputTrace.sizeBytes,
+          truncated: boundedInputTrace.truncated,
+          redacted: boundedInputTrace.redacted,
+        },
+        output: null,
+        error: null,
+      });
 
       // Opt-in input checkpoint
       if (node.checkpoints?.input === true) {
@@ -2673,6 +2919,18 @@ export function createCapabilityWorkflowService({
         }
 
         nodeOutputs.set(node.id, output);
+        const boundedOutputTrace = boundPayloadForCheckpoint(output, MAX_CHECKPOINT_BYTES);
+        const existingNodeTrace = runNodeTraces.get(node.id);
+        if (existingNodeTrace) {
+          existingNodeTrace.status = 'completed';
+          existingNodeTrace.durationMs = Date.now() - nodeStart;
+          existingNodeTrace.output = {
+            payload: boundedOutputTrace.payload,
+            sizeBytes: boundedOutputTrace.sizeBytes,
+            truncated: boundedOutputTrace.truncated,
+            redacted: boundedOutputTrace.redacted,
+          };
+        }
 
         // Opt-in output checkpoint
         if (node.checkpoints?.output === true) {
@@ -2707,6 +2965,12 @@ export function createCapabilityWorkflowService({
         };
       } catch (err) {
         const safeMsg = redactSecretFields(String(err?.message || 'Node execution failed.'));
+        const existingNodeTrace = runNodeTraces.get(node.id);
+        if (existingNodeTrace) {
+          existingNodeTrace.status = 'failed';
+          existingNodeTrace.durationMs = Date.now() - nodeStart;
+          existingNodeTrace.error = safeMsg;
+        }
         return {
           ok: false,
           status: 'failed',
@@ -2868,6 +3132,20 @@ export function createCapabilityWorkflowService({
     });
 
     await store.recordRun(db, run);
+    await store.saveRunDebugTrace(db, {
+      workflowId: workflow.id,
+      workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+      runId: run.id,
+      ownerId: principal.id,
+      status: run.status,
+      startedAt: run.startedAt,
+      completedAt: run.completedAt,
+      durationMs: run.durationMs,
+      failure: run.failure,
+      definitionSnapshot: workflow.definition,
+      nodes: Array.from(runNodeTraces.values()),
+      edges: runEdgeTraces,
+    });
 
     const linkedGoalId = workflow.goalId || workflow.provenance?.goalId || null;
     const linkedGoalNodeId = workflow.goalNodeId || workflow.provenance?.goalNodeId || null;
@@ -3459,6 +3737,692 @@ export function createCapabilityWorkflowService({
     return adapterRegistry.describeCatalog();
   }
 
+  /**
+   * Debug a ran workflow via checkpoints and inspect the data flowing through
+   * each edge and node of the ran workflow.
+   */
+  async function debugWorkflowRun({
+    db,
+    principal,
+    workflowId = null,
+    runId = null,
+    nodeId = null,
+    edgeId = null,
+    phase = 'all',
+    includeEdgeData = true,
+    includeCheckpoints = true,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    if (!workflowId && !runId) {
+      throw new Error('workflow_id or run_id is required to debug a workflow run.');
+    }
+
+    let resolvedWorkflowId = workflowId || null;
+    let resolvedRunId = runId || null;
+    let runRecord = null;
+
+    if (resolvedRunId) {
+      runRecord = await store.getRunById(db, {
+        ownerId: principal.id,
+        workflowId: resolvedWorkflowId,
+        runId: resolvedRunId,
+      });
+      if (runRecord?.workflowId && !resolvedWorkflowId) {
+        resolvedWorkflowId = runRecord.workflowId;
+      }
+    }
+
+    if (!resolvedWorkflowId) {
+      const err = new Error(`Workflow run "${resolvedRunId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+
+    const wf = await store.getWorkflow(db, {
+      ownerId: principal.id,
+      workflowId: resolvedWorkflowId,
+      nowMs,
+    });
+    if (!wf) {
+      const err = new Error(`Workflow "${resolvedWorkflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+
+    if (!resolvedRunId) {
+      const runs = await store.listRuns(db, { ownerId: principal.id, workflowId: wf.id, limit: 1, nowMs });
+      resolvedRunId = wf.lastRunId || runs[0]?.id || null;
+      if (!resolvedRunId) {
+        const err = new Error(`Workflow "${wf.id}" has no recorded runs to debug.`);
+        err.code = 'RUN_NOT_FOUND';
+        throw err;
+      }
+      runRecord = await store.getRunById(db, {
+        ownerId: principal.id,
+        workflowId: wf.id,
+        runId: resolvedRunId,
+      }) || runs[0] || null;
+    }
+
+    const trace = await store.getRunDebugTrace(db, {
+      ownerId: principal.id,
+      workflowId: wf.id,
+      runId: resolvedRunId,
+    });
+
+    const persistedCheckpoints = await store.listCheckpointsForRun(db, {
+      ownerId: principal.id,
+      workflowId: wf.id,
+      runId: resolvedRunId,
+    });
+
+    const cpByNodePhase = new Map();
+    for (const cp of persistedCheckpoints) {
+      cpByNodePhase.set(`${cp.nodeId}::${cp.phase}`, cp);
+    }
+
+    const def = trace?.definitionSnapshot || runRecord?.definitionSnapshot || wf.definition || { nodes: [], edges: [] };
+    const defNodes = Array.isArray(def.nodes) ? def.nodes : [];
+    const defEdges = Array.isArray(def.edges) ? def.edges : [];
+    const traceNodeMap = new Map((trace?.nodes || []).map((n) => [n.nodeId, n]));
+    const summaryMap = new Map((runRecord?.nodeSummaries || []).map((s) => [s.nodeId, s]));
+
+    // Build per-edge inspection data (prefer live trace, fall back to source output checkpoint)
+    const traceEdgeMap = new Map((trace?.edges || []).map((e) => [e.edgeId, e]));
+    let inspectedEdges = defEdges.map((edge, idx) => {
+      const eId = edge.id || `${edge.source}->${edge.target}#${idx}`;
+      const recorded = traceEdgeMap.get(eId);
+      if (recorded) {
+        return {
+          ...recorded,
+          ...(includeEdgeData === false ? { data: undefined } : {}),
+        };
+      }
+      const srcOutCp = cpByNodePhase.get(`${edge.source}::output`);
+      const srcTrace = traceNodeMap.get(edge.source);
+      const srcPayload = srcOutCp ? srcOutCp.payload : srcTrace?.output?.payload;
+      let data = null;
+      let status = 'not_captured';
+      if (srcPayload !== undefined) {
+        const extracted = edge.sourceField ? readPath(srcPayload, edge.sourceField) : srcPayload;
+        const bounded = boundPayloadForCheckpoint(extracted, MAX_CHECKPOINT_BYTES);
+        data = {
+          payload: bounded.payload,
+          sizeBytes: bounded.sizeBytes,
+          truncated: bounded.truncated,
+          redacted: bounded.redacted,
+        };
+        status = 'derived_from_checkpoint';
+      }
+      return {
+        edgeId: eId,
+        source: edge.source,
+        sourceHandle: edge.sourceHandle || edge.sourceField || 'out',
+        sourceField: edge.sourceField || null,
+        target: edge.target,
+        targetHandle: edge.targetHandle || edge.targetField || 'in',
+        targetField: edge.targetField || null,
+        status,
+        ...(includeEdgeData === false ? {} : { data }),
+      };
+    });
+
+    // Build per-node inspection data merging trace, run summaries, and persisted checkpoints
+    let inspectedNodes = defNodes.map((n) => {
+      const tNode = traceNodeMap.get(n.id);
+      const summary = summaryMap.get(n.id);
+      const inCp = cpByNodePhase.get(`${n.id}::input`) || null;
+      const outCp = cpByNodePhase.get(`${n.id}::output`) || null;
+
+      const inputBlock = phase === 'output'
+        ? undefined
+        : inCp
+          ? {
+              source: 'checkpoint',
+              checkpointId: inCp.id,
+              payload: inCp.payload,
+              sizeBytes: inCp.sizeBytes,
+              truncated: Boolean(inCp.truncated),
+              redacted: Boolean(inCp.redacted),
+              capturedAt: inCp.capturedAt,
+            }
+          : tNode?.input
+            ? { source: 'execution_trace', ...tNode.input }
+            : null;
+
+      const outputBlock = phase === 'input'
+        ? undefined
+        : outCp
+          ? {
+              source: 'checkpoint',
+              checkpointId: outCp.id,
+              payload: outCp.payload,
+              sizeBytes: outCp.sizeBytes,
+              truncated: Boolean(outCp.truncated),
+              redacted: Boolean(outCp.redacted),
+              capturedAt: outCp.capturedAt,
+            }
+          : tNode?.output
+            ? { source: 'execution_trace', ...tNode.output }
+            : null;
+
+      return {
+        nodeId: n.id,
+        kind: n.kind || 'capability_endpoint',
+        moduleCategory: tNode?.moduleCategory || summary?.moduleCategory || resolveNodeModuleCategory(n, adapterRegistry),
+        ...(n.capabilityId ? { capabilityId: n.capabilityId } : {}),
+        ...(n.endpointId ? { endpointId: n.endpointId } : {}),
+        ...(n.operation ? { operation: n.operation } : {}),
+        status: tNode?.status || summary?.status || 'not_executed',
+        durationMs: tNode?.durationMs ?? summary?.durationMs ?? 0,
+        error: tNode?.error || summary?.error || null,
+        ...(inputBlock !== undefined ? { input: inputBlock } : {}),
+        ...(outputBlock !== undefined ? { output: outputBlock } : {}),
+        incomingEdgeIds: inspectedEdges.filter((e) => e.target === n.id).map((e) => e.edgeId),
+        outgoingEdgeIds: inspectedEdges.filter((e) => e.source === n.id).map((e) => e.edgeId),
+      };
+    });
+
+    if (nodeId) {
+      inspectedNodes = inspectedNodes.filter((n) => n.nodeId === nodeId);
+      inspectedEdges = inspectedEdges.filter((e) => e.source === nodeId || e.target === nodeId);
+    }
+    if (edgeId) {
+      inspectedEdges = inspectedEdges.filter((e) => e.edgeId === edgeId);
+    }
+
+    const filteredCheckpoints = includeCheckpoints === false
+      ? []
+      : persistedCheckpoints
+          .filter((cp) => (!nodeId || cp.nodeId === nodeId) && (phase === 'all' || cp.phase === phase))
+          .map((cp) => ({
+            checkpointId: cp.id,
+            nodeId: cp.nodeId,
+            phase: cp.phase,
+            payload: cp.payload,
+            sizeBytes: cp.sizeBytes ?? 0,
+            truncated: Boolean(cp.truncated),
+            redacted: Boolean(cp.redacted),
+            capturedAt: cp.capturedAt,
+          }));
+
+    return {
+      workflowId: wf.id,
+      workflowName: wf.definition?.name || wf.name || wf.id,
+      workflowRevision: trace?.workflowRevision ?? runRecord?.workflowRevision ?? wf.revision ?? 1,
+      runId: resolvedRunId,
+      status: trace?.status || runRecord?.status || wf.status || 'unknown',
+      startedAt: trace?.startedAt || runRecord?.startedAt || null,
+      completedAt: trace?.completedAt || runRecord?.completedAt || null,
+      durationMs: trace?.durationMs ?? runRecord?.durationMs ?? 0,
+      failure: trace?.failure ?? runRecord?.failure ?? null,
+      summary: {
+        totalNodes: inspectedNodes.length,
+        completedNodes: inspectedNodes.filter((n) => n.status === 'completed').length,
+        failedNodes: inspectedNodes.filter((n) => n.status === 'failed').length,
+        totalEdges: inspectedEdges.length,
+        transferredEdges: inspectedEdges.filter((e) => e.status === 'transferred' || e.status === 'derived_from_checkpoint').length,
+        checkpointCount: filteredCheckpoints.length,
+      },
+      nodes: inspectedNodes,
+      edges: inspectedEdges,
+      ...(includeCheckpoints === false ? {} : { checkpoints: filteredCheckpoints }),
+    };
+  }
+
+  /**
+   * Fetch all available node kinds (built-in, registered module-category nodes,
+   * and authorized capability endpoint nodes) with their operations and handles.
+   */
+  async function listAvailableWorkflowNodes({
+    db,
+    principal,
+    moduleCategory = null,
+    query = '',
+    includeCapabilities = true,
+    capabilityCategory = 'all',
+    limit = 50,
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const catFilter = moduleCategory ? String(moduleCategory).trim().toLowerCase() : null;
+    const q = String(query || '').trim().toLowerCase();
+    const tokens = tokenizeDiscoveryQuery(q);
+    const maxCapNodes = Math.max(1, Math.min(Number(limit) || 50, 200));
+
+    const builtInKinds = [
+      { nodeKind: 'capability_endpoint', moduleCategory: 'techne', description: 'Invoke an authorized Stock or Custom capability endpoint.' },
+      { nodeKind: 'workflow_invoke', moduleCategory: 'techne', description: 'Invoke a saved reusable Workflow with typed input/output mapping.' },
+      { nodeKind: 'branch', moduleCategory: 'techne', description: 'Evaluate a condition and route along true/false output handles.' },
+      { nodeKind: 'eval', moduleCategory: 'techne', description: 'Assert an expected value or condition gate.' },
+      { nodeKind: 'script', moduleCategory: 'techne', description: 'Inline data pass-through or script transform node.' },
+    ];
+
+    const nodeEntries = new Map();
+    for (const entry of builtInKinds) {
+      nodeEntries.set(entry.nodeKind, {
+        nodeKind: entry.nodeKind,
+        moduleCategory: entry.moduleCategory,
+        source: 'built_in',
+        description: entry.description,
+        operations: [],
+        handles: getWorkflowNodeHandles(entry.nodeKind, { adapterRegistry }),
+      });
+    }
+
+    // Add all registered module-category adapter node kinds
+    if (adapterRegistry && typeof adapterRegistry.listNodeKinds === 'function') {
+      for (const kind of adapterRegistry.listNodeKinds()) {
+        const adapter = adapterRegistry.getByNodeKind(kind);
+        if (!adapter) continue;
+        const modCat = String(adapter.category || BUILT_IN_NODE_KIND_TO_CATEGORY[kind] || 'techne').toLowerCase();
+        const ops = Array.isArray(adapter.operations?.[kind])
+          ? adapter.operations[kind]
+          : Array.isArray(adapter.operations)
+            ? adapter.operations
+            : [];
+        nodeEntries.set(kind, {
+          nodeKind: kind,
+          moduleCategory: modCat,
+          source: 'module_adapter',
+          description: `${modCat.charAt(0).toUpperCase() + modCat.slice(1)} module node (${kind}).`,
+          operations: ops,
+          handles: getWorkflowNodeHandles(kind, { adapterRegistry }),
+        });
+      }
+    }
+
+    // Ensure brain_context is also present if not registered via adapter
+    if (!nodeEntries.has(BRAIN_CONTEXT_NODE_KIND)) {
+      nodeEntries.set(BRAIN_CONTEXT_NODE_KIND, {
+        nodeKind: BRAIN_CONTEXT_NODE_KIND,
+        moduleCategory: 'neura',
+        source: 'built_in',
+        description: 'Neura Working Brain context & memory node.',
+        operations: ['get_context', 'viewport', 'search_memory', 'store_memory'],
+        handles: getWorkflowNodeHandles(BRAIN_CONTEXT_NODE_KIND, { adapterRegistry }),
+      });
+    }
+
+    const matchesFilter = (entry) => {
+      if (catFilter && entry.moduleCategory !== catFilter) return false;
+      if (!q) return true;
+      const hay = `${entry.nodeKind} ${entry.moduleCategory} ${entry.description || ''} ${(entry.operations || []).join(' ')}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      return tokens.length > 0 && tokens.every((tok) => hay.includes(tok));
+    };
+
+    const nodes = Array.from(nodeEntries.values())
+      .filter(matchesFilter)
+      .sort((a, b) => a.moduleCategory.localeCompare(b.moduleCategory) || a.nodeKind.localeCompare(b.nodeKind));
+
+    let capabilityNodes = [];
+    if (includeCapabilities !== false && (!catFilter || catFilter === 'techne')) {
+      const discovered = await discoverCapabilities({
+        db,
+        principal,
+        category: capabilityCategory || 'all',
+        query: q,
+        includeModuleNodes: false,
+      });
+      for (const cap of discovered.capabilities || []) {
+        for (const ep of cap.endpoints || []) {
+          if (capabilityNodes.length >= maxCapNodes) break;
+          capabilityNodes.push({
+            nodeKind: 'capability_endpoint',
+            moduleCategory: 'techne',
+            capabilityCategory: cap.category,
+            capabilityId: cap.slug || cap.id,
+            endpointId: ep.id,
+            name: ep.name || ep.id,
+            description: ep.description || '',
+            requiredInputs: ep.requiredInputs || [],
+            inputKeys: ep.inputKeys || Object.keys(ep.inputSchema?.properties || {}),
+            handles: getWorkflowNodeHandles('capability_endpoint', { endpoint: ep, adapterRegistry }),
+          });
+        }
+        if (capabilityNodes.length >= maxCapNodes) break;
+      }
+    }
+
+    const byCategory = {};
+    for (const cat of WORKFLOW_MODULE_CATEGORIES) {
+      const catNodes = nodes.filter((n) => n.moduleCategory === cat);
+      if (catNodes.length > 0) byCategory[cat] = catNodes.map((n) => n.nodeKind);
+    }
+
+    return {
+      moduleCategories: WORKFLOW_MODULE_CATEGORIES,
+      nodeCount: nodes.length,
+      capabilityNodeCount: capabilityNodes.length,
+      byCategory,
+      nodes,
+      ...(includeCapabilities !== false ? { capabilityNodes } : {}),
+    };
+  }
+
+  /**
+   * Target a handle of a workflow node and return ranked suggestions of all
+   * compatible nodes (both catalog nodes and non-cyclic existing workflow nodes)
+   * that can be connected to that handle.
+   */
+  async function suggestCompatibleNodesForHandle({
+    db,
+    principal,
+    workflowId = null,
+    definition = null,
+    nodeId = null,
+    node = null,
+    nodeKind = null,
+    operation = null,
+    capabilityId = null,
+    endpointId = null,
+    handle = null,
+    direction = null,
+    moduleCategory = null,
+    query = '',
+    includeCapabilities = true,
+    limit = 25,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const maxSuggestions = Math.max(1, Math.min(Number(limit) || 25, 100));
+
+    let activeDefinition = isObj(definition) ? definition : null;
+    if (!activeDefinition && workflowId) {
+      const wf = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+      if (!wf) {
+        const err = new Error(`Workflow "${workflowId}" not found.`);
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+      activeDefinition = wf.definition;
+    }
+
+    let targetNode = isObj(node) ? { ...node } : null;
+    if (!targetNode && activeDefinition && nodeId) {
+      const found = (Array.isArray(activeDefinition.nodes) ? activeDefinition.nodes : []).find((n) => n?.id === nodeId);
+      if (!found) {
+        const err = new Error(`Node "${nodeId}" not found in workflow.`);
+        err.code = 'NODE_NOT_FOUND';
+        throw err;
+      }
+      targetNode = { ...found };
+    }
+    if (!targetNode && nodeKind) {
+      targetNode = {
+        id: nodeId || 'target_node',
+        kind: nodeKind,
+        ...(operation ? { operation } : {}),
+        ...(capabilityId ? { capabilityId } : {}),
+        ...(endpointId ? { endpointId } : {}),
+      };
+    }
+    if (!targetNode) {
+      throw new Error('Provide (workflow_id or definition) + node_id, or node / node_kind to target a workflow node handle.');
+    }
+
+    // Resolve endpoint metadata if target node is a capability_endpoint
+    let targetEndpoint = null;
+    if ((targetNode.kind || 'capability_endpoint') === 'capability_endpoint' && targetNode.capabilityId && targetNode.endpointId) {
+      const resolver = await buildEndpointResolver({ db, principal, definition: activeDefinition || { nodes: [targetNode], edges: [] } });
+      targetEndpoint = resolver({
+        category: targetNode.capabilityCategory || targetNode.category || 'stock',
+        capabilityId: targetNode.capabilityId,
+        endpointId: targetNode.endpointId,
+      });
+    }
+
+    const targetHandles = getWorkflowNodeHandles(targetNode, { endpoint: targetEndpoint, adapterRegistry });
+    const reqHandleId = typeof handle === 'string' && handle.trim() ? handle.trim() : null;
+    const reqDir = typeof direction === 'string' && direction.trim() ? direction.trim().toLowerCase() : null;
+
+    let resolvedHandle = null;
+    if (reqHandleId) {
+      if (reqDir === 'input') {
+        resolvedHandle = targetHandles.inputs.find((h) => h.id === reqHandleId) || { id: reqHandleId, direction: 'input', dataTypes: ['any'], description: `Custom input handle "${reqHandleId}"` };
+      } else if (reqDir === 'output') {
+        resolvedHandle = targetHandles.outputs.find((h) => h.id === reqHandleId) || { id: reqHandleId, direction: 'output', dataTypes: ['any'], description: `Custom output handle "${reqHandleId}"` };
+      } else {
+        resolvedHandle = targetHandles.outputs.find((h) => h.id === reqHandleId)
+          || targetHandles.inputs.find((h) => h.id === reqHandleId)
+          || { id: reqHandleId, direction: 'output', dataTypes: ['any'], description: `Handle "${reqHandleId}"` };
+      }
+    } else if (reqDir === 'input') {
+      resolvedHandle = targetHandles.inputs[0];
+    } else {
+      resolvedHandle = targetHandles.outputs[0];
+    }
+
+    const effectiveDirection = resolvedHandle.direction; // 'output' -> suggest downstream targets; 'input' -> suggest upstream sources
+    const available = await listAvailableWorkflowNodes({
+      db,
+      principal,
+      moduleCategory,
+      query,
+      includeCapabilities,
+      limit: maxSuggestions,
+    });
+
+    const suggestions = [];
+    const excluded = [];
+
+    const evaluateCandidate = (candidateNode, candidateHandles, meta) => {
+      const candidatePool = effectiveDirection === 'output' ? candidateHandles.inputs : candidateHandles.outputs;
+      let bestMatch = null;
+      let bestHandle = null;
+      for (const ch of candidatePool) {
+        const compat = effectiveDirection === 'output'
+          ? areHandleTypesCompatible(resolvedHandle.dataTypes, ch.dataTypes)
+          : areHandleTypesCompatible(ch.dataTypes, resolvedHandle.dataTypes);
+        if (compat.compatible && (!bestMatch || compat.score > bestMatch.score)) {
+          bestMatch = compat;
+          bestHandle = ch;
+        }
+      }
+      if (!bestMatch || !bestHandle) return;
+
+      const portCheck = effectiveDirection === 'output'
+        ? validateWorkflowPortCompatibility(targetNode, candidateNode)
+        : validateWorkflowPortCompatibility(candidateNode, targetNode);
+
+      if (!portCheck.compatible) {
+        excluded.push({
+          ...meta,
+          reason: portCheck.warning || 'Incompatible workflow port types.',
+        });
+        return;
+      }
+
+      const edgeTemplate = effectiveDirection === 'output'
+        ? {
+            source: targetNode.id || '<source_node_id>',
+            sourceHandle: resolvedHandle.id,
+            target: meta.existingNodeId || `<new_${candidateNode.kind}_id>`,
+            targetHandle: bestHandle.id,
+          }
+        : {
+            source: meta.existingNodeId || `<new_${candidateNode.kind}_id>`,
+            sourceHandle: bestHandle.id,
+            target: targetNode.id || '<target_node_id>',
+            targetHandle: resolvedHandle.id,
+          };
+
+      suggestions.push({
+        ...meta,
+        connectsAs: effectiveDirection === 'output' ? 'target' : 'source',
+        recommendedHandle: bestHandle.id,
+        compatibility: bestMatch.strength,
+        score: bestMatch.score,
+        matchedTypes: bestMatch.matchedTypes,
+        edgeTemplate,
+      });
+    };
+
+    for (const item of available.nodes) {
+      evaluateCandidate(
+        { id: item.nodeKind, kind: item.nodeKind },
+        item.handles,
+        {
+          nodeKind: item.nodeKind,
+          moduleCategory: item.moduleCategory,
+          description: item.description,
+          operations: item.operations,
+        }
+      );
+    }
+
+    for (const capItem of available.capabilityNodes || []) {
+      evaluateCandidate(
+        {
+          id: capItem.endpointId,
+          kind: 'capability_endpoint',
+          capabilityCategory: capItem.capabilityCategory,
+          capabilityId: capItem.capabilityId,
+          endpointId: capItem.endpointId,
+        },
+        capItem.handles,
+        {
+          nodeKind: 'capability_endpoint',
+          moduleCategory: 'techne',
+          capabilityCategory: capItem.capabilityCategory,
+          capabilityId: capItem.capabilityId,
+          endpointId: capItem.endpointId,
+          name: capItem.name,
+          description: capItem.description,
+        }
+      );
+    }
+
+    suggestions.sort((a, b) => b.score - a.score || String(a.nodeKind).localeCompare(String(b.nodeKind)));
+
+    // Also identify compatible existing nodes in the active workflow that wouldn't create a cycle
+    const existingWorkflowNodes = [];
+    if (activeDefinition && Array.isArray(activeDefinition.nodes) && targetNode.id) {
+      const defEdges = Array.isArray(activeDefinition.edges) ? activeDefinition.edges : [];
+      const reaches = (startId, goalId) => {
+        const visited = new Set();
+        const queue = [startId];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          if (cur === goalId) return true;
+          if (visited.has(cur)) continue;
+          visited.add(cur);
+          for (const e of defEdges) {
+            if (e?.source === cur && e?.target && !visited.has(e.target)) {
+              queue.push(e.target);
+            }
+          }
+        }
+        return false;
+      };
+
+      for (const existing of activeDefinition.nodes) {
+        if (!existing?.id || existing.id === targetNode.id) continue;
+        // Skip if connecting would create a cycle
+        if (effectiveDirection === 'output' && reaches(existing.id, targetNode.id)) continue;
+        if (effectiveDirection === 'input' && reaches(targetNode.id, existing.id)) continue;
+
+        const existingHandles = getWorkflowNodeHandles(existing, { adapterRegistry });
+        const pool = effectiveDirection === 'output' ? existingHandles.inputs : existingHandles.outputs;
+        let best = null;
+        let bestH = null;
+        for (const h of pool) {
+          const c = effectiveDirection === 'output'
+            ? areHandleTypesCompatible(resolvedHandle.dataTypes, h.dataTypes)
+            : areHandleTypesCompatible(h.dataTypes, resolvedHandle.dataTypes);
+          if (c.compatible && (!best || c.score > best.score)) {
+            best = c;
+            bestH = h;
+          }
+        }
+        if (!best || !bestH) continue;
+        const portCheck = effectiveDirection === 'output'
+          ? validateWorkflowPortCompatibility(targetNode, existing)
+          : validateWorkflowPortCompatibility(existing, targetNode);
+        if (!portCheck.compatible) continue;
+
+        existingWorkflowNodes.push({
+          nodeId: existing.id,
+          nodeKind: existing.kind || 'capability_endpoint',
+          moduleCategory: resolveNodeModuleCategory(existing, adapterRegistry),
+          recommendedHandle: bestH.id,
+          compatibility: best.strength,
+          score: best.score,
+          matchedTypes: best.matchedTypes,
+          edgeTemplate: effectiveDirection === 'output'
+            ? { source: targetNode.id, sourceHandle: resolvedHandle.id, target: existing.id, targetHandle: bestH.id }
+            : { source: existing.id, sourceHandle: bestH.id, target: targetNode.id, targetHandle: resolvedHandle.id },
+        });
+      }
+      existingWorkflowNodes.sort((a, b) => b.score - a.score || a.nodeId.localeCompare(b.nodeId));
+    }
+
+    const slicedSuggestions = suggestions.slice(0, maxSuggestions);
+    return {
+      target: {
+        ...(workflowId ? { workflowId } : {}),
+        nodeId: targetNode.id || null,
+        nodeKind: targetNode.kind || 'capability_endpoint',
+        moduleCategory: resolveNodeModuleCategory(targetNode, adapterRegistry),
+        handle: resolvedHandle,
+        availableHandles: targetHandles,
+      },
+      suggestionCount: slicedSuggestions.length,
+      suggestions: slicedSuggestions,
+      ...(existingWorkflowNodes.length > 0 ? { existingWorkflowNodes } : {}),
+      ...(excluded.length > 0 ? { excluded } : {}),
+    };
+  }
+
+  /**
+   * Fetch history of all ran workflows within a bounded time window.
+   * Defaults to the previous 5 minutes; maximum allowed duration is 30 days.
+   */
+  async function listWorkflowRunHistory({
+    db,
+    principal,
+    duration = null,
+    durationMinutes = null,
+    durationHours = null,
+    durationDays = null,
+    durationSeconds = null,
+    workflowId = null,
+    status = null,
+    limit = 50,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const parsedWindow = parseWorkflowHistoryDuration({
+      duration,
+      durationMinutes,
+      durationHours,
+      durationDays,
+      durationSeconds,
+    });
+    const sinceMs = nowMs - parsedWindow.durationMs;
+    const runs = await store.listRecentRuns(db, {
+      ownerId: principal.id,
+      sinceMs,
+      untilMs: nowMs,
+      workflowId: workflowId || null,
+      status: status || null,
+      limit: Math.max(1, Math.min(Number(limit) || 50, 200)),
+    });
+    return {
+      window: {
+        duration: parsedWindow.duration,
+        durationMs: parsedWindow.durationMs,
+        sinceIso: new Date(sinceMs).toISOString(),
+        untilIso: new Date(nowMs).toISOString(),
+        defaultApplied: parsedWindow.defaultApplied,
+        maxDurationDays: parsedWindow.maxDurationDays,
+      },
+      count: runs.length,
+      runs,
+    };
+  }
+
   return {
     store,
     adapterRegistry,
@@ -3472,6 +4436,10 @@ export function createCapabilityWorkflowService({
     rerunWorkflow,
     getCheckpoint,
     listWorkflowHistory,
+    debugWorkflowRun,
+    listAvailableWorkflowNodes,
+    suggestCompatibleNodesForHandle,
+    listWorkflowRunHistory,
     saveWorkflow,
     instantiateGoalWorkflowNode,
     saveGoalWorkflowInstanceBack,

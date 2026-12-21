@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
 const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
@@ -214,7 +215,7 @@ test('brain MCP tools are registered in tools/list with proper schemas and scope
     'atax_brain_state_reset',
   ];
 
-  assert.deepEqual([...toolNames], ['atax_workflow'], 'Public MCP tools/list must expose only atax_workflow');
+  assert.deepEqual([...toolNames], [...PUBLIC_MCP_TOOL_NAMES], 'Public MCP tools/list must expose the canonical public MCP tools');
   assert.ok(expectedBrainTools.length > 0);
   assert.ok(!toolNames.has('atax_brain_state_get'), 'Whole brain-store retrieval must not be exposed over MCP');
   assert.ok(!toolNames.has('atax_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');

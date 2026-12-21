@@ -6,7 +6,10 @@
  */
 
 import { buildStockCapabilityCatalog } from '../../shared/stock-capabilities.mjs';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { TOOLS } from './worker.mjs';
+
+const PUBLIC_MCP_TOOL_SET = new Set(PUBLIC_MCP_TOOL_NAMES);
 
 const bootstrapped = new WeakMap();
 
@@ -81,7 +84,7 @@ export function wrapHandlerWithWorkflowBridge(handler) {
     }
     const toolName = parsed.params?.name;
     const rawArgs = parsed.params?.arguments || {};
-    if (!toolName || toolName === 'atax_workflow') {
+    if (!toolName || PUBLIC_MCP_TOOL_SET.has(toolName)) {
       return handler(req, env, ctx);
     }
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createHash } from 'node:crypto';
 import { createHandler, TOOLS } from './worker.mjs';
-import { PUBLIC_MCP_WORKFLOW_TOOL_NAME, SINGLE_MCP_WORKFLOW_OPERATIONS, SINGLE_MCP_EXTENDED_OPERATIONS } from '../../shared/techne-workflow-contract.mjs';
+import { PUBLIC_MCP_TOOL_NAMES, PUBLIC_MCP_WORKFLOW_TOOL_NAME, SINGLE_MCP_WORKFLOW_OPERATIONS, SINGLE_MCP_EXTENDED_OPERATIONS } from '../../shared/techne-workflow-contract.mjs';
 import { DUAL_MODALITY_INSTRUCTIONS } from './preemptive-guidance.mjs';
 import {
   WORKFLOW_NODE_KINDS,
@@ -118,11 +118,15 @@ test('initialize instructions and consolidated atax_capabilities description enf
 
   const listed = await rpc('tools/list', {});
   const tools = listed.result?.tools || [];
-  assert.equal(tools.length, 1, 'tools/list must expose exactly one public MCP tool');
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    [...PUBLIC_MCP_TOOL_NAMES],
+    'tools/list must expose only atax_workflow and its four read-only workflow companion tools',
+  );
   const wfTool = tools.find((t) => t.name === PUBLIC_MCP_WORKFLOW_TOOL_NAME);
   assert.ok(wfTool, 'atax_workflow must be exposed in tools/list');
   assert.match(wfTool.description, /Techne Workflow/i);
-  assert.match(wfTool.description, /sole public MCP/i);
+  assert.match(wfTool.description, /primary public MCP tool/i);
 
   // Denied direct capability invocation tools must never appear on the public MCP surface.
   const toolNames = new Set(tools.map((t) => t.name));

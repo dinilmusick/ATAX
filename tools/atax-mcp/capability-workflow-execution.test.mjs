@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import {
   TEMPORARY_WORKFLOW_RETENTION_MS,
@@ -563,7 +564,7 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
   const toolNames = listed.result.tools.map((t) => t.name);
 
   // Single public MCP tool atax_workflow is exposed
-  assert.deepEqual(toolNames, ['atax_workflow']);
+  assert.deepEqual(toolNames, [...PUBLIC_MCP_TOOL_NAMES]);
 
   // Individual capability endpoints & legacy module wrappers are NOT exposed
   assert.ok(!toolNames.some((n) => n.startsWith('atax_module_')));

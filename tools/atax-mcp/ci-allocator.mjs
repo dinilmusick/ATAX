@@ -24,8 +24,12 @@ import { FMRL_STATUS } from './fmrl-authorization.mjs';
 
 const DEFAULT_CI_DISPATCH_BURN_UNITS = Object.freeze({
   circleci: 100,
+  buildkite: 1,
+  semaphore: 5,
+  appveyor: 5,
   gitlab: 5,
   github: 5,
+  gitea: 5,
   azure_devops: 5,
   bitbucket: 5,
   google_cloud: 5,
@@ -33,9 +37,13 @@ const DEFAULT_CI_DISPATCH_BURN_UNITS = Object.freeze({
 
 export const SUPPORTED_CI_PROVIDERS = Object.freeze([
   'circleci',
+  'buildkite',
+  'semaphore',
+  'appveyor',
   'azure_devops',
   'gitlab',
   'bitbucket',
+  'gitea',
   'github',
   'google_cloud',
 ]);
@@ -122,15 +130,15 @@ export function detectPushMirrorCiBridge(accounts = [], { sourceProvider = 'gith
   const candidates = (Array.isArray(accounts) ? accounts : [])
     .filter((acc) => {
       if (!acc || acc.enabled === false) return false;
-      if (acc.provider !== 'gitlab' && acc.provider !== 'bitbucket') return false;
+      if (acc.provider !== 'gitlab' && acc.provider !== 'bitbucket' && acc.provider !== 'gitea') return false;
       return acc.provider !== src;
     })
     .map((acc) => ({
       provider: acc.provider,
       alias: acc.alias,
       accountId: acc.accountId ?? null,
-      quotaUnit: acc.provider === 'gitlab' ? 'compute_minutes' : 'build_minutes',
-      freeMonthlyBaseline: acc.provider === 'gitlab' ? 400 : 50,
+      quotaUnit: acc.provider === 'gitlab' ? 'compute_minutes' : acc.provider === 'gitea' ? 'minutes' : 'build_minutes',
+      freeMonthlyBaseline: acc.provider === 'gitlab' ? 400 : acc.provider === 'gitea' ? 2000 : 50,
       mirrorWorkflow: [
         {
           step: '1_push_mirror_sync',
@@ -454,6 +462,14 @@ function supportedOperationsForProvider(provider, contract = {}, manifest = null
       if (contract?.external_repo_supported) ops.push('pull_mirror_sync');
     } else if (provider === 'bitbucket') {
       ops.push('pipeline_dispatch', 'pipeline_inspect');
+    } else if (provider === 'buildkite') {
+      ops.push('build_dispatch', 'build_inspect', 'remote_agent_queue');
+    } else if (provider === 'semaphore') {
+      ops.push('workflow_dispatch', 'pipeline_inspect');
+    } else if (provider === 'appveyor') {
+      ops.push('build_dispatch', 'build_inspect');
+    } else if (provider === 'gitea') {
+      ops.push('workflow_dispatch', 'workflow_runs_list');
     } else if (provider === 'google_cloud') {
       ops.push('cloud_build_inspect');
     }

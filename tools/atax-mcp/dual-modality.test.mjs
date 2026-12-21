@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import { createHandler as _rawCreateHandler } from './worker.mjs';
 const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
@@ -234,7 +235,7 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
   const list = await callMcp('tools/list');
   const toolNames = list.result.tools.map((t) => t.name);
 
-  assert.deepEqual(toolNames, ['atax_workflow'], 'Public MCP tools/list must expose only atax_workflow');
+  assert.deepEqual(toolNames, [...PUBLIC_MCP_TOOL_NAMES], 'Public MCP tools/list must expose the canonical public MCP tools');
   assert.ok(!toolNames.includes('atax_admin_sweep'));
   assert.ok(!toolNames.includes('atax_agents_spawn'));
 

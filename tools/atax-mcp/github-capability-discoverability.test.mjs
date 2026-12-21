@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import { createCapabilityWorkflowService, createWorkflowPersistenceStore } from './capability-workflow-service.mjs';
 import { githubTools } from './github-tools.mjs';
@@ -320,7 +321,7 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
   // 2. Single public MCP tool surface preserved
   const listResp = await postMcp('tools/list');
   const toolNames = listResp.result.tools.map((t) => t.name);
-  assert.deepEqual(toolNames, ['atax_workflow']);
+  assert.deepEqual(toolNames, [...PUBLIC_MCP_TOOL_NAMES]);
   const wfTool = listResp.result.tools.find((t) => t.name === 'atax_workflow');
   assert.match(wfTool.description, /Techne Workflow/i);
 

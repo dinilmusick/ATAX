@@ -4,6 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import {
+  PUBLIC_MCP_TOOL_NAMES,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
   SINGLE_MCP_WORKFLOW_OPERATIONS,
 } from '../../shared/techne-workflow-contract.mjs';
@@ -95,8 +96,11 @@ test('MCP contract: initialize returns v3.0.0 and tools/list exposes ONLY atax_w
     const { status, json } = await rpc(h, 'tools/list', {});
     assert.equal(status, 200);
     const tools = json.result.tools;
-    assert.equal(tools.length, 1, `Expected exactly 1 public tool for MCP_TOOL_SURFACE=${legacySurface}`);
-    assert.equal(tools[0].name, 'atax_workflow');
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      [...PUBLIC_MCP_TOOL_NAMES],
+      `Expected exact public workflow tool set for MCP_TOOL_SURFACE=${legacySurface}`,
+    );
   }
 });
 
@@ -336,7 +340,7 @@ test('Live HTTP /mcp client verification: real HTTP transport enforces single to
     // 1. Confirm 1-tool catalogue over live HTTP
     const listRes = await postRpc('tools/list');
     assert.equal(listRes.status, 200);
-    assert.deepEqual(listRes.json.result.tools.map((t) => t.name), ['atax_workflow']);
+    assert.deepEqual(listRes.json.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
     // 2. Confirm legacy tool fails over live HTTP
     const legacyRes = await postRpc('tools/call', { name: 'atax_brains', arguments: { operation: 'operations.list' } });

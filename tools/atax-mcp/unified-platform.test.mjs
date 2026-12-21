@@ -59,7 +59,7 @@ test('every canonical provider manifest declares capabilities, native quota unit
   }
 
   // Unsupported repository capability enforcement for non-repo providers
-  for (const nonRepo of ['circleci', 'google_cloud', 'cloudflare', 'vercel', 'render', 'fly', 'northflank', 'railway', 'koyeb', 'neon', 'supabase', 'openai']) {
+  for (const nonRepo of ['circleci', 'buildkite', 'semaphore', 'appveyor', 'google_cloud', 'cloudflare', 'vercel', 'render', 'fly', 'northflank', 'railway', 'koyeb', 'neon', 'supabase', 'openai']) {
     const m = getProviderManifest(nonRepo);
     assert.ok(m, `Missing manifest for ${nonRepo}`);
     assert.equal(m.repository_model, 'none', `${nonRepo} repository_model must be 'none'`);
@@ -71,7 +71,7 @@ test('every canonical provider manifest declares capabilities, native quota unit
 
   // Filter accuracy
   const repoProviders = listProviderManifests('repository').map((m) => m.provider_id);
-  assert.deepEqual(repoProviders.sort(), ['azure_devops', 'bitbucket', 'github', 'gitlab']);
+  assert.deepEqual(repoProviders.sort(), ['azure_devops', 'bitbucket', 'gitea', 'github', 'gitlab']);
 });
 
 test('resolveAccountCapabilities enforces tier, billing, and project metadata', () => {

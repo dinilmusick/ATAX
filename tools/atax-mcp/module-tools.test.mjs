@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createHandler, TOOLS } from './worker.mjs';
 import { createDefaultModuleAdapterRegistry } from './default-module-adapters.mjs';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 
 const TOKEN = 'test-module-removal-token';
 const TOKEN_SHA = crypto.createHash('sha256').update(TOKEN).digest('hex');
@@ -55,7 +56,7 @@ test('Legacy atax_module_* tools are not exposed in tools/list and fail closed o
     }), env).then((r) => r.json());
 
   const listRes = await rpc('tools/list');
-  assert.deepEqual(listRes.result.tools.map((t) => t.name), ['atax_workflow']);
+  assert.deepEqual(listRes.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
   for (const legacyMod of ['atax_module_brains', 'atax_module_worksockets', 'atax_module_techne', 'atax_module_hydra']) {
     const callRes = await rpc('tools/call', { name: legacyMod, arguments: { operation: 'operations.list' } });

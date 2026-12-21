@@ -2,6 +2,7 @@ import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import { createHandler as _rawCreateRuntimeHandler } from './worker.mjs';
 const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
@@ -75,7 +76,7 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
 
   // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
   // Initialize instructions must include workspace selection rule on connect
   const initRes = await rpc(handler, 'initialize', { protocolVersion: '2025-06-18' });

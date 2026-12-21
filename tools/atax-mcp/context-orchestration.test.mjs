@@ -2,6 +2,7 @@ import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import crypto from 'node:crypto';
 import { createHandler as _rawCreateHandler } from './worker.mjs';
 const createHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateHandler(...args));
@@ -440,7 +441,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
   // 1. Verify top-level public MCP module count remains 7
   const listRes = await callMcp(handler, env, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   assert.equal(listRes.status, 200);
-  assert.deepEqual(listRes.json.result.tools.map((t) => t.name), ['atax_workflow']);
+  assert.deepEqual(listRes.json.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
   await ensureTestWorkingBrainSession(handler, env, { token: TOKEN, sessionId: 'mcp-client-alpha', workspaceName: 'Context Orch Alpha' });
   await ensureTestWorkingBrainSession(handler, env, { token: TOKEN, sessionId: 'mcp-client-beta', workspaceName: 'Context Orch Beta' });

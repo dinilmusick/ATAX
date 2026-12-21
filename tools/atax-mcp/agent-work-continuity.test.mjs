@@ -2,6 +2,7 @@ import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import { createHash } from 'node:crypto';
 import {
   AgentWorkContinuityError,
@@ -1044,7 +1045,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
   };
 
   const listed = await mcpCall('tools/list');
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ['atax_workflow']);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), [...PUBLIC_MCP_TOOL_NAMES]);
 
   const ops = await mcpCall('tools/call', {
     name: 'atax_workflow',

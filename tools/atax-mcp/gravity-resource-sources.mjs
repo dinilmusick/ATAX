@@ -174,6 +174,9 @@ export function createAccountPoolResourceSource({
         if (capability === 'functions' && !caps.includes('functions') && !caps.includes('edge_functions') && !caps.includes('serverless')) {
           continue;
         }
+        if (capability === 'ci_cd' && !caps.includes('ci_cd')) {
+          continue;
+        }
 
         const stats = getAccountUsage(provider, alias);
         const inCooldown = stats.cooldownUntil > nowMs;

@@ -11,7 +11,11 @@ const BRAND_MATCHERS: Array<{ id: string; pattern: RegExp }> = [
   { id: 'gitlab', pattern: /\bgitlab\b|gitlab\.com/i },
   { id: 'circleci', pattern: /\bcircleci\b|circle-ci/i },
   { id: 'azure_devops', pattern: /azure[\s_-]*devops|dev\.azure\.com|visualstudio\.com/i },
+  { id: 'buildkite', pattern: /\bbuildkite\b|buildkite\.com/i },
+  { id: 'semaphore', pattern: /\bsemaphore\b|semaphoreci\.com/i },
+  { id: 'appveyor', pattern: /\bappveyor\b|ci\.appveyor\.com/i },
   { id: 'bitbucket', pattern: /\bbitbucket\b|bitbucket\.org/i },
+  { id: 'gitea', pattern: /\bgitea\b|gitea\.com|gitea\.io/i },
   { id: 'cloudflare', pattern: /\bcloudflare\b|workers\.dev|pages\.dev/i },
   { id: 'vercel', pattern: /\bvercel\b|vercel\.com/i },
   { id: 'render', pattern: /\brender\b|onrender\.com/i },
@@ -91,6 +95,39 @@ export const ServiceBrandIcon: React.FC<ServiceBrandIconProps> = ({
       return (
         <svg viewBox="0 0 24 24" className={className} {...a11y}>
           <path fill="#2684FF" d="M2.65 3A.77.77 0 0 0 1.9 3.9l2.72 16.47a1.05 1.05 0 0 0 1.03.88h13a.77.77 0 0 0 .77-.65L22.1 3.9a.77.77 0 0 0-.76-.9H2.65Zm11.77 11.95H9.6l-1.3-6.77h7.4l-1.28 6.77Z" />
+        </svg>
+      );
+
+    case 'gitea':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#609926" d="M4.2 7.2h12.8c.55 0 1 .45 1 1v4.4c0 3.7-2.8 6.7-6.4 6.7S5.2 16.3 5.2 12.6V8.2c0-.55-.45-1-1-1Zm13.8 1.5h1.5a2.3 2.3 0 0 1 0 4.6H18v-1.6h1.5a.7.7 0 0 0 0-1.4H18V8.7Z" />
+          <path fill="#FFFFFF" d="M11.6 9.5a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Zm0 4.3a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Zm2.8-2.2a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z" />
+        </svg>
+      );
+
+    case 'buildkite':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#30F2A2" d="M2 6.5 9.3 10.1v7.4L2 13.9V6.5Zm14.7 0L24 10.1l-7.3 3.8V6.5Z" />
+          <path fill="#14CC80" d="M16.7 6.5 9.3 10.1v7.4l7.4-3.6V6.5Zm0 7.4L24 10.1v7.4l-7.3 3.7v-7.3Z" />
+        </svg>
+      );
+
+    case 'semaphore':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#00A569" d="M3.5 7.5A4.5 4.5 0 0 1 8 3h8a4.5 4.5 0 0 1 0 9H8a4.5 4.5 0 0 1-4.5-4.5Z" />
+          <path fill="#19A974" d="M3.5 16.5A4.5 4.5 0 0 1 8 12h8a4.5 4.5 0 0 1 0 9H8a4.5 4.5 0 0 1-4.5-4.5Z" />
+          <circle cx="8" cy="7.5" r="2.1" fill="#FFFFFF" />
+          <circle cx="16" cy="16.5" r="2.1" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case 'appveyor':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#00B3E0" d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Zm0 3.2a6.8 6.8 0 0 1 6.55 5.05l-4.6 1.25a2.1 2.1 0 1 0-1.95 2.88 2.08 2.08 0 0 0 1.48-.62l3.45 3.3A6.8 6.8 0 1 1 12 5.2Z" />
         </svg>
       );
 

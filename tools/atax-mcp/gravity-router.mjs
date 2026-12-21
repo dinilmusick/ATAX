@@ -264,6 +264,17 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
           reasons.push(`azure_devops_source_unsupported:${sourceProvider}`);
         }
       }
+      if (account.provider === 'buildkite' || account.provider === 'semaphore' || account.provider === 'appveyor') {
+        const supportedSources = Array.isArray(contract.supported_vcs)
+          ? contract.supported_vcs
+          : (manifest.source_integrations || []);
+        if (sourceProvider && supportedSources.length > 0 && !supportedSources.includes(sourceProvider) && !supportedSources.includes('external_git')) {
+          reasons.push(`${account.provider}_source_unsupported:${sourceProvider}`);
+        }
+      }
+      if (account.provider === 'gitea' && !contract.external_repo_supported) {
+        reasons.push('gitea_actions_requires_native_or_mirrored_gitea_repo');
+      }
     }
     if (account.provider === 'azure_devops' && !contract.ms_hosted_eligible && Number(contract.self_hosted_agents || 0) <= 0) {
       reasons.push('azure_devops_requires_billing_or_self_hosted_agent');
@@ -904,7 +915,7 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   }
 
   // Tier B: Eligible external CI providers (CircleCI, Azure DevOps, GitLab, Bitbucket)
-  const externalProviders = new Set(['circleci', 'azure_devops', 'gitlab', 'bitbucket']);
+  const externalProviders = new Set(['circleci', 'buildkite', 'semaphore', 'appveyor', 'azure_devops', 'gitlab', 'bitbucket', 'gitea']);
   const externalAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => externalProviders.has(a.provider));
   const externalEval = selectBestAccountForCapability(
     externalAccounts,
@@ -1092,10 +1103,14 @@ export const GRAVITY_STORAGE_OPERATIONS = Object.freeze([
  */
 export const GRAVITY_STORAGE_EXCLUDED_PROVIDERS = Object.freeze([
   'circleci',
+  'buildkite',
+  'semaphore',
+  'appveyor',
   'fmrl',
   'fmrl_disposable_workspace',
   'github_actions',
   'gitlab_ci',
+  'gitea_actions',
   'bitbucket_pipelines',
   'cloud_shell',
   'ephemeral_ci',

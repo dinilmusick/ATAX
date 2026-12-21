@@ -67,6 +67,14 @@ function buildAuthHeaders(provider, token, metadata = {}) {
     headers['Circle-Token'] = token;
     return headers;
   }
+  if (provider === 'gitea') {
+    headers.Authorization = `token ${token}`;
+    return headers;
+  }
+  if (provider === 'semaphore') {
+    headers.Authorization = `Token ${token}`;
+    return headers;
+  }
   if (provider === 'azure_devops') {
     if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
       headers.Authorization = `Bearer ${token}`;
@@ -925,6 +933,252 @@ export async function discoverProviderIdentity(
       alias,
       statusCode: meCall.res.status,
       summary: `Verified CircleCI user ${verifiedIdentity}`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5b. Gitea
+  // -------------------------------------------------------------------------
+  if (provider === 'gitea') {
+    const baseUrl = String(meta.base_url || 'https://gitea.com').replace(/\/+$/, '');
+    const userUrl = `${baseUrl}/api/v1/user`;
+    const orgsUrl = `${baseUrl}/api/v1/user/orgs`;
+    const userCall = await fetchJson(fetcher, userUrl, { method: 'GET', headers });
+    if (userCall.networkError || !userCall.res) {
+      return failResult(502, 'Upstream Gitea probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!userCall.res.ok) {
+      const msg = providerErrorMessage(userCall.data, builder.secrets);
+      return failResult(
+        userCall.res.status,
+        `Provider rejected credential (HTTP ${userCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(userCall.res.status) }
+      );
+    }
+    const u = userCall.data;
+    if (!u || (typeof u.login !== 'string' && typeof u.username !== 'string' && typeof u.id !== 'number')) {
+      return failResult(502, 'Provider API returned an unexpected or unauthenticated response payload.', {
+        apiReachable: true,
+        statusCategory: 'api_failure',
+      });
+    }
+    const login = nonEmptyStr(u.login) || nonEmptyStr(u.username);
+    builder.setField('canonical_username', login, { endpoint: userUrl });
+    builder.setField('display_name', u.full_name || login, { endpoint: userUrl });
+    builder.setField('provider_account_id', idStr(u.id), { endpoint: userUrl });
+    builder.setField('account_name', login || idStr(u.id), { endpoint: userUrl });
+    if (!builder.setField('primary_email', u.email, { endpoint: userUrl })) {
+      builder.setUnavailable('primary_email', 'private_or_hidden', 'Gitea user email is hidden or not returned.', { endpoint: userUrl });
+    }
+    const orgsCall = await fetchJson(fetcher, orgsUrl, { method: 'GET', headers });
+    if (orgsCall.res?.ok && Array.isArray(orgsCall.data) && orgsCall.data.length > 0) {
+      builder.state.organizations = orgsCall.data.map((o) => ({
+        id: idStr(o.id),
+        name: nonEmptyStr(o.full_name) || nonEmptyStr(o.username) || nonEmptyStr(o.name),
+        slug: nonEmptyStr(o.username) || nonEmptyStr(o.name),
+      }));
+      builder.setField('organization_name', orgsCall.data[0].username || orgsCall.data[0].full_name, { endpoint: orgsUrl });
+    } else {
+      builder.setUnavailable('organization_name', 'unavailable', 'No Gitea organizations returned.', { endpoint: orgsUrl });
+    }
+    const verifiedIdentity = String(login || u.id);
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: userCall.res.status,
+      summary: `Verified Gitea user ${verifiedIdentity}`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5c. Buildkite
+  // -------------------------------------------------------------------------
+  if (provider === 'buildkite') {
+    const userUrl = 'https://api.buildkite.com/v2/user';
+    const orgsUrl = 'https://api.buildkite.com/v2/organizations';
+    const userCall = await fetchJson(fetcher, userUrl, { method: 'GET', headers });
+    if (userCall.networkError || !userCall.res) {
+      return failResult(502, 'Upstream Buildkite probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!userCall.res.ok) {
+      const msg = providerErrorMessage(userCall.data, builder.secrets);
+      return failResult(
+        userCall.res.status,
+        `Provider rejected credential (HTTP ${userCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(userCall.res.status) }
+      );
+    }
+    const u = userCall.data;
+    if (!u || (typeof u.id !== 'string' && typeof u.name !== 'string' && typeof u.email !== 'string')) {
+      return failResult(502, 'Provider API returned an unexpected or unauthenticated response payload.', {
+        apiReachable: true,
+        statusCategory: 'api_failure',
+      });
+    }
+    builder.setField('provider_account_id', idStr(u.id), { endpoint: userUrl });
+    builder.setField('display_name', u.name, { endpoint: userUrl });
+    builder.setField('primary_email', u.email, { endpoint: userUrl });
+    builder.setField('canonical_username', u.email || u.name || idStr(u.id), { endpoint: userUrl });
+    builder.setField('account_name', u.name || u.email || idStr(u.id), { endpoint: userUrl });
+
+    const orgsCall = await fetchJson(fetcher, orgsUrl, { method: 'GET', headers });
+    if (orgsCall.res?.ok && Array.isArray(orgsCall.data) && orgsCall.data.length > 0) {
+      builder.state.organizations = orgsCall.data.map((o) => ({
+        id: idStr(o.id),
+        name: nonEmptyStr(o.name) || nonEmptyStr(o.slug),
+        slug: nonEmptyStr(o.slug),
+      }));
+      builder.setField('organization_name', orgsCall.data[0].slug || orgsCall.data[0].name, { endpoint: orgsUrl });
+    } else {
+      builder.setUnavailable('organization_name', 'missing_scope', 'No Buildkite organizations returned (requires read_organizations scope).', {
+        endpoint: orgsUrl,
+        required_scope: 'read_organizations',
+        http_status: orgsCall.res?.status ?? null,
+      });
+    }
+    const verifiedIdentity = String(builder.state.organization_name || u.name || u.email || u.id);
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: userCall.res.status,
+      summary: `Verified Buildkite account ${verifiedIdentity}`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5d. Semaphore CI
+  // -------------------------------------------------------------------------
+  if (provider === 'semaphore') {
+    const orgSlug = String(meta.org_slug || meta.org || accountId || '').trim();
+    const baseUrl = String(
+      meta.base_url || (orgSlug ? `https://${orgSlug}.semaphoreci.com` : '')
+    ).replace(/\/+$/, '');
+    if (!baseUrl) {
+      return failResult(400, 'Semaphore identity probe requires metadata.org_slug or metadata.base_url (e.g. https://<org>.semaphoreci.com).', {
+        apiReachable: false,
+        statusCategory: 'unavailable',
+      });
+    }
+    const projectsUrl = `${baseUrl}/api/v1alpha/projects`;
+    const projCall = await fetchJson(fetcher, projectsUrl, { method: 'GET', headers });
+    if (projCall.networkError || !projCall.res) {
+      return failResult(502, 'Upstream Semaphore probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!projCall.res.ok) {
+      const msg = providerErrorMessage(projCall.data, builder.secrets);
+      return failResult(
+        projCall.res.status,
+        `Provider rejected credential (HTTP ${projCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(projCall.res.status) }
+      );
+    }
+    const derivedOrg = orgSlug || baseUrl.replace(/^https?:\/\//, '').split('.')[0];
+    const projects = Array.isArray(projCall.data) ? projCall.data : [];
+    const ownerId = idStr(projects[0]?.metadata?.owner_id);
+    builder.setField('organization_name', derivedOrg, { endpoint: projectsUrl });
+    builder.setField('account_name', derivedOrg, { endpoint: projectsUrl });
+    builder.setField('canonical_username', derivedOrg, { endpoint: projectsUrl });
+    if (ownerId) {
+      builder.setField('provider_account_id', ownerId, { endpoint: projectsUrl });
+    } else {
+      builder.setUnavailable('provider_account_id', 'unsupported', 'Semaphore /api/v1alpha/projects did not include owner_id.', { endpoint: projectsUrl });
+    }
+    builder.setUnavailable('primary_email', 'unsupported', 'Semaphore projects API does not expose user email.', { endpoint: projectsUrl });
+    builder.setUnavailable('display_name', 'unsupported', 'Semaphore projects API does not expose user display name.', { endpoint: projectsUrl });
+    const verifiedIdentity = String(derivedOrg);
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: projCall.res.status,
+      summary: `Verified Semaphore organization ${verifiedIdentity} (${projects.length} project${projects.length === 1 ? '' : 's'})`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5e. AppVeyor
+  // -------------------------------------------------------------------------
+  if (provider === 'appveyor') {
+    const projectsUrl = 'https://ci.appveyor.com/api/projects';
+    const projCall = await fetchJson(fetcher, projectsUrl, { method: 'GET', headers });
+    if (projCall.networkError || !projCall.res) {
+      return failResult(502, 'Upstream AppVeyor probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!projCall.res.ok) {
+      const msg = providerErrorMessage(projCall.data, builder.secrets);
+      return failResult(
+        projCall.res.status,
+        `Provider rejected credential (HTTP ${projCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(projCall.res.status) }
+      );
+    }
+    const projects = Array.isArray(projCall.data) ? projCall.data : [];
+    const first = projects[0] || {};
+    const acctName = nonEmptyStr(first.accountName) || nonEmptyStr(meta.account_name) || nonEmptyStr(accountId);
+    const acctId = idStr(first.accountId);
+    if (acctName) {
+      builder.setField('account_name', acctName, { endpoint: projectsUrl });
+      builder.setField('canonical_username', acctName, { endpoint: projectsUrl });
+      builder.setField('organization_name', acctName, { endpoint: projectsUrl });
+    } else {
+      builder.setUnavailable('account_name', 'unavailable', 'No AppVeyor projects returned to infer accountName.', { endpoint: projectsUrl });
+    }
+    if (acctId) {
+      builder.setField('provider_account_id', acctId, { endpoint: projectsUrl });
+    } else {
+      builder.setUnavailable('provider_account_id', 'unavailable', 'No AppVeyor accountId returned.', { endpoint: projectsUrl });
+    }
+    builder.setUnavailable('primary_email', 'unsupported', 'AppVeyor /api/projects does not expose user email.', { endpoint: projectsUrl });
+    builder.setUnavailable('display_name', 'unsupported', 'AppVeyor /api/projects does not expose display name.', { endpoint: projectsUrl });
+    const verifiedIdentity = String(acctName || acctId || alias);
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: projCall.res.status,
+      summary: `Verified AppVeyor account ${verifiedIdentity} (${projects.length} project${projects.length === 1 ? '' : 's'})`,
       checkedAt,
       apiReachable: true,
       authVerified: true,
