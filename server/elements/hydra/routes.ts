@@ -620,6 +620,8 @@ export async function runHydraCronTick(
   checkedDrives: number;
   triggeredDrives: number;
   results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }>;
+  b2Backup?: { ok: boolean; backedUp?: number; failed?: number; skipped?: string };
+  gitlabMirror?: { ok: boolean; status?: string; runId?: string; secretsDeleted?: boolean; error?: string };
 }> {
   const supabaseUrl = String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -674,9 +676,69 @@ export async function runHydraCronTick(
     }
   }
 
+  let b2Backup: { ok: boolean; backedUp?: number; failed?: number; skipped?: string } | undefined;
+  try {
+    const b2Account = String(env.HYDRA_CRON_B2_ACCOUNT || 'TODADJP').trim().toUpperCase();
+    const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
+    if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && b2Account) {
+      const b2Mod = (await import('../../../tools/atax-mcp/backblaze-backup-tools.mjs')) as Record<string, any>;
+      const backupGithubAccountToB2 = b2Mod.backupGithubAccountToB2;
+      const res = await backupGithubAccountToB2(
+        {
+          github_account: ghAccount,
+          b2_account: b2Account,
+          bucket_name: String(env.HYDRA_CRON_B2_BUCKET || 'atax-github-backups').trim(),
+          limit: Math.max(1, Math.min(10, Number(env.HYDRA_CRON_B2_BATCH_LIMIT || 5))),
+          skip_unchanged: true,
+        },
+        env,
+        null
+      );
+      b2Backup = {
+        ok: Boolean(res?.ok),
+        backedUp: Number(res?.counts?.backed_up ?? 0),
+        failed: Number(res?.counts?.failed ?? 0),
+      };
+    }
+  } catch (err) {
+    b2Backup = { ok: false, skipped: err instanceof Error ? err.message.slice(0, 120) : 'b2_tick_error' };
+  }
+
+  let gitlabMirror: { ok: boolean; status?: string; runId?: string; secretsDeleted?: boolean; error?: string } | undefined;
+  try {
+    const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
+    const glAccount = String(env.HYDRA_CRON_GITLAB_ACCOUNT || 'TODADJP').trim().toUpperCase();
+    if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && glAccount) {
+      const hydraMod = (await import('../../../tools/atax-mcp/elements/hydra-tools.mjs')) as Record<string, any>;
+      const runHydraGitLabMirrorDispatch = hydraMod.runHydraGitLabMirrorDispatch;
+      const mRes = await runHydraGitLabMirrorDispatch(
+        {
+          github_account: ghAccount,
+          gitlab_account: glAccount,
+          workflow_repository: String(env.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX').trim(),
+          max_repos: Math.max(1, Math.min(200, Number(env.HYDRA_CRON_GITLAB_MIRROR_MAX_REPOS || 50))),
+          interval_hours: Math.max(1, Math.min(168, Number(env.HYDRA_CRON_GITLAB_MIRROR_INTERVAL_HOURS || 20))),
+        },
+        env,
+        null
+      );
+      gitlabMirror = {
+        ok: Boolean(mRes?.ok),
+        ...(mRes?.status ? { status: String(mRes.status) } : {}),
+        ...(mRes?.runId ? { runId: String(mRes.runId) } : {}),
+        ...(typeof mRes?.secretsDeleted === 'boolean' ? { secretsDeleted: mRes.secretsDeleted } : {}),
+        ...(mRes?.error ? { error: String(mRes.error).slice(0, 120) } : {}),
+      };
+    }
+  } catch (err) {
+    gitlabMirror = { ok: false, error: err instanceof Error ? err.message.slice(0, 120) : 'gitlab_mirror_tick_error' };
+  }
+
   return {
     checkedDrives: drives.length,
     triggeredDrives,
     results,
+    ...(b2Backup ? { b2Backup } : {}),
+    ...(gitlabMirror ? { gitlabMirror } : {}),
   };
 }
