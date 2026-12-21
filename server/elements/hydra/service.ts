@@ -63,6 +63,7 @@ import {
 import {
   HydraMultiLaneOnboardingEngine,
   InMemoryHydraMultiLaneStore,
+  SupabaseHydraMultiLaneStore,
   type HydraAccountLifecycleEventInput,
   type HydraLaneTileSummary,
   type HydraMultiLaneStore,
@@ -549,6 +550,10 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         : (input, init) => fetchImpl(input, init);
   }
 
+  createMultiLaneStore(): SupabaseHydraMultiLaneStore {
+    return new SupabaseHydraMultiLaneStore(this.baseUrl, this.serviceKey, this.fetchImpl);
+  }
+
   private async request<T>(
     table: string,
     {
@@ -677,6 +682,12 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
         capacity_status: shard.capacityStatus,
         capacity_measured_at: shard.capacityMeasuredAt,
         priority: shard.priority,
+        lane_key: shard.laneKey ?? (shard.role === 'primary' ? 'primary' : shard.role === 'physical_mirror' ? 'mirror_2' : 'mirror_1'),
+        onboarding_status: shard.onboardingStatus ?? 'manual',
+        onboarding_reason: shard.onboardingReason ?? null,
+        adapter_supported: shard.adapterSupported ?? false,
+        last_verified_at: shard.lastVerifiedAt ?? null,
+        failure_domain_key: shard.failureDomainKey ?? null,
         metadata: shard.metadata,
         created_at: shard.createdAt,
         updated_at: shard.updatedAt,
@@ -1007,6 +1018,11 @@ function mapLayoutRow(r: Record<string, any>): HydraLayoutRecord {
 }
 
 function mapShardRow(r: Record<string, any>): HydraShardRecord {
+  const missingCloudCredential =
+    r.category !== 'physical' && (!r.credential_ref || !r.account_alias);
+  const rawHealth = r.health_status;
+  const effectiveHealth =
+    missingCloudCredential && rawHealth === 'healthy' ? 'degraded' : rawHealth;
   return {
     shardId: r.shard_id,
     driveId: r.drive_id,
@@ -1024,13 +1040,19 @@ function mapShardRow(r: Record<string, any>): HydraShardRecord {
     basePath: r.base_path || '',
     enabled: Boolean(r.enabled),
     writable: Boolean(r.writable),
-    healthStatus: r.health_status,
+    healthStatus: effectiveHealth,
     quotaTotalBytes: r.quota_total_bytes !== null && r.quota_total_bytes !== undefined ? Number(r.quota_total_bytes) : null,
     quotaUsedBytes: r.quota_used_bytes !== null && r.quota_used_bytes !== undefined ? Number(r.quota_used_bytes) : null,
     quotaAvailableBytes: r.quota_available_bytes !== null && r.quota_available_bytes !== undefined ? Number(r.quota_available_bytes) : null,
     capacityStatus: r.capacity_status,
     capacityMeasuredAt: r.capacity_measured_at ?? null,
     priority: Number(r.priority ?? 100),
+    laneKey: r.lane_key ?? (r.role === 'primary' ? 'primary' : r.role === 'physical_mirror' ? 'mirror_2' : 'mirror_1'),
+    onboardingStatus: r.onboarding_status ?? 'manual',
+    onboardingReason: r.onboarding_reason ?? null,
+    adapterSupported: typeof r.adapter_supported === 'boolean' ? r.adapter_supported : undefined,
+    lastVerifiedAt: r.last_verified_at ?? null,
+    failureDomainKey: r.failure_domain_key ?? null,
     metadata: r.metadata || {},
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -1242,7 +1264,10 @@ export class HydraService {
         adapters: this.adapters,
         nowFn: () => this.nowFn(),
       },
-      options.multiLaneStore || new InMemoryHydraMultiLaneStore()
+      options.multiLaneStore ||
+        (this.store instanceof SupabaseHydraStore
+          ? this.store.createMultiLaneStore()
+          : new InMemoryHydraMultiLaneStore())
     );
   }
 
