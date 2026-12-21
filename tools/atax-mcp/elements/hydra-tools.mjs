@@ -110,6 +110,9 @@ function resolveOwnerSubject(ctx, args) {
 }
 
 function mapShardRow(row) {
+  const credentialBound = row.category === 'physical' ? true : Boolean(row.credential_ref && row.account_alias);
+  const effectiveHealth =
+    !credentialBound && row.health_status === 'healthy' ? 'degraded' : row.health_status;
   return {
     shardId: row.shard_id,
     driveId: row.drive_id,
@@ -122,18 +125,25 @@ function mapShardRow(row) {
     accountAlias: row.account_alias ?? null,
     providerAccountId: row.provider_account_id ?? null,
     credentialRef: row.credential_ref ?? null,
+    credentialBound,
     workerId: row.worker_id ?? null,
     targetNamespace: row.target_namespace,
     basePath: row.base_path || '',
     enabled: Boolean(row.enabled),
     writable: Boolean(row.writable),
-    healthStatus: row.health_status,
+    healthStatus: effectiveHealth,
     quotaTotalBytes: row.quota_total_bytes ?? null,
     quotaUsedBytes: row.quota_used_bytes ?? null,
     quotaAvailableBytes: row.quota_available_bytes ?? null,
     capacityStatus: row.capacity_status,
     capacityMeasuredAt: row.capacity_measured_at ?? null,
     priority: Number(row.priority ?? 100),
+    laneKey: row.lane_key ?? (row.role === 'primary' ? 'primary' : row.role === 'physical_mirror' ? 'mirror_2' : 'mirror_1'),
+    onboardingStatus: row.onboarding_status ?? 'manual',
+    onboardingReason: row.onboarding_reason ?? null,
+    adapterSupported: typeof row.adapter_supported === 'boolean' ? row.adapter_supported : null,
+    lastVerifiedAt: row.last_verified_at ?? null,
+    failureDomainKey: row.failure_domain_key ?? null,
     metadata: row.metadata || {},
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -697,6 +707,65 @@ async function hydraOverview(args, db, principal, rawCtx) {
     connectedStorageAccounts = [];
   }
 
+  let lanes = [];
+  let routingPolicies = [];
+  let lanePlacementSummary = { total: 0, aligned: 0, pendingBackfill: 0, degraded: 0, unprotected: 0 };
+  if (drive?.drive_id) {
+    try {
+      const [laneRows, policyRows, placementRows] = await Promise.all([
+        supabaseRest(ctx, `hydra_lanes?drive_id=eq.${encodeURIComponent(drive.drive_id)}&order=lane_index.asc,lane_key.asc`).catch(() => []),
+        supabaseRest(ctx, `hydra_routing_policies?drive_id=eq.${encodeURIComponent(drive.drive_id)}&order=priority.asc,category.asc`).catch(() => []),
+        supabaseRest(ctx, `hydra_asset_lane_placements?drive_id=eq.${encodeURIComponent(drive.drive_id)}&select=lane_key,placement_state,verified_at`).catch(() => []),
+      ]);
+      if (Array.isArray(laneRows)) {
+        lanes = laneRows.map((l) => ({
+          laneId: l.lane_id,
+          laneKey: l.lane_key,
+          laneRole: l.lane_role,
+          laneIndex: Number(l.lane_index ?? 0),
+          label: l.label,
+          required: Boolean(l.required),
+          enabled: Boolean(l.enabled),
+          healthStatus: l.health_status,
+          lastVerifiedAt: l.last_verified_at ?? null,
+        }));
+      }
+      if (Array.isArray(policyRows)) {
+        routingPolicies = policyRows.map((p) => ({
+          policyId: p.policy_id,
+          category: p.category,
+          laneKey: p.lane_key,
+          preferredProviders: Array.isArray(p.preferred_providers) ? p.preferred_providers : [],
+          allowedProviders: Array.isArray(p.allowed_providers) ? p.allowed_providers : [],
+          requiredReplicaCoverage: Number(p.required_replica_coverage ?? 1),
+          autoOnboard: Boolean(p.auto_onboard),
+          autoBackfill: Boolean(p.auto_backfill),
+        }));
+      }
+      if (Array.isArray(placementRows)) {
+        lanePlacementSummary = {
+          total: placementRows.length,
+          aligned: placementRows.filter((p) => p.placement_state === 'aligned').length,
+          pendingBackfill: placementRows.filter((p) => p.placement_state === 'pending_backfill').length,
+          degraded: placementRows.filter((p) => p.placement_state === 'degraded').length,
+          unprotected: placementRows.filter((p) => p.placement_state === 'unprotected').length,
+        };
+      }
+    } catch {
+      // Multi-lane tables may not be migrated yet in older environments
+    }
+  }
+
+  const shardHealthWarnings = shards
+    .filter((s) => !s.credentialBound)
+    .map((s) => ({
+      shardId: s.shardId,
+      provider: s.provider,
+      role: s.role,
+      code: 'MISSING_CREDENTIAL_BINDING',
+      message: `Shard "${s.shardId}" (${s.provider}) is missing a verified Vault account alias or credential reference.`,
+    }));
+
   return {
     ok: true,
     operation: 'hydra_overview',
@@ -712,6 +781,10 @@ async function hydraOverview(args, db, principal, rawCtx) {
       : null,
     categories: HYDRA_CATEGORIES,
     shards,
+    lanes,
+    routingPolicies,
+    lanePlacementSummary,
+    shardHealthWarnings,
     independence,
     mandatoryPolicy,
     autoBackup: HYDRA_AUTO_BACKUP_POLICY,
@@ -1375,6 +1448,66 @@ async function hydraSync(args, db, principal, rawCtx) {
             updated_at: verifiedAt,
           },
         });
+        await supabaseRest(ctx, 'hydra_replications', {
+          method: 'POST',
+          body: {
+            replication_id: `hrep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+            drive_id: drive.drive_id,
+            asset_id: asset.asset_id,
+            owner_subject: owner,
+            source_shard_id: primaryShard.shardId,
+            target_shard_id: mirrorShard.shardId,
+            operation: 'sync',
+            status: 'verified',
+            expected_checksum: primaryData.sha256,
+            verified_checksum: rep.sha256,
+            verified_size_bytes: primaryData.sizeBytes,
+            attempt_count: 1,
+            max_attempts: 3,
+            idempotency_key: `${runId}:${asset.asset_id}:sync`,
+            started_at: startedAt,
+            completed_at: verifiedAt,
+            created_at: verifiedAt,
+            updated_at: verifiedAt,
+          },
+        }).catch(() => {});
+        const mirrorLaneKey = mirrorShard.laneKey || 'mirror_1';
+        await supabaseRest(ctx, 'hydra_asset_lane_placements?on_conflict=drive_id,asset_id,lane_key', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: [
+            {
+              placement_id: `hplc_${asset.asset_id}_primary`,
+              drive_id: drive.drive_id,
+              asset_id: asset.asset_id,
+              owner_subject: owner,
+              lane_key: 'primary',
+              desired_shard_id: primaryShard.shardId,
+              observed_shard_id: primaryShard.shardId,
+              observed_object_key: asset.primary_object_key,
+              observed_sha256: primaryData.sha256,
+              observed_size_bytes: primaryData.sizeBytes,
+              verified_at: verifiedAt,
+              placement_state: 'aligned',
+              updated_at: verifiedAt,
+            },
+            {
+              placement_id: `hplc_${asset.asset_id}_${mirrorLaneKey}`,
+              drive_id: drive.drive_id,
+              asset_id: asset.asset_id,
+              owner_subject: owner,
+              lane_key: mirrorLaneKey,
+              desired_shard_id: mirrorShard.shardId,
+              observed_shard_id: mirrorShard.shardId,
+              observed_object_key: rep.objectKey,
+              observed_sha256: rep.sha256,
+              observed_size_bytes: primaryData.sizeBytes,
+              verified_at: verifiedAt,
+              placement_state: 'aligned',
+              updated_at: verifiedAt,
+            },
+          ],
+        }).catch(() => {});
       } else {
         assetsVerified += 1;
         if (asset.protection_status !== 'protected' || !asset.mirror_verified_at) {
@@ -1389,19 +1522,112 @@ async function hydraSync(args, db, principal, rawCtx) {
             },
           });
         }
+        await supabaseRest(ctx, 'hydra_replications', {
+          method: 'POST',
+          body: {
+            replication_id: `hrep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+            drive_id: drive.drive_id,
+            asset_id: asset.asset_id,
+            owner_subject: owner,
+            source_shard_id: primaryShard.shardId,
+            target_shard_id: mirrorShard.shardId,
+            operation: 'verify',
+            status: 'verified',
+            expected_checksum: primaryData.sha256,
+            verified_checksum: primaryData.sha256,
+            verified_size_bytes: primaryData.sizeBytes,
+            attempt_count: 1,
+            max_attempts: 3,
+            idempotency_key: `${runId}:${asset.asset_id}:verify`,
+            started_at: startedAt,
+            completed_at: verifiedAt,
+            created_at: verifiedAt,
+            updated_at: verifiedAt,
+          },
+        }).catch(() => {});
+        const mirrorLaneKey = mirrorShard.laneKey || 'mirror_1';
+        await supabaseRest(ctx, 'hydra_asset_lane_placements?on_conflict=drive_id,asset_id,lane_key', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: [
+            {
+              placement_id: `hplc_${asset.asset_id}_primary`,
+              drive_id: drive.drive_id,
+              asset_id: asset.asset_id,
+              owner_subject: owner,
+              lane_key: 'primary',
+              desired_shard_id: primaryShard.shardId,
+              observed_shard_id: primaryShard.shardId,
+              observed_object_key: asset.primary_object_key,
+              observed_sha256: primaryData.sha256,
+              observed_size_bytes: primaryData.sizeBytes,
+              verified_at: verifiedAt,
+              placement_state: 'aligned',
+              updated_at: verifiedAt,
+            },
+            {
+              placement_id: `hplc_${asset.asset_id}_${mirrorLaneKey}`,
+              drive_id: drive.drive_id,
+              asset_id: asset.asset_id,
+              owner_subject: owner,
+              lane_key: mirrorLaneKey,
+              desired_shard_id: mirrorShard.shardId,
+              observed_shard_id: mirrorShard.shardId,
+              observed_object_key: mirrorObjectKey,
+              observed_sha256: primaryData.sha256,
+              observed_size_bytes: primaryData.sizeBytes,
+              verified_at: verifiedAt,
+              placement_state: 'aligned',
+              updated_at: verifiedAt,
+            },
+          ],
+        }).catch(() => {});
       }
     } catch (err) {
       assetsFailed += 1;
+      const errMsg = sanitizeTransportError(err);
       failures.push({
         assetId: asset.asset_id,
         logicalPath: asset.logical_path,
-        error: sanitizeTransportError(err),
+        error: errMsg,
       });
+      await supabaseRest(ctx, 'hydra_replications', {
+        method: 'POST',
+        body: {
+          replication_id: `hrep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+          drive_id: drive.drive_id,
+          asset_id: asset.asset_id,
+          owner_subject: owner,
+          source_shard_id: primaryShard.shardId,
+          target_shard_id: mirrorShard.shardId,
+          operation: 'sync',
+          status: 'failed',
+          attempt_count: 1,
+          max_attempts: 3,
+          idempotency_key: `${runId}:${asset.asset_id}:failed`,
+          error_code: 'SYNC_FAILED',
+          error_message: errMsg.slice(0, 500),
+          started_at: startedAt,
+          completed_at: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      }).catch(() => {});
     }
   }
 
   const completedAt = new Date().toISOString();
-  const status = assetsFailed === 0 ? 'completed' : 'degraded';
+  const status =
+    assetsFailed === 0
+      ? 'completed'
+      : assetsReplicated > 0 || assetsVerified > 0
+        ? 'completed_with_warnings'
+        : 'failed';
+  const intervalMinutes = Math.max(15, Number(drive.sync_interval_minutes || 1440));
+  const nextSyncAt =
+    drive.sync_schedule_mode && drive.sync_schedule_mode !== 'manual'
+      ? new Date(Date.now() + intervalMinutes * 60_000).toISOString()
+      : drive.next_sync_at || null;
   await supabaseRest(ctx, 'hydra_sync_runs', {
     method: 'POST',
     body: {
@@ -1412,10 +1638,12 @@ async function hydraSync(args, db, principal, rawCtx) {
       status,
       lease_id: `lease_${runId}`,
       assets_scanned: assetsScanned,
+      assets_synced: assetsReplicated,
       assets_replicated: assetsReplicated,
       assets_verified: assetsVerified,
       assets_failed: assetsFailed,
       bytes_transferred: bytesTransferred,
+      provider_independence_verified: primaryShards.length > 0 && mirrorShards.length > 0,
       started_at: startedAt,
       completed_at: completedAt,
       updated_at: completedAt,
@@ -1425,6 +1653,8 @@ async function hydraSync(args, db, principal, rawCtx) {
     method: 'PATCH',
     body: {
       last_sync_at: completedAt,
+      last_verified_at: assetsFailed === 0 ? completedAt : drive.last_verified_at || null,
+      next_sync_at: nextSyncAt,
       status: assetsFailed === 0 ? 'healthy' : 'degraded',
       updated_at: completedAt,
     },
