@@ -41,7 +41,7 @@ export const READINESS_STATUSES = Object.freeze([
 export const DEFAULT_READINESS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 const NON_CHAT_MODEL_PATTERN =
-  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
+  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|image-preview|-image(?:\b|-)|computer-use|antigravity|native-audio|robotics|deep-research|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
 
 const DEFAULT_MAX_MODELS_PER_PROVIDER = 12;
 const DEFAULT_SINGLE_PROVIDER_MAX_MODELS = 25;
@@ -671,7 +671,7 @@ export async function discoverLiveProviderModels({
         metadata: {
           ...(account.metadata || {}),
           ...(account.accountId ? { accountId: account.accountId } : {}),
-          ...(account.binding ? { binding: true } : {}),
+          ...(account.binding || account.source === 'workers_ai_binding' ? { binding: true } : {}),
         },
         timeoutMs,
         traceId: effectiveTraceId,
@@ -907,7 +907,7 @@ export async function runModelReadinessTest({
           metadata: {
             ...(account.metadata || {}),
             ...(account.accountId ? { accountId: account.accountId } : {}),
-            ...(account.binding ? { binding: true } : {}),
+            ...(account.binding || account.source === 'workers_ai_binding' ? { binding: true } : {}),
           },
           timeoutMs,
           traceId: effectiveTraceId,
@@ -1067,6 +1067,38 @@ export async function runModelReadinessTest({
             skippedNonChatCount += 1;
           }
         }
+        if (candidateRows.length === 0 && account.source === 'workers_ai_binding' && !normalizedModelFilter) {
+          for (const [otherKey, otherDisc] of discoveryByAccountKey.entries()) {
+            if (!otherKey.startsWith(`${pid}:`) || otherDisc?.catalogueStatus !== 'available') continue;
+            for (const dm of otherDisc.chatCapableModels || []) {
+              candidateRows.push({
+                model_id: dm.canonicalModelId,
+                provider_id: pid,
+                runtime_model_id: dm.runtimeModelId,
+                display_name: dm.displayName,
+                capabilities: dm.capabilities,
+                enabled: true,
+                provider_model_metadata: {},
+                _synthetic: true,
+                _discoverySource: 'sibling_account_catalogue',
+              });
+            }
+            if (candidateRows.length > 0) break;
+          }
+          if (candidateRows.length === 0 && specDefault) {
+            candidateRows.push({
+              model_id: `${pid}/${specDefault}`,
+              provider_id: pid,
+              runtime_model_id: specDefault,
+              display_name: specDefault,
+              capabilities: ['chat'],
+              enabled: true,
+              provider_model_metadata: {},
+              _synthetic: true,
+              _discoverySource: 'workers_ai_binding_probe',
+            });
+          }
+        }
         if (normalizedModelFilter && !candidateRows.some((r) => matchesModelFilter(r, normalizedModelFilter))) {
           const rawRuntime = normalizedModelFilter.startsWith(`${pid}/`)
             ? normalizedModelFilter.slice(pid.length + 1)
@@ -1145,10 +1177,28 @@ export async function runModelReadinessTest({
         candidateRows = candidateRows.filter((r) => matchesModelFilter(r, normalizedModelFilter));
       }
 
+      const rankCandidateForProbe = (row) => {
+        const rid = String(row?.runtime_model_id || '').trim().toLowerCase();
+        if (rid && rid === String(specDefault || '').trim().toLowerCase()) return 0;
+        if (pid === 'google') {
+          if (rid.startsWith('gemini-3.5-')) return 1;
+          if (rid.startsWith('gemini-3-') || rid.startsWith('gemini-3.')) return 2;
+          if (rid.startsWith('gemini-2.5-pro')) return 3;
+          if (rid.startsWith('gemma-')) return 4;
+          if (rid.startsWith('gemini-2.5-flash') || rid.includes('-preview') || rid.includes('-exp')) return 8;
+          return 5;
+        }
+        if (pid === 'openrouter') {
+          if (rid === 'openrouter/free') return 1;
+          if (rid.endsWith(':free')) return 2;
+          return 5;
+        }
+        return 5;
+      };
       candidateRows.sort((a, b) => {
-        const aDef = String(a.runtime_model_id || '') === specDefault ? 1 : 0;
-        const bDef = String(b.runtime_model_id || '') === specDefault ? 1 : 0;
-        if (bDef !== aDef) return bDef - aDef;
+        const aRank = rankCandidateForProbe(a);
+        const bRank = rankCandidateForProbe(b);
+        if (aRank !== bRank) return aRank - bRank;
         return String(a.model_id || '').localeCompare(String(b.model_id || ''));
       });
 
@@ -1292,10 +1342,11 @@ export async function runModelReadinessTest({
               prompt: buildReadinessPrompt(runtimeModelId),
               model: runtimeModelId,
               temperature: 0,
-              maxTokens: 64,
+              maxTokens: 256,
               timeoutMs,
             },
-            fetcher
+            fetcher,
+            env
           );
           const latencyMs = Math.max(1, Date.now() - startedAt);
           const replyText = typeof reply?.text === 'string' ? reply.text : '';

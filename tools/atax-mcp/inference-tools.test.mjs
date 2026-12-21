@@ -162,7 +162,7 @@ test('Cloudflare Workers AI native binding is available without an API token',as
   assert.equal(out.providerId,'cloudflare');
   assert.equal(out.text,'Workers AI binding ok');
   assert.equal(calls.length,1);
-  assert.equal(calls[0].model,'@cf/zai-org/glm-4.7-flash');
+  assert.equal(calls[0].model,'@cf/meta/llama-3.3-70b-instruct-fp8-fast');
   assert.equal(out.quotaUnit,'neurons');
   assert.equal(out.quotaUsage,null);
   resetAccountUsage();
@@ -222,5 +222,64 @@ test('Cloudflare inference reuses the canonical provider-account vault and gatew
   assert.equal(request.headers.authorization,'Bearer cf-unified-secret');
   assert.equal(request.headers['cf-aig-gateway-id'],'atax-gateway');
   assert.equal(JSON.stringify(out).includes('cf-unified-secret'),false);
+  resetAccountUsage();
+});
+
+test('atax_inference_execute fails over across providers on HTTP 402, 404, and empty completions, and cools down 402 accounts',async()=>{
+  resetAccountUsage();
+  const env={
+    MCP_SHARED_SUBJECT:'owner',
+    MCP_SHARED_TOKEN_SHA256:'test-hash',
+    AI_KEY_cerebras__TODADJP:'cerebras-test-placeholder',
+    AI_KEY_groq__PRIMARY:'groq-test-placeholder',
+  };
+  const seenUrls=[];
+  const fetcher=async(url)=>{
+    seenUrls.push(url);
+    if(url.includes('api.cerebras.ai')){
+      return new Response(JSON.stringify({error:{message:'Payment required'}}),{status:402});
+    }
+    return Response.json({choices:[{message:{content:'Failover succeeded'}}]});
+  };
+  const out=await findTool('atax_inference_execute').invoke({
+    prompt:'Reply OK',
+  },null,owner,{env,fetcher});
+  assert.equal(out.providerId,'groq');
+  assert.equal(out.text,'Failover succeeded');
+  assert.ok(seenUrls.some(u=>u.includes('api.cerebras.ai')));
+  assert.ok(out.failoverChain.includes('cerebras:TODADJP:failed'));
+  assert.ok(getAccountUsage('cerebras','TODADJP').cooldownUntil>Date.now());
+
+  // Subsequent auto-routed call should skip cooled-down Cerebras completely
+  seenUrls.length=0;
+  const out2=await findTool('atax_inference_execute').invoke({
+    prompt:'Second call',
+  },null,owner,{env,fetcher});
+  assert.equal(out2.providerId,'groq');
+  assert.equal(seenUrls.some(u=>u.includes('api.cerebras.ai')),false);
+  resetAccountUsage();
+});
+
+test('reasoning models enforce a 256-token floor when called with low maxTokens',async()=>{
+  resetAccountUsage();
+  const env={
+    ...baseEnv,
+    CLOUDFLARE_ACCOUNT_ID:'cf-account-123',
+    AI_KEY_cloudflare__PRIMARY:'cf-test-placeholder',
+  };
+  let body=null;
+  const fetcher=async(_url,init)=>{
+    body=JSON.parse(init.body);
+    return Response.json({choices:[{message:{content:'OK'}}]});
+  };
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'cloudflare',
+    alias:'PRIMARY',
+    model:'@cf/zai-org/glm-4.7-flash',
+    maxTokens:32,
+    prompt:'Reply OK',
+  },null,owner,{env,fetcher});
+  assert.equal(out.text,'OK');
+  assert.equal(body.max_tokens,256);
   resetAccountUsage();
 });

@@ -3,6 +3,7 @@ import { discoverWorkSocketsProjection } from './node-orchestrator.mjs';
 import { isOwnerPrincipal, buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accounts.mjs';
 import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
+  DEFAULT_ACCOUNT_BLOCK_COOLDOWN_MS,
   getAccountUsage,
   recordAccountUsage,
 } from './resource-telemetry.mjs';
@@ -16,11 +17,23 @@ const AI_PREFIX = 'AI_KEY_';
 const AI_JSON = 'AI_INFERENCE_ACCOUNTS_JSON';
 const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
 const MODEL_ID = /^[@A-Za-z0-9._:/-]{1,128}$/;
+const REASONING_MODEL_PATTERN = /(glm-4\.7|deepseek-r1|qwq|gpt-oss|\bo[134](?:-|$)|thinking|reasoner)/i;
+const MIN_REASONING_MAX_TOKENS = 256;
+
+function effectiveMaxTokensForModel(modelId, maxTokens) {
+  if (maxTokens === undefined || maxTokens === null) return undefined;
+  const numeric = Number(maxTokens);
+  if (!Number.isFinite(numeric)) return maxTokens;
+  if (REASONING_MODEL_PATTERN.test(String(modelId || '')) && numeric < MIN_REASONING_MAX_TOKENS) {
+    return MIN_REASONING_MAX_TOKENS;
+  }
+  return numeric;
+}
 
 export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   cloudflare: {
     name: 'Cloudflare Workers AI',
-    defaultModel: '@cf/zai-org/glm-4.7-flash',
+    defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     apiKeyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai',
     format: 'cloudflare',
     isFreeTier: true,
@@ -30,7 +43,7 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   },
   google: {
     name: 'Google AI Studio',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     apiKeyUrl: 'https://aistudio.google.com/apikey',
     format: 'google',
     isFreeTier: true,
@@ -69,7 +82,7 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   },
   openrouter: {
     name: 'OpenRouter',
-    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    defaultModel: 'openrouter/free',
     url: 'https://openrouter.ai/api/v1/chat/completions',
     apiKeyUrl: 'https://openrouter.ai/keys',
     format: 'openai',
@@ -168,6 +181,7 @@ export function configuredInferenceAccounts(env, providerId, principal = null) {
       weight: 1,
       remainingFraction: null,
       enabled: true,
+      binding: true,
       source: 'workers_ai_binding',
     });
   }
@@ -503,6 +517,7 @@ export async function callInferenceProvider(
   if (!MODEL_ID.test(targetModel)) throw new Error('Invalid model identifier');
 
   const toolDefs = Array.isArray(tools) && tools.length > 0 ? tools : null;
+  const resolvedMaxTokens = effectiveMaxTokensForModel(targetModel, maxTokens);
 
   if (spec.format === 'cloudflare' && candidate.source === 'workers_ai_binding') {
     if (typeof env?.AI?.run !== 'function') throw new Error('Cloudflare Workers AI binding is unavailable.');
@@ -510,7 +525,7 @@ export async function callInferenceProvider(
     const cfPayload = {
       messages: cfMessages,
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(resolvedMaxTokens !== undefined ? { max_tokens: resolvedMaxTokens } : {}),
       ...(toolDefs
         ? {
             tools: toolDefs.map((t) => ({
@@ -534,7 +549,7 @@ export async function callInferenceProvider(
       ? result
       : String(result?.response ?? result?.result?.response ?? result?.choices?.[0]?.message?.content ?? result?.generated_text ?? '').trim();
     const toolCalls = extractOpenAiToolCalls(result?.tool_calls || result?.choices?.[0]?.message?.tool_calls);
-    if (!text && toolCalls.length === 0) throw new Error('Cloudflare Workers AI binding returned an empty completion.');
+    if (!text && toolCalls.length === 0) throw Object.assign(new Error('Cloudflare Workers AI binding returned an empty completion.'), { emptyCompletion: true, retryable: true });
 
     const reportedNeurons = Number.isFinite(result?.usage?.neurons) ? result.usage.neurons : null;
     return {
@@ -582,7 +597,7 @@ export async function callInferenceProvider(
       model: targetModel,
       messages: buildOpenAiMessages(messages, system, prompt),
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(resolvedMaxTokens !== undefined ? { max_tokens: resolvedMaxTokens } : {}),
       ...(toolDefs
         ? {
             tools: toolDefs.map((t) => ({
@@ -648,7 +663,7 @@ export async function callInferenceProvider(
       model: targetModel,
       messages: buildOpenAiMessages(messages, system, prompt),
       ...(temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(resolvedMaxTokens !== undefined ? { max_tokens: resolvedMaxTokens } : {}),
       ...(toolDefs
         ? {
             tools: toolDefs.map((t) => ({
@@ -747,7 +762,7 @@ export async function callInferenceProvider(
     inputTokens = Number.isFinite(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
     outputTokens = Number.isFinite(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
   }
-  if (!text && toolCalls.length === 0) throw new Error('Inference provider returned empty completion');
+  if (!text && toolCalls.length === 0) throw Object.assign(new Error('Inference provider returned empty completion'), { emptyCompletion: true, retryable: true });
 
   const cloudflareQuotaFields = spec.format === 'cloudflare'
     ? {
@@ -871,8 +886,15 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
           },
         };
       } catch (err) {
-        const rateLimited = Boolean(err?.rateLimited || err?.status === 429);
-        recordAccountUsage(candidate.providerId, candidate.alias, { ok: false, rateLimited });
+        const errStatus = Number(err?.status ?? err?.httpStatus ?? 0);
+        const rateLimited = Boolean(err?.rateLimited || errStatus === 429);
+        const accountBlocked = errStatus === 401 || errStatus === 402 || errStatus === 403;
+        recordAccountUsage(candidate.providerId, candidate.alias, {
+          ok: false,
+          rateLimited,
+          cooldown: rateLimited || accountBlocked,
+          ...(accountBlocked && !rateLimited ? { cooldownMs: DEFAULT_ACCOUNT_BLOCK_COOLDOWN_MS } : {}),
+        });
         await recordInferenceCapacity(db, {
           providerId: candidate.providerId,
           alias: candidate.alias,
@@ -886,6 +908,22 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
         }, triggerId, workerId, args.capacityModelId || null);
         failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
         lastError = err;
+        if (
+          candidates.length > 1 &&
+          !(requestedProvider && requestedAlias) &&
+          err &&
+          typeof err === 'object' &&
+          (rateLimited ||
+            accountBlocked ||
+            errStatus === 404 ||
+            errStatus === 408 ||
+            errStatus >= 500 ||
+            err.emptyCompletion === true ||
+            errStatus === 0 ||
+            (!requestedProvider && errStatus === 400))
+        ) {
+          err.retryable = true;
+        }
         throw err;
       }
     },

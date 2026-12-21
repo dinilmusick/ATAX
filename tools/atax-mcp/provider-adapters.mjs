@@ -2733,7 +2733,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
 
 
 const NON_CHAT_CATALOGUE_PATTERN =
-  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
+  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|image-preview|-image(?:\b|-)|computer-use|antigravity|native-audio|robotics|deep-research|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
 
 const INFERENCE_CATALOGUE_ENDPOINTS = Object.freeze({
   google: 'https://generativelanguage.googleapis.com/v1beta/models',
@@ -3202,7 +3202,7 @@ export async function listInferenceModels(
     const pricingPrompt = item?.pricing?.prompt;
     const pricingCompletion = item?.pricing?.completion;
     const isFree = normalizedProvider === 'openrouter'
-      ? (runtimeModelId.endsWith(':free') || (String(pricingPrompt) === '0' && String(pricingCompletion) === '0'))
+      ? (runtimeModelId === 'openrouter/free' || runtimeModelId.endsWith(':free') || (String(pricingPrompt) === '0' && String(pricingCompletion) === '0'))
       : undefined;
 
     models.push({
