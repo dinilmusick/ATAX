@@ -57,6 +57,14 @@ import {
   executeWeightedInference,
 } from './inference-tools.mjs';
 import { isOwnerPrincipal } from './provider-accounts.mjs';
+import {
+  DEFAULT_READINESS_TTL_MS,
+  discoverLiveProviderModels,
+  runModelReadinessTest,
+  extractModelReadiness,
+  classifyProviderFailure,
+  sanitizeDiagnosticText,
+} from './model-readiness.mjs';
 
 export class NeuraWorkflowError extends Error {
   constructor(code, message, details = null) {
@@ -295,10 +303,13 @@ export async function executeNeuraBrainContextNode(node, ctx = {}) {
   const startMs = Date.now();
   const input = ctx.input && typeof ctx.input === 'object' ? ctx.input : {};
   const merged = {
-    ...node,
     ...input,
+    ...node,
+    ...(input && typeof input === 'object' ? input : {}),
     id: node?.id || input?.id || 'neura_brain_context',
     kind: NEURA_BRAIN_CONTEXT_NODE_KIND,
+    ...(node?.operation ? { operation: node.operation } : {}),
+    ...(node?.selectionMode ? { selectionMode: node.selectionMode } : {}),
   };
   const validation = validateNeuraBrainContextNode(merged);
   if (!validation.valid) {
@@ -502,10 +513,13 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
   const startMs = Date.now();
   const input = ctx.input && typeof ctx.input === 'object' ? ctx.input : {};
   const merged = {
-    ...node,
     ...input,
+    ...node,
+    ...(input && typeof input === 'object' ? input : {}),
     id: node?.id || input?.id || 'neura_model_rank',
     kind: NEURA_MODEL_RANK_NODE_KIND,
+    ...(node?.operation ? { operation: node.operation } : {}),
+    ...(node?.selectionMode ? { selectionMode: node.selectionMode } : {}),
   };
   const validation = validateNeuraModelRankNode(merged);
   if (!validation.valid) {
@@ -525,8 +539,18 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
     ? deps.listInferenceProviders
     : listInferenceProviders;
 
+  const nowMs = Number.isFinite(Number(ctx.now)) ? Number(ctx.now) : Date.now();
+  const freshnessTtlMs = Number.isFinite(Number(merged.freshnessTtlMs ?? merged.maxAgeMs))
+    ? Number(merged.freshnessTtlMs ?? merged.maxAgeMs)
+    : DEFAULT_READINESS_TTL_MS;
+  const traceId = ctx.traceId || merged.traceId || null;
+  const fetcher = ctx.fetcher || fetch;
+
   if (operation === 'list_providers') {
-    const providers = listProvidersFn(env, principal);
+    const providerLister = typeof deps.listInferenceProviders === 'function'
+      ? deps.listInferenceProviders
+      : listInferenceProviders;
+    const providers = providerLister(env, principal) || [];
     const redactionState = { redacted: false };
     const safeProviders = redactSecretFields(providers, redactionState);
     return {
@@ -546,7 +570,107 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
         selectionSource: 'provider_registry',
         invokesInference: false,
         redacted: redactionState.redacted,
-        traceId: ctx.traceId || null,
+        traceId,
+      }),
+    };
+  }
+
+  if (operation === 'discover_models') {
+    const runDiscover = typeof deps.discoverLiveProviderModels === 'function'
+      ? deps.discoverLiveProviderModels
+      : discoverLiveProviderModels;
+    const rawDiscovery = await runDiscover({
+      env,
+      principal,
+      fetcher,
+      providerId: merged.providerId || null,
+      alias: merged.alias || null,
+      includePaid: merged.includePaid === true,
+      ...(merged.timeoutMs !== undefined ? { timeoutMs: Number(merged.timeoutMs) } : {}),
+      ...(merged.concurrency !== undefined ? { concurrency: Number(merged.concurrency) } : {}),
+      traceId,
+    });
+    const redactionState = { redacted: false };
+    const safeDiscovery = redactSecretFields(rawDiscovery, redactionState);
+    return {
+      ok: true,
+      category: NEURA_NODE_CATEGORY,
+      nodeKind: NEURA_MODEL_RANK_NODE_KIND,
+      outputType: 'neura_provider_discovery',
+      operation,
+      invokesInference: false,
+      traceId: safeDiscovery.traceId || traceId,
+      discovery: safeDiscovery,
+      accounts: safeDiscovery.accounts || [],
+      models: safeDiscovery.models || [],
+      chatCapableModels: safeDiscovery.chatCapableModels || [],
+      skippedPaidProviders: safeDiscovery.skippedPaidProviders || [],
+      observability: createNeuraObservabilityEnvelope({
+        nodeId: merged.id,
+        nodeKind: NEURA_MODEL_RANK_NODE_KIND,
+        operation,
+        durationMs: Date.now() - startMs,
+        selectionMode,
+        selectionSource: 'live_provider_discovery',
+        invokesInference: false,
+        redacted: redactionState.redacted,
+        traceId: safeDiscovery.traceId || traceId,
+      }),
+    };
+  }
+
+  if (operation === 'verify_readiness') {
+    const runReadiness = typeof deps.runModelReadinessTest === 'function'
+      ? deps.runModelReadinessTest
+      : runModelReadinessTest;
+    const runtimeEnv = db && !env?.__ledgerDb ? { ...env, __ledgerDb: db } : env;
+    const rawReport = await runReadiness({
+      env: runtimeEnv,
+      principal,
+      fetcher,
+      providerId: merged.providerId || null,
+      alias: merged.alias || null,
+      modelId: merged.modelId || merged.model || null,
+      maxModelsPerProvider: merged.maxModelsPerProvider || null,
+      concurrency: merged.concurrency || 4,
+      retestOnlyNotWorking: merged.retestOnlyNotWorking === true,
+      retestFailed: merged.retestFailed === true,
+      refreshOnlyStale: merged.refreshOnlyStale === true,
+      dryRun: merged.dryRun === true,
+      includePaid: merged.includePaid === true,
+      ...(merged.timeoutMs !== undefined ? { timeoutMs: Number(merged.timeoutMs) } : {}),
+      freshnessTtlMs,
+      traceId,
+    });
+    const redactionState = { redacted: false };
+    const safeReport = redactSecretFields(rawReport, redactionState);
+    return {
+      ok: true,
+      category: NEURA_NODE_CATEGORY,
+      nodeKind: NEURA_MODEL_RANK_NODE_KIND,
+      outputType: 'neura_readiness_report',
+      operation,
+      invokesInference: merged.dryRun !== true,
+      traceId: safeReport.traceId || traceId,
+      readinessReport: safeReport,
+      testedAt: safeReport.testedAt || null,
+      expiresAt: safeReport.expiresAt || null,
+      readyModels: safeReport.readyModels || [],
+      unavailableModels: safeReport.unavailableModels || [],
+      accountStatuses: safeReport.accountStatuses || [],
+      discovery: safeReport.discovery || null,
+      failures: safeReport.failures || [],
+      persistence: safeReport.persistence || null,
+      observability: createNeuraObservabilityEnvelope({
+        nodeId: merged.id,
+        nodeKind: NEURA_MODEL_RANK_NODE_KIND,
+        operation,
+        durationMs: Date.now() - startMs,
+        selectionMode,
+        selectionSource: 'live_readiness_verification',
+        invokesInference: merged.dryRun !== true,
+        redacted: redactionState.redacted,
+        traceId: safeReport.traceId || traceId,
       }),
     };
   }
@@ -561,9 +685,99 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
     catalogModels = Array.isArray(raw) ? raw : [];
   }
 
+  // Overlay upstream readiness report (from `verify_readiness` node) onto catalog candidates
+  const upstreamReadinessReport =
+    (merged.readinessReport && typeof merged.readinessReport === 'object' ? merged.readinessReport : null) ||
+    (input?.readinessReport && typeof input.readinessReport === 'object' ? input.readinessReport : null) ||
+    (Array.isArray(input?.readyModels) || Array.isArray(input?.unavailableModels) ? input : null);
+
+  if (upstreamReadinessReport) {
+    const reportEntries = [
+      ...(Array.isArray(upstreamReadinessReport.readyModels) ? upstreamReadinessReport.readyModels : []),
+      ...(Array.isArray(upstreamReadinessReport.unavailableModels) ? upstreamReadinessReport.unavailableModels : []),
+    ];
+    const reportByKey = new Map();
+    for (const item of reportEntries) {
+      const pid = String(item?.providerId || item?.provider_id || '').trim().toLowerCase();
+      const mid = String(item?.modelId || item?.model_id || '').trim().toLowerCase();
+      const rid = String(item?.runtimeModelId || item?.runtime_model_id || '').trim().toLowerCase();
+      if (pid && mid) reportByKey.set(`${pid}:${mid}`, item);
+      if (pid && rid) reportByKey.set(`${pid}:${rid}`, item);
+      if (mid) reportByKey.set(mid, item);
+    }
+
+    const matchedKeys = new Set();
+    catalogModels = catalogModels.map((c) => {
+      const pid = String(c?.providerId || c?.provider_id || '').trim().toLowerCase();
+      const mid = String(c?.modelId || c?.model_id || '').trim().toLowerCase();
+      const rid = String(c?.runtimeModelId || c?.runtime_model_id || '').trim().toLowerCase();
+      const hit =
+        (pid && mid ? reportByKey.get(`${pid}:${mid}`) : null) ||
+        (pid && rid ? reportByKey.get(`${pid}:${rid}`) : null) ||
+        (mid ? reportByKey.get(mid) : null);
+      if (!hit) return c;
+      matchedKeys.add(`${pid}:${String(hit.modelId || '').toLowerCase()}`);
+      matchedKeys.add(`${pid}:${String(hit.runtimeModelId || '').toLowerCase()}`);
+      return {
+        ...c,
+        alias: c.alias || c.accountAlias || (Array.isArray(hit.workingAliases) ? hit.workingAliases[0] : null) || null,
+        readiness: {
+          status: hit.status,
+          testedAt: hit.testedAt || upstreamReadinessReport.testedAt || null,
+          expiresAt: hit.expiresAt || upstreamReadinessReport.expiresAt || null,
+          latencyMs: hit.latencyMs ?? null,
+          workingAliases: Array.isArray(hit.workingAliases) ? hit.workingAliases : [],
+          failedAliases: Array.isArray(hit.failedAliases) ? hit.failedAliases : [],
+          byAccount: hit.byAccount || {},
+          error: hit.error || null,
+          failure: hit.failure || null,
+          source: hit.source || 'live_provider_catalogue',
+          traceId: hit.traceId || upstreamReadinessReport.traceId || traceId,
+        },
+      };
+    });
+
+    // Include newly verified live-discovered models that aren't yet in catalogModels
+    for (const item of reportEntries) {
+      const pid = String(item?.providerId || '').trim().toLowerCase();
+      const mid = String(item?.modelId || '').trim().toLowerCase();
+      const rid = String(item?.runtimeModelId || '').trim().toLowerCase();
+      if (matchedKeys.has(`${pid}:${mid}`) || matchedKeys.has(`${pid}:${rid}`)) continue;
+      catalogModels.push({
+        modelId: item.runtimeModelId || item.modelId,
+        canonicalModelId: item.modelId,
+        runtimeModelId: item.runtimeModelId || item.modelId,
+        providerId: pid,
+        alias: Array.isArray(item.workingAliases) && item.workingAliases[0] ? item.workingAliases[0] : null,
+        displayName: item.displayName || item.runtimeModelId || item.modelId,
+        healthy: item.status === 'ready',
+        readiness: {
+          status: item.status,
+          testedAt: item.testedAt || upstreamReadinessReport.testedAt || null,
+          expiresAt: item.expiresAt || upstreamReadinessReport.expiresAt || null,
+          latencyMs: item.latencyMs ?? null,
+          workingAliases: Array.isArray(item.workingAliases) ? item.workingAliases : [],
+          failedAliases: Array.isArray(item.failedAliases) ? item.failedAliases : [],
+          byAccount: item.byAccount || {},
+          error: item.error || null,
+          failure: item.failure || null,
+          source: item.source || 'live_provider_catalogue',
+          traceId: item.traceId || upstreamReadinessReport.traceId || traceId,
+        },
+      });
+    }
+  }
+
   if (operation === 'list_models') {
     const redactionState = { redacted: false };
-    const safeModels = redactSecretFields(catalogModels, redactionState);
+    const enriched = catalogModels.map((m) => ({
+      ...m,
+      readiness: extractModelReadiness(m, { nowMs, freshnessTtlMs }),
+    }));
+    const resultModels = merged.onlyVerifiedReady === true
+      ? enriched.filter((m) => m.readiness.isVerifiedReady)
+      : enriched;
+    const safeModels = redactSecretFields(resultModels, redactionState);
     return {
       ok: true,
       category: NEURA_NODE_CATEGORY,
@@ -573,6 +787,7 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
       invokesInference: false,
       models: safeModels,
       totalModels: safeModels.length,
+      verifiedReadyCount: safeModels.filter((m) => m.readiness?.isVerifiedReady).length,
       observability: createNeuraObservabilityEnvelope({
         nodeId: merged.id,
         nodeKind: NEURA_MODEL_RANK_NODE_KIND,
@@ -582,8 +797,34 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
         selectionSource: 'model_catalog',
         invokesInference: false,
         redacted: redactionState.redacted,
-        traceId: ctx.traceId || null,
+        traceId,
       }),
+    };
+  }
+
+  // Diagnostic override authorization check (explicitly opt-in, owner-only, with reason)
+  const rawOverride = merged.diagnosticOverride;
+  let diagnosticOverride = null;
+  if (rawOverride && typeof rawOverride === 'object' && rawOverride.enabled === true) {
+    if (!isOwnerPrincipal(env, principal)) {
+      throw new NeuraWorkflowError(
+        NEURA_ERROR_CODES.PERMISSION_DENIED,
+        'Diagnostic readiness override requires owner principal authorization.',
+        { nodeId: merged.id, traceId },
+      );
+    }
+    const reason = String(rawOverride.reason || '').trim();
+    if (!reason) {
+      throw new NeuraWorkflowError(
+        NEURA_ERROR_CODES.NODE_INVALID,
+        'Diagnostic readiness override requires a non-empty reason.',
+        { nodeId: merged.id, traceId },
+      );
+    }
+    diagnosticOverride = {
+      enabled: true,
+      reason,
+      authorizedBy: rawOverride.authorizedBy || principal?.id || 'owner',
     };
   }
 
@@ -605,19 +846,46 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
 
     const matchedCatalog = catalogModels.find((c) => {
       const cModel = String(c.modelId || c.model_id || '');
+      const cRuntime = String(c.runtimeModelId || c.runtime_model_id || '');
       const cProv = String(c.providerId || c.provider_id || '').toLowerCase();
-      if (requestedModel && cModel !== requestedModel) return false;
+      if (requestedModel && cModel !== requestedModel && cRuntime !== requestedModel) return false;
       if (requestedProvider && cProv && cProv !== requestedProvider) return false;
       return true;
     }) || null;
 
     const resolvedProvider = requestedProvider || matchedCatalog?.providerId || matchedCatalog?.provider_id || null;
-    const resolvedModel = requestedModel || matchedCatalog?.modelId || matchedCatalog?.model_id || (resolvedProvider ? AI_PROVIDER_ENDPOINTS[resolvedProvider]?.defaultModel : null);
+    const resolvedModel = requestedModel || matchedCatalog?.modelId || matchedCatalog?.model_id || null;
 
     if (!resolvedModel) {
       throw new NeuraWorkflowError(
-        NEURA_ERROR_CODES.NO_ELIGIBLE_MODEL,
-        `Neura Model Rank node "${merged.id}" could not resolve an explicit model.`,
+        NEURA_ERROR_CODES.NO_VERIFIED_MODEL,
+        `Neura Model Rank node "${merged.id}" could not resolve a verified explicit model.`,
+        { providerId: resolvedProvider, traceId },
+      );
+    }
+
+    const readiness = matchedCatalog
+      ? extractModelReadiness(matchedCatalog, { nowMs, freshnessTtlMs })
+      : extractModelReadiness({}, { nowMs, freshnessTtlMs });
+
+    const aliasReady =
+      !requestedAlias ||
+      readiness.workingAliases.length === 0 ||
+      readiness.workingAliases.includes(requestedAlias);
+
+    const isVerified = readiness.isVerifiedReady && aliasReady && matchedCatalog?.healthy !== false;
+
+    if (!isVerified && !diagnosticOverride) {
+      throw new NeuraWorkflowError(
+        NEURA_ERROR_CODES.NO_VERIFIED_MODEL,
+        `Explicitly requested model "${resolvedModel}" (${resolvedProvider || 'unknown'}) is not verified ready (status: ${readiness.status}).`,
+        {
+          providerId: resolvedProvider,
+          modelId: resolvedModel,
+          alias: requestedAlias,
+          readiness,
+          traceId,
+        },
       );
     }
 
@@ -625,14 +893,42 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
       ? intelligenceFit(requirement, matchedCatalog.profile ?? matchedCatalog)
       : null;
 
+    const resolvedAlias =
+      requestedAlias ||
+      matchedCatalog?.alias ||
+      matchedCatalog?.accountAlias ||
+      (readiness.workingAliases[0] || null);
+
     const selectedModel = {
       providerId: resolvedProvider,
       modelId: resolvedModel,
-      alias: requestedAlias,
-      available: matchedCatalog ? matchedCatalog.healthy !== false : true,
+      runtimeModelId: matchedCatalog?.runtimeModelId || matchedCatalog?.runtime_model_id || resolvedModel,
+      alias: resolvedAlias,
+      available: isVerified,
+      readiness,
+      readinessEligible: isVerified,
       suitability,
-      routingScore: suitability?.eligible ? suitability.fit * 100 : null,
+      routingScore: suitability?.eligible && isVerified ? suitability.fit * 100 : null,
       selectionMode: 'explicit',
+      diagnosticOverrideUsed: Boolean(diagnosticOverride && !isVerified),
+      ...(diagnosticOverride ? { diagnosticOverrideReason: diagnosticOverride.reason } : {}),
+    };
+
+    const selectionReceipt = {
+      providerId: selectedModel.providerId,
+      modelId: selectedModel.modelId,
+      runtimeModelId: selectedModel.runtimeModelId,
+      alias: selectedModel.alias,
+      selectionMode: 'explicit',
+      readinessStatus: readiness.status,
+      readinessTestedAt: readiness.testedAt,
+      readinessFresh: readiness.isFresh,
+      suitabilityFit: suitability?.fit ?? null,
+      routingScore: selectedModel.routingScore,
+      diagnosticOverrideUsed: selectedModel.diagnosticOverrideUsed,
+      diagnosticOverrideReason: diagnosticOverride?.reason || null,
+      selectedAt: new Date(nowMs).toISOString(),
+      traceId,
     };
 
     return {
@@ -644,6 +940,7 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
       invokesInference: false,
       requirement,
       selectedModel,
+      selectionReceipt,
       rankedCandidates: [selectedModel],
       observability: createNeuraObservabilityEnvelope({
         nodeId: merged.id,
@@ -651,55 +948,121 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
         operation,
         durationMs: Date.now() - startMs,
         selectionMode: 'explicit',
-        selectionSource: 'explicit_model_choice',
+        selectionSource: diagnosticOverride && !isVerified ? 'explicit_diagnostic_override' : 'explicit_model_choice',
         invokesInference: false,
-        traceId: ctx.traceId || null,
+        traceId,
       }),
     };
   }
 
-  // Policy-based ranking using real intelligence-routing.mjs rankIntelligenceCandidates
+  // Policy-based ranking: Stage 1 (verified readiness gate) -> Stage 2 (5D Intelligence Spec scoring)
   const filteredCandidates = catalogModels
     .map((c) => {
       const providerId = String(c.providerId || c.provider_id || '').trim().toLowerCase() || null;
       const modelId = String(c.modelId || c.model_id || '').trim() || null;
+      const runtimeModelId = String(c.runtimeModelId || c.runtime_model_id || modelId || '').trim() || null;
       const endpointMeta = providerId ? AI_PROVIDER_ENDPOINTS[providerId] : null;
       const isFreeTier = typeof c.isFreeTier === 'boolean'
         ? c.isFreeTier
         : endpointMeta
           ? endpointMeta.isFreeTier
           : true;
+      const readiness = extractModelReadiness(c, { nowMs, freshnessTtlMs });
       return {
         ...c,
         providerId,
         modelId,
-        alias: c.alias || c.accountAlias || null,
+        runtimeModelId,
+        alias: c.alias || c.accountAlias || (readiness.workingAliases[0] || null),
         isFreeTier,
+        readiness,
       };
     })
     .filter((c) => includePaid || c.isFreeTier !== false)
     .filter((c) => !merged.providerId || c.providerId === String(merged.providerId).trim().toLowerCase());
 
-  const ranked = rankIntelligenceCandidates(requirement, filteredCandidates, ctx.now || Date.now());
+  const ranked = rankIntelligenceCandidates(requirement, filteredCandidates, nowMs, {
+    requireVerifiedReadiness: !diagnosticOverride,
+    freshnessTtlMs,
+  });
+
+  const verifiedReadyCount = ranked.filter((e) => e.readinessEligible && e.available).length;
+  const excludedUnverifiedCount = ranked.filter((e) => e.readiness?.status === 'untested').length;
+  const excludedStaleCount = ranked.filter((e) => e.readiness?.status === 'stale').length;
+  const excludedFailedCount = ranked.filter(
+    (e) =>
+      e.readiness &&
+      !e.readiness.eligible &&
+      e.readiness.status !== 'untested' &&
+      e.readiness.status !== 'stale'
+  ).length;
+
   const boundedRanked = ranked.slice(0, topK).map((entry) => ({
     providerId: entry.providerId || null,
     modelId: entry.modelId || null,
+    runtimeModelId: entry.runtimeModelId || entry.modelId || null,
     alias: entry.alias || null,
     available: Boolean(entry.available),
+    readiness: entry.readiness,
+    readinessEligible: Boolean(entry.readinessEligible),
     routingScore: entry.routingScore,
     suitability: entry.suitability,
     isFreeTier: entry.isFreeTier !== false,
   }));
 
-  const eligibleTop = boundedRanked.find((entry) => entry.available && entry.suitability?.eligible && entry.routingScore > 0) || null;
+  const eligibleTop =
+    boundedRanked.find((entry) => entry.available && entry.readinessEligible && entry.suitability?.eligible && entry.routingScore > 0) ||
+    null;
 
   if (operation === 'select_model' && !eligibleTop) {
+    if (verifiedReadyCount === 0 && !diagnosticOverride) {
+      throw new NeuraWorkflowError(
+        NEURA_ERROR_CODES.NO_VERIFIED_MODEL,
+        `Neura Model Rank node "${merged.id}" found no fresh verified-ready models (${filteredCandidates.length} evaluated: ${excludedUnverifiedCount} untested, ${excludedStaleCount} stale, ${excludedFailedCount} failed).`,
+        {
+          candidateCount: filteredCandidates.length,
+          verifiedReadyCount,
+          excludedUnverifiedCount,
+          excludedStaleCount,
+          excludedFailedCount,
+          requirement,
+          traceId,
+        },
+      );
+    }
     throw new NeuraWorkflowError(
       NEURA_ERROR_CODES.NO_ELIGIBLE_MODEL,
       `Neura Model Rank node "${merged.id}" found no eligible available model matching the Intelligence Spec.`,
-      { candidateCount: filteredCandidates.length, requirement },
+      {
+        candidateCount: filteredCandidates.length,
+        verifiedReadyCount,
+        excludedUnverifiedCount,
+        excludedStaleCount,
+        excludedFailedCount,
+        requirement,
+        traceId,
+      },
     );
   }
+
+  const selectionReceipt = eligibleTop
+    ? {
+        providerId: eligibleTop.providerId,
+        modelId: eligibleTop.modelId,
+        runtimeModelId: eligibleTop.runtimeModelId,
+        alias: eligibleTop.alias,
+        selectionMode: 'policy',
+        readinessStatus: eligibleTop.readiness?.status || 'ready',
+        readinessTestedAt: eligibleTop.readiness?.testedAt || null,
+        readinessFresh: Boolean(eligibleTop.readiness?.isFresh),
+        suitabilityFit: eligibleTop.suitability?.fit ?? null,
+        routingScore: eligibleTop.routingScore,
+        diagnosticOverrideUsed: Boolean(diagnosticOverride),
+        diagnosticOverrideReason: diagnosticOverride?.reason || null,
+        selectedAt: new Date(nowMs).toISOString(),
+        traceId,
+      }
+    : null;
 
   return {
     ok: true,
@@ -710,8 +1073,15 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
     invokesInference: false,
     requirement,
     selectedModel: eligibleTop,
+    selectionReceipt,
     rankedCandidates: boundedRanked,
     totalEvaluated: filteredCandidates.length,
+    readinessSummary: {
+      verifiedReadyCount,
+      excludedUnverifiedCount,
+      excludedStaleCount,
+      excludedFailedCount,
+    },
     observability: createNeuraObservabilityEnvelope({
       nodeId: merged.id,
       nodeKind: NEURA_MODEL_RANK_NODE_KIND,
@@ -721,7 +1091,7 @@ export async function executeNeuraModelRankNode(node, ctx = {}) {
       selectionSource: 'intelligence_spec_ranker',
       invokesInference: false,
       truncated: ranked.length > topK,
-      traceId: ctx.traceId || null,
+      traceId,
     }),
   };
 }
@@ -733,10 +1103,13 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
   const startMs = Date.now();
   const input = ctx.input && typeof ctx.input === 'object' ? ctx.input : {};
   const merged = {
-    ...node,
     ...input,
+    ...node,
+    ...(input && typeof input === 'object' ? input : {}),
     id: node?.id || input?.id || 'neura_llm_inference',
     kind: NEURA_LLM_INFERENCE_NODE_KIND,
+    ...(node?.operation ? { operation: node.operation } : {}),
+    ...(node?.selectionMode ? { selectionMode: node.selectionMode } : {}),
   };
   const validation = validateNeuraLlmInferenceNode(merged);
   if (!validation.valid) {
@@ -760,7 +1133,7 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     );
   }
 
-  const upstreamSelection = merged.modelSelection?.selectedModel || merged.modelSelection || null;
+  const upstreamSelection = merged.modelSelection?.selectedModel || merged.modelSelection || merged.selectedModel || null;
   const selectionMode = String(
     merged.selectionMode ||
     (upstreamSelection ? 'upstream_selection' : (merged.providerId || merged.model ? 'explicit' : 'policy')),
@@ -778,8 +1151,26 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
         `Neura LLM Inference node "${merged.id}" with selectionMode "upstream_selection" requires a valid modelSelection from an upstream neura_model_rank node.`,
       );
     }
+    if (
+      upstreamSelection.readiness &&
+      upstreamSelection.readiness.eligible === false &&
+      upstreamSelection.diagnosticOverrideUsed !== true &&
+      merged.diagnosticOverride?.enabled !== true
+    ) {
+      throw new NeuraWorkflowError(
+        NEURA_ERROR_CODES.NO_VERIFIED_MODEL,
+        `Upstream selected model "${upstreamSelection.modelId || upstreamSelection.model || 'unknown'}" is not verified ready (status: ${upstreamSelection.readiness.status}).`,
+        {
+          providerId: upstreamSelection.providerId || null,
+          modelId: upstreamSelection.modelId || upstreamSelection.model || null,
+          alias: upstreamSelection.alias || null,
+          readiness: upstreamSelection.readiness,
+          traceId: ctx.traceId || null,
+        },
+      );
+    }
     providerId = upstreamSelection.providerId ? String(upstreamSelection.providerId).trim().toLowerCase() : providerId;
-    model = upstreamSelection.modelId || upstreamSelection.model || model;
+    model = upstreamSelection.runtimeModelId || upstreamSelection.modelId || upstreamSelection.model || model;
     alias = upstreamSelection.alias ? String(upstreamSelection.alias).trim().toUpperCase() : alias;
     selectionSource = 'upstream_neura_model_rank';
   } else if (selectionMode === 'explicit') {
@@ -836,10 +1227,36 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     const code = isLlmDeathError(err)
       ? NEURA_ERROR_CODES.INFERENCE_UNAVAILABLE
       : NEURA_ERROR_CODES.INFERENCE_FAILED;
+    const failure = classifyProviderFailure({
+      providerId,
+      accountAlias: alias,
+      modelId: model,
+      stage: 'inference_execution',
+      err,
+      traceId: ctx.traceId || null,
+    });
+    const safeMessage = sanitizeDiagnosticText(err instanceof Error ? err.message : 'Neura LLM inference failed.');
     throw new NeuraWorkflowError(
       code,
-      err instanceof Error ? err.message : 'Neura LLM inference failed.',
-      { providerId, model, alias },
+      safeMessage,
+      redactSecretFields({
+        providerId,
+        model,
+        alias,
+        failure,
+        failoverChain: Array.isArray(err?.failoverChain)
+          ? err.failoverChain.map((entry) =>
+              entry && typeof entry === 'object'
+                ? {
+                    ...entry,
+                    ...(typeof entry.error === 'string' ? { error: sanitizeDiagnosticText(entry.error) } : {}),
+                    ...(typeof entry.message === 'string' ? { message: sanitizeDiagnosticText(entry.message) } : {}),
+                  }
+                : sanitizeDiagnosticText(String(entry))
+            )
+          : [],
+        traceId: ctx.traceId || null,
+      }),
     );
   }
 
@@ -851,7 +1268,18 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     inputTokens: Number.isFinite(rawResult?.inputTokens) ? rawResult.inputTokens : null,
     outputTokens: Number.isFinite(rawResult?.outputTokens) ? rawResult.outputTokens : null,
   };
-  const failoverChain = Array.isArray(rawResult?.failoverChain) ? rawResult.failoverChain : [];
+  const failoverChain = redactSecretFields(
+    (Array.isArray(rawResult?.failoverChain) ? rawResult.failoverChain : []).map((entry) =>
+      entry && typeof entry === 'object'
+        ? {
+            ...entry,
+            ...(typeof entry.error === 'string' ? { error: sanitizeDiagnosticText(entry.error) } : {}),
+            ...(typeof entry.message === 'string' ? { message: sanitizeDiagnosticText(entry.message) } : {}),
+          }
+        : sanitizeDiagnosticText(String(entry))
+    )
+  );
+  const selectionReceipt = merged.selectionReceipt || input?.selectionReceipt || null;
 
   const observability = createNeuraObservabilityEnvelope({
     nodeId: merged.id,
@@ -882,6 +1310,7 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     crossModuleInputsUsed: crossContext ? crossContext.modules : [],
     tokenUsage,
     failoverChain,
+    ...(selectionReceipt ? { selectionReceipt } : {}),
     observability,
   };
 }
@@ -893,10 +1322,13 @@ export async function executeNeuraIntelligenceNode(node, ctx = {}) {
   const startMs = Date.now();
   const input = ctx.input && typeof ctx.input === 'object' ? ctx.input : {};
   const merged = {
-    ...node,
     ...input,
+    ...node,
+    ...(input && typeof input === 'object' ? input : {}),
     id: node?.id || input?.id || 'neura_intelligence',
     kind: NEURA_INTELLIGENCE_NODE_KIND,
+    ...(node?.operation ? { operation: node.operation } : {}),
+    ...(node?.selectionMode ? { selectionMode: node.selectionMode } : {}),
   };
   const validation = validateNeuraIntelligenceNode(merged);
   if (!validation.valid) {
