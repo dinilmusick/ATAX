@@ -687,7 +687,7 @@ export function createWorkflowPublicTools({
   const handleSuggestTool = {
     name: PUBLIC_MCP_WORKFLOW_HANDLE_SUGGEST_TOOL_NAME,
     description:
-      'Target a specific handle of a node inside a Techne Workflow and return ranked suggestions of all compatible nodes (both existing graph nodes that avoid cycles and available catalog nodes) that can be connected there.',
+      'Target a specific handle of a node inside a Techne Workflow and return ranked suggestions of all compatible nodes (both existing graph nodes that avoid cycles and available catalog nodes) that can be connected there. Suggestions are filtered by handle compatibility first and then re-ranked using the active Working Brain 64D semantic distortions.',
     scope: 'atax:read',
     inputSchema: schema({
       workflow_id: textField('Persisted workflow ID containing the target node (provide workflow_id or definition).', 120),
@@ -699,10 +699,12 @@ export function createWorkflowPublicTools({
       handleId: textField('Alias for handle_id.', 120),
       handle_direction: { type: 'string', enum: ['input', 'output'], description: 'Optional direction of the targeted handle ("input" or "output") to disambiguate or select default handle.' },
       handleDirection: { type: 'string', enum: ['input', 'output'], description: 'Alias for handle_direction.' },
+      working_brain_id: textField('Optional Working Brain ID whose 64D semantic distortions re-rank compatible suggestions (defaults to the session-bound Working Brain).', 160),
+      workingBrainId: textField('Alias for working_brain_id.', 160),
       query: textField('Optional keyword filter to narrow suggested compatible nodes.', 240),
       limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum number of catalog suggestions to return (default 50).' },
     }),
-    invoke: async (args, db, principal) => service.suggestCompatibleNodesForHandle({
+    invoke: async (args, db, principal, ctx = null) => service.suggestCompatibleNodesForHandle({
       db,
       principal,
       workflowId: args?.workflow_id || args?.workflowId || null,
@@ -710,6 +712,7 @@ export function createWorkflowPublicTools({
       nodeId: args?.node_id || args?.nodeId || null,
       handle: args?.handle_id || args?.handleId || null,
       direction: args?.handle_direction || args?.handleDirection || null,
+      workingBrainId: args?.working_brain_id || args?.workingBrainId || ctx?.workingBrainId || null,
       query: args?.query || '',
       limit: args?.limit || 50,
     }),
