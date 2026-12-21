@@ -1,6 +1,7 @@
 import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
 import {webcrypto} from 'node:crypto';
 import {createHandler as _rawCreateRuntimeHandler} from './worker.mjs';
 const createRuntimeHandler = (...args) => wrapHandlerWithWorkflowBridge(_rawCreateRuntimeHandler(...args));
@@ -89,7 +90,7 @@ test('Phase2: JWT without azp claim is accepted (Supabase-compatible flow)',asyn
   const res = await rpc(tokenWithoutAzp);
   assert.equal(res.status, 200, 'Token without azp should be accepted');
   const names = (await res.json()).result.tools.map(x=>x.name);
-  assert.deepEqual(names, ['atax_workflow'], 'Owner tool atax_workflow should be accessible without azp');
+  assert.deepEqual(names, [...PUBLIC_MCP_TOOL_NAMES], 'Public MCP tools should be accessible without azp');
 });
 
 test('Phase2: JWT with azp claim is still accepted (backward compat)',async()=>{
@@ -163,7 +164,7 @@ test('Phase2: Supabase UUID subject (owner-uuid-1234 matches MCP_ATAX_OWNER_JWT_
   const res = await rpc(token,config);
   assert.equal(res.status,200);
   const names=(await res.json()).result.tools.map(x=>x.name);
-  assert.deepEqual(names, ['atax_workflow']);
+  assert.deepEqual(names, [...PUBLIC_MCP_TOOL_NAMES]);
 });
 
 test('Phase2: non-owner UUID subject gets empty tool list not 401',async()=>{
