@@ -136,7 +136,7 @@ test('Phase 2/7: listInferenceModels handles missing, invalid (401), revoked (40
 
 test('Phase 2: listInferenceModels normalizes IDs and distinguishes chat-capable vs non-chat models (Google & OpenAI-compatible)', async () => {
   const googleRes = await listInferenceModels(
-    { provider: 'google', alias: 'G1', token: 'AIzaSyTestKey1234567890' },
+    { provider: 'google', alias: 'G1', token: 'test-google-placeholder' },
     async () =>
       jsonResponse({
         models: [
@@ -162,8 +162,8 @@ test('Phase 2: listInferenceModels normalizes IDs and distinguishes chat-capable
 
 test('Phase 3/7: runModelReadinessTest enforces paid-provider opt-in, dryRun discovery-only, and catalogue-is-not-readiness', async () => {
   const env = {
-    AI_KEY_openai__PAID: 'sk-paid-secret-1234567890',
-    AI_KEY_groq__FREE: 'gsk_free_secret_1234567890',
+    AI_KEY_openai__PAID: 'test-openai-placeholder',
+    AI_KEY_groq__FREE: 'test-groq-placeholder',
     MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-1',
   };
 
