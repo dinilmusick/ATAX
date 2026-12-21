@@ -165,7 +165,7 @@ const ATAX_INTRO_DOCUMENTATION = {
       Hydra: {
         role: 'Unified Hydrive storage, repositories, and artifact operations across Git, Bucket, Database, and Physical shards.',
         nodeKinds: ['hydra_drive', 'storage_volume'],
-        hydraDriveOperations: ['overview', 'read', 'write', 'list', 'search', 'delete', 'restore', 'sync'],
+        hydraDriveOperations: ['overview', 'read', 'write', 'list', 'search', 'delete', 'restore', 'sync', 'preview_onboarding', 'reconcile_accounts', 'backfill', 'rebalance', 'verify', 'lane_health'],
       },
       Ferna: {
         role: 'Furnace build, compute, CI, and script execution across local ATAX Remote workers, containers, and disposable CI.',
