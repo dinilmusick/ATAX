@@ -621,6 +621,7 @@ export async function runHydraCronTick(
   triggeredDrives: number;
   results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }>;
   b2Backup?: { ok: boolean; backedUp?: number; failed?: number; skipped?: string };
+  gitlabMirror?: { ok: boolean; status?: string; runId?: string; secretsDeleted?: boolean; error?: string };
 }> {
   const supabaseUrl = String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -702,10 +703,40 @@ export async function runHydraCronTick(
     b2Backup = { ok: false, skipped: err instanceof Error ? err.message.slice(0, 120) : 'b2_tick_error' };
   }
 
+  let gitlabMirror: { ok: boolean; status?: string; runId?: string; secretsDeleted?: boolean; error?: string } | undefined;
+  try {
+    const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
+    const glAccount = String(env.HYDRA_CRON_GITLAB_ACCOUNT || 'TODADJP').trim().toUpperCase();
+    if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && glAccount) {
+      const { runHydraGitLabMirrorDispatch } = await import('../../../tools/atax-mcp/elements/hydra-tools.mjs');
+      const mRes = await runHydraGitLabMirrorDispatch(
+        {
+          github_account: ghAccount,
+          gitlab_account: glAccount,
+          workflow_repository: String(env.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX').trim(),
+          max_repos: Math.max(1, Math.min(200, Number(env.HYDRA_CRON_GITLAB_MIRROR_MAX_REPOS || 50))),
+          interval_hours: Math.max(1, Math.min(168, Number(env.HYDRA_CRON_GITLAB_MIRROR_INTERVAL_HOURS || 20))),
+        },
+        env,
+        null
+      );
+      gitlabMirror = {
+        ok: Boolean(mRes?.ok),
+        ...(mRes?.status ? { status: String(mRes.status) } : {}),
+        ...(mRes?.runId ? { runId: String(mRes.runId) } : {}),
+        ...(typeof mRes?.secretsDeleted === 'boolean' ? { secretsDeleted: mRes.secretsDeleted } : {}),
+        ...(mRes?.error ? { error: String(mRes.error).slice(0, 120) } : {}),
+      };
+    }
+  } catch (err) {
+    gitlabMirror = { ok: false, error: err instanceof Error ? err.message.slice(0, 120) : 'gitlab_mirror_tick_error' };
+  }
+
   return {
     checkedDrives: drives.length,
     triggeredDrives,
     results,
     ...(b2Backup ? { b2Backup } : {}),
+    ...(gitlabMirror ? { gitlabMirror } : {}),
   };
 }
