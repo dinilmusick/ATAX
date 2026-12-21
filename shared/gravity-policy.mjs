@@ -221,8 +221,13 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     ownerModule: 'neura',
     unitName: 'Intelligence',
     providerPreferenceOrder: Object.freeze([
+      'cloudflare',
       'google_ai_studio',
       'groq',
+      'openrouter',
+      'nvidia',
+      'vercel_ai',
+      'zai',
       'cerebras',
       'huggingface',
     ]),
