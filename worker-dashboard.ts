@@ -39,6 +39,7 @@ import {
   createHydraRouteRuntime,
   dispatchHydraRequest,
   type HydraRouteRuntime,
+  runHydraCronTick,
 } from './server/elements/hydra/routes.ts';
 import {
   createFernaRouteRuntime,
@@ -261,6 +262,9 @@ export function createDashboardWorker(
       if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env);
       await runPeriodicAttendanceCycle(env, { maxAgents: 2, maxCyclesPerAgent: 5, triggerSource: 'cron_scheduled' }).catch(() => undefined);
       await spawnAndRoamAgents(env, { maxAgents: 3, maxCyclesPerAgent: 5 }).catch(() => undefined);
+      const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
+      const mergedEnv = { ...(env as Record<string, string | undefined>), ...hydratedEnv };
+      await runHydraCronTick(mergedEnv, { maxDrives: 5, maxStagesPerDrive: 2, maxBatchSize: 25 }).catch(() => undefined);
     },
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);

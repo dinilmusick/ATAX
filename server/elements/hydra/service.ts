@@ -70,6 +70,32 @@ import {
   type HydraOnboardingResult,
   type HydraUnusableAccountDiagnostic,
 } from './onboarding.ts';
+import {
+  evaluateTwoPlaneDriveHealth,
+  type HydraShardClass,
+  type HydraTwoPlaneHealthSummary,
+} from '../../../shared/elements/hydra/inventory-intra-drive-contract.mjs';
+import {
+  HydraAccountInventoryEngine,
+  InMemoryHydraInventoryStore,
+  SupabaseHydraInventoryStore,
+  type HydraAccountInventoryEnumerator,
+  type HydraIntraDrivePlacementRecord,
+  type HydraIntraDrivePolicyRecord,
+  type HydraInventoryCursorRecord,
+  type HydraInventoryStore,
+  type HydraProviderResourceRecord,
+  type HydraSchedulerCheckpointRecord,
+} from './inventory.ts';
+import {
+  HydraIntraDriveBackupEngine,
+  type HydraIntraDriveAssetView,
+} from './intra-drive.ts';
+import {
+  HydraDurableScheduler,
+  type HydraSchedulerCycleOptions,
+  type HydraSchedulerCycleResult,
+} from './scheduler.ts';
 import type {
   HydraAssetLanePlacementRecord,
   HydraLaneKey,
@@ -332,6 +358,23 @@ export interface HydraOverview {
     nextSyncAt: string | null;
     detail: string;
   };
+  inventorySummary?: {
+    resources: HydraProviderResourceRecord[];
+    cursors: HydraInventoryCursorRecord[];
+    totalResources: number;
+    activeResources: number;
+    errorResources: number;
+  };
+  intraDriveSummary?: {
+    policies: HydraIntraDrivePolicyRecord[];
+    placements: HydraIntraDrivePlacementRecord[];
+    eligibleCount: number;
+    verifiedCount: number;
+    pendingDestinationCount: number;
+    failedCount: number;
+  };
+  schedulerState?: HydraSchedulerCheckpointRecord | null;
+  twoPlaneHealth?: HydraTwoPlaneHealthSummary;
 }
 
 export class HydraServiceError extends Error {
@@ -552,6 +595,10 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
 
   createMultiLaneStore(): SupabaseHydraMultiLaneStore {
     return new SupabaseHydraMultiLaneStore(this.baseUrl, this.serviceKey, this.fetchImpl);
+  }
+
+  createInventoryStore(): SupabaseHydraInventoryStore {
+    return new SupabaseHydraInventoryStore(this.baseUrl, this.serviceKey, this.fetchImpl);
   }
 
   private async request<T>(
@@ -1201,6 +1248,8 @@ function mapSyncRunRow(r: Record<string, any>): HydraSyncRunRecord {
 export interface HydraServiceOptions {
   store?: HydraPersistenceStore;
   multiLaneStore?: HydraMultiLaneStore;
+  inventoryStore?: HydraInventoryStore;
+  inventoryEnumerator?: HydraAccountInventoryEnumerator;
   adapters?: HydraAdapterRegistry;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -1223,6 +1272,10 @@ export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
   readonly onboarding: HydraMultiLaneOnboardingEngine;
+  readonly inventoryStore: HydraInventoryStore;
+  readonly inventory: HydraAccountInventoryEngine;
+  readonly intraDrive: HydraIntraDriveBackupEngine;
+  readonly scheduler: HydraDurableScheduler;
   private readonly env: Record<string, string | undefined>;
   private readonly nowFn: () => Date;
   private readonly discoverAccountsFn?: () => Promise<HydraConnectedAccountOption[]>;
@@ -1269,6 +1322,186 @@ export class HydraService {
           ? this.store.createMultiLaneStore()
           : new InMemoryHydraMultiLaneStore())
     );
+
+    this.inventoryStore =
+      options.inventoryStore ||
+      (this.store instanceof SupabaseHydraStore
+        ? this.store.createInventoryStore()
+        : new InMemoryHydraInventoryStore());
+
+    this.inventory = new HydraAccountInventoryEngine({
+      store: this.inventoryStore,
+      enumerator: options.inventoryEnumerator || null,
+      nowFn: () => this.nowFn(),
+      assetBridge: {
+        listAssets: (driveId) => this.store.listAssets(driveId),
+        listShards: (driveId) => this.store.listShards(driveId),
+        upsertDiscoveredLogicalAsset: async (input) => {
+          const existing = await this.store.getAsset(input.driveId, input.assetId);
+          const nowIso = this.nowFn().toISOString();
+          const folderParts = input.logicalPath.split('/').filter(Boolean);
+          const folderPath = folderParts.length > 1 ? `/${folderParts.slice(0, -1).join('/')}` : '/';
+          const record: HydraAssetRecord = {
+            assetId: input.assetId,
+            driveId: input.driveId,
+            ownerSubject: input.ownerSubject,
+            filename: input.name,
+            folderPath,
+            logicalPath: input.logicalPath,
+            classificationCategory: input.category,
+            classificationReason: existing?.classificationReason || 'Discovered via account-wide provider inventory',
+            mimeType: input.mimeType,
+            sizeBytes: input.sizeBytes,
+            sha256Checksum: input.sha256Checksum,
+            sensitivity: existing?.sensitivity || 'standard',
+            protectionStatus: existing?.protectionStatus || 'degraded_mirror_pending',
+            primaryShardId: input.primaryShardId ?? existing?.primaryShardId ?? null,
+            primaryObjectKey: input.primaryObjectKey ?? existing?.primaryObjectKey ?? null,
+            mirrorShardId: existing?.mirrorShardId ?? null,
+            desiredMirrorShardId: existing?.desiredMirrorShardId ?? null,
+            mirrorObjectKey: existing?.mirrorObjectKey ?? null,
+            primaryVerifiedAt: existing?.primaryVerifiedAt ?? nowIso,
+            mirrorVerifiedAt: existing?.mirrorVerifiedAt ?? null,
+            version: existing?.version ?? 1,
+            idempotencyKey: existing?.idempotencyKey ?? `inv:${input.assetId}`,
+            metadata: {
+              ...(existing?.metadata || {}),
+              ...input.metadata,
+              assetKind: input.assetKind,
+              parentAssetId: input.parentAssetId,
+              sourceProviderResourceId: input.sourceProviderResourceId,
+              sourceLocator: input.sourceLocator,
+              sourceRevision: input.sourceRevision,
+              isBackupCopy: input.isBackupCopy,
+              intraDriveEligible: input.intraDriveEligible,
+            },
+            createdAt: existing?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+          return this.store.saveAsset(record);
+        },
+      },
+    });
+
+    const enrichAssetView = (asset: HydraAssetRecord): HydraIntraDriveAssetView => {
+      const meta = (asset.metadata || {}) as Record<string, unknown>;
+      return {
+        ...asset,
+        assetKind: typeof meta.assetKind === 'string' ? meta.assetKind : asset.classificationCategory === 'git' ? 'repository' : 'file',
+        parentAssetId: typeof meta.parentAssetId === 'string' ? meta.parentAssetId : null,
+        sourceProviderResourceId: typeof meta.sourceProviderResourceId === 'string' ? meta.sourceProviderResourceId : null,
+        sourceLocator: typeof meta.sourceLocator === 'string' ? meta.sourceLocator : asset.primaryObjectKey || asset.logicalPath,
+        sourceRevision: typeof meta.sourceRevision === 'string' ? meta.sourceRevision : null,
+        isBackupCopy: meta.isBackupCopy === true,
+        intraDriveEligible: meta.intraDriveEligible === true,
+      };
+    };
+
+    this.intraDrive = new HydraIntraDriveBackupEngine({
+      store: this.inventoryStore,
+      nowFn: () => this.nowFn(),
+      bridge: {
+        listAssets: async (driveId) => (await this.store.listAssets(driveId)).map(enrichAssetView),
+        getAsset: async (driveId, assetId) => {
+          const found = await this.store.getAsset(driveId, assetId);
+          return found ? enrichAssetView(found) : null;
+        },
+        listShards: (driveId) => this.store.listShards(driveId),
+        getAdapterRegistry: () => this.adapters,
+      },
+    });
+
+    this.scheduler = new HydraDurableScheduler({
+      store: this.inventoryStore,
+      nowFn: () => this.nowFn(),
+      callbacks: {
+        runInventoryStage: async ({ ownerSubject, driveId, dryRun, maxBatchSize }) => {
+          const accounts = await this.discoverAccounts();
+          const scanned: Array<Record<string, unknown>> = [];
+          for (const acct of accounts.slice(0, maxBatchSize)) {
+            const res = await this.inventory.discoverAccountResources({
+              driveId,
+              ownerSubject,
+              provider: acct.provider,
+              accountAlias: acct.accountAlias,
+              dryRun,
+              maxPages: 5,
+            });
+            scanned.push({
+              provider: acct.provider,
+              accountAlias: acct.accountAlias,
+              discoveredCount: res.discoveredCount,
+              completed: res.completed,
+              errorCode: res.errorCode,
+            });
+          }
+          return { completed: true, summary: { accountsScanned: scanned.length, results: scanned } };
+        },
+        runReconcileStage: async ({ ownerSubject, driveId, dryRun }) => {
+          const assets = await this.store.listAssets(driveId);
+          const shards = await this.store.listShards(driveId);
+          let policiesEnsured = 0;
+          if (!dryRun) {
+            for (const asset of assets) {
+              await this.intraDrive.ensurePolicyForAsset(driveId, ownerSubject, enrichAssetView(asset), shards);
+              policiesEnsured += 1;
+            }
+          }
+          return { completed: true, summary: { assetsChecked: assets.length, policiesEnsured } };
+        },
+        runInterDriveStage: async ({ ownerSubject, dryRun }) => {
+          if (dryRun) {
+            return { completed: true, summary: { dryRun: true, interDriveSkipped: true } };
+          }
+          const run = await this.runSync(ownerSubject, { triggerType: 'scheduled' });
+          return {
+            completed: true,
+            summary: {
+              runId: run.runId,
+              status: run.status,
+              assetsScanned: run.assetsScanned,
+              assetsSynced: run.assetsSynced,
+            },
+          };
+        },
+        runIntraDriveStage: async ({ ownerSubject, driveId, dryRun, maxBatchSize }) => {
+          const batch = await this.intraDrive.runBoundedIntraDriveBatch({
+            driveId,
+            ownerSubject,
+            maxBatchSize,
+            dryRun,
+          });
+          return {
+            completed: true,
+            summary: {
+              processed: batch.processed,
+              verified: batch.verified,
+              pendingDestination: batch.pendingDestination,
+              failed: batch.failed,
+            },
+          };
+        },
+        runVerifyStage: async ({ driveId }) => {
+          const [allAssets, allShards, interPlacements, intraPolicies, intraPlacements, resources] = await Promise.all([
+            this.store.listAssets(driveId),
+            this.store.listShards(driveId),
+            this.onboarding.store.listLanePlacements(driveId),
+            this.inventoryStore.listIntraDrivePolicies(driveId),
+            this.inventoryStore.listIntraDrivePlacements(driveId),
+            this.inventoryStore.listProviderResources(driveId),
+          ]);
+          const health = evaluateTwoPlaneDriveHealth({
+            logicalAssets: allAssets.map((a) => enrichAssetView(a) as unknown as Record<string, unknown>),
+            interDrivePlacements: interPlacements as unknown as Record<string, unknown>[],
+            intraDrivePolicies: intraPolicies as unknown as Record<string, unknown>[],
+            intraDrivePlacements: intraPlacements as unknown as Record<string, unknown>[],
+            providerResources: resources as unknown as Record<string, unknown>[],
+            shards: allShards as unknown as Record<string, unknown>[],
+          });
+          return { completed: true, summary: { twoPlaneHealth: health } };
+        },
+      },
+    });
   }
 
   private nowIso(): string {
@@ -1746,6 +1979,50 @@ export class HydraService {
               ? 'Scheduled next_sync_at is stale (<= last_sync_at); next tick will repair timestamp.'
               : 'Sync schedule healthy.',
           },
+          ...(await (async () => {
+            const [resources, cursors, intraPolicies, intraPlacements, schedulerState, interPlacements] = await Promise.all([
+              this.inventoryStore.listProviderResources(drive.driveId).catch(() => []),
+              this.inventoryStore.listInventoryCursors(drive.driveId).catch(() => []),
+              this.inventoryStore.listIntraDrivePolicies(drive.driveId).catch(() => []),
+              this.inventoryStore.listIntraDrivePlacements(drive.driveId).catch(() => []),
+              this.inventoryStore.getSchedulerCheckpoint(drive.driveId).catch(() => null),
+              this.onboarding.store.listLanePlacements(drive.driveId).catch(() => []),
+            ]);
+            const twoPlaneHealth = evaluateTwoPlaneDriveHealth({
+              logicalAssets: assets.map((a) => ({
+                ...a,
+                isBackupCopy: Boolean((a.metadata as Record<string, unknown>)?.isBackupCopy),
+              })) as unknown as Record<string, unknown>[],
+              interDrivePlacements: interPlacements as unknown as Record<string, unknown>[],
+              intraDrivePolicies: intraPolicies as unknown as Record<string, unknown>[],
+              intraDrivePlacements: intraPlacements as unknown as Record<string, unknown>[],
+              providerResources: resources as unknown as Record<string, unknown>[],
+              shards: [...primaryShards, ...mirrorShards, ...physicalMirrorShards] as unknown as Record<string, unknown>[],
+            });
+            return {
+              inventorySummary: {
+                resources,
+                cursors,
+                totalResources: resources.length,
+                activeResources: resources.filter((r) => r.status === 'active' || r.status === 'renamed').length,
+                errorResources: resources.filter((r) =>
+                  ['auth_error', 'inaccessible', 'rate_limited', 'suspended', 'unknown'].includes(r.status)
+                ).length,
+              },
+              intraDriveSummary: {
+                policies: intraPolicies,
+                placements: intraPlacements,
+                eligibleCount: intraPolicies.filter((p) => p.eligible).length,
+                verifiedCount: intraPlacements.filter(
+                  (p) => p.placementState === 'verified' && p.verificationStatus === 'verified'
+                ).length,
+                pendingDestinationCount: intraPolicies.filter((p) => p.eligible && p.status === 'pending_destination').length,
+                failedCount: intraPlacements.filter((p) => p.placementState === 'failed').length,
+              },
+              schedulerState,
+              twoPlaneHealth,
+            };
+          })()),
         };
       })()),
     };
@@ -4317,6 +4594,118 @@ export class HydraService {
   ): Promise<HydraAssetLanePlacementRecord[]> {
     const { drive } = await this.ensureDrive(ownerSubject);
     return this.onboarding.store.listLanePlacements(drive.driveId, filter);
+  }
+
+  async getInventorySnapshot(ownerSubject: string) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [resources, cursors, assets] = await Promise.all([
+      this.inventoryStore.listProviderResources(drive.driveId),
+      this.inventoryStore.listInventoryCursors(drive.driveId),
+      this.store.listAssets(drive.driveId),
+    ]);
+    return { driveId: drive.driveId, resources, cursors, logicalAssetCount: assets.length };
+  }
+
+  async scanAccountInventory(
+    ownerSubject: string,
+    params: {
+      provider: string;
+      accountAlias: string;
+      providerAccountId?: string | null;
+      enumerator?: HydraAccountInventoryEnumerator;
+      dryRun?: boolean;
+      maxPages?: number;
+      provisionManagedIfEmpty?: boolean;
+    }
+  ) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    return this.inventory.discoverAccountResources({
+      driveId: drive.driveId,
+      ownerSubject,
+      ...params,
+    });
+  }
+
+  async getIntraDriveSnapshot(ownerSubject: string) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const [policies, placements] = await Promise.all([
+      this.inventoryStore.listIntraDrivePolicies(drive.driveId),
+      this.inventoryStore.listIntraDrivePlacements(drive.driveId),
+    ]);
+    return { driveId: drive.driveId, policies, placements };
+  }
+
+  async setIntraDrivePolicy(
+    ownerSubject: string,
+    params: {
+      assetId: string;
+      eligible: boolean;
+      reason: string;
+      targetShardClass?: HydraShardClass | null;
+      preferredTargetShardId?: string | null;
+    }
+  ) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    return this.intraDrive.setAssetEligibility({
+      driveId: drive.driveId,
+      ownerSubject,
+      ...params,
+    });
+  }
+
+  async runIntraDriveBackup(
+    ownerSubject: string,
+    params?: { assetId?: string; dryRun?: boolean; maxBatchSize?: number }
+  ) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    if (params?.assetId) {
+      return this.intraDrive.backupAssetIntraDrive({
+        driveId: drive.driveId,
+        ownerSubject,
+        assetId: params.assetId,
+        dryRun: params.dryRun,
+      });
+    }
+    return this.intraDrive.runBoundedIntraDriveBatch({
+      driveId: drive.driveId,
+      ownerSubject,
+      dryRun: params?.dryRun,
+      maxBatchSize: params?.maxBatchSize,
+    });
+  }
+
+  async restoreIntraDriveBackup(ownerSubject: string, assetId: string) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    return this.intraDrive.restoreFromIntraDriveBackup({
+      driveId: drive.driveId,
+      assetId,
+    });
+  }
+
+  async getSchedulerState(ownerSubject: string) {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    return this.scheduler.getCheckpoint(drive.driveId, ownerSubject, {
+      scheduleMode: drive.syncScheduleMode,
+      intervalMinutes: drive.syncIntervalMinutes,
+    });
+  }
+
+  async runDurableScheduledCycle(
+    ownerSubject: string,
+    options?: Partial<Omit<HydraSchedulerCycleOptions, 'driveId' | 'ownerSubject'>>
+  ): Promise<HydraSchedulerCycleResult> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const existing = await this.inventoryStore.getSchedulerCheckpoint(drive.driveId);
+    return this.scheduler.runTickIfDue({
+      driveId: drive.driveId,
+      ownerSubject,
+      scheduleMode: options?.scheduleMode ?? existing?.scheduleMode ?? drive.syncScheduleMode,
+      intervalMinutes: options?.intervalMinutes ?? existing?.intervalMinutes ?? drive.syncIntervalMinutes,
+      force: options?.force,
+      dryRun: options?.dryRun,
+      maxBatchSize: options?.maxBatchSize,
+      maxStagesThisTick: options?.maxStagesThisTick,
+    });
   }
 }
 
