@@ -268,7 +268,7 @@ function looksLikeRawSecretString(value) {
 
 function isSecretKeyName(key) {
   if (typeof key !== 'string') return false;
-  if (/^(?:auth_?reference|secret_?ref|credential_?ref|token_?ref|secret_name)$/i.test(key)) return false;
+  if (/^(?:auth_?reference|secret_?ref|credential_?ref|token_?ref|secret_name|fmrl_authorization|source_account_authorization)$/i.test(key)) return false;
   return SECRET_KEY_RE.test(key);
 }
 
