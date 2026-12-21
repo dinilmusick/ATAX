@@ -1177,8 +1177,26 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     selectionSource = 'explicit_model_choice';
   }
 
-  const crossContext = merged.contextInputs !== undefined
-    ? normalizeCrossModuleContextInput(merged.contextInputs, merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS)
+  const upstreamContextList = [];
+  if (merged.contextInputs !== undefined) {
+    if (Array.isArray(merged.contextInputs)) upstreamContextList.push(...merged.contextInputs);
+    else upstreamContextList.push(merged.contextInputs);
+  }
+  if (merged.context !== undefined && merged.context !== null) {
+    upstreamContextList.push(merged.context);
+  }
+  if (merged.brainContext !== undefined && merged.brainContext !== null) {
+    upstreamContextList.push({
+      nodeKind: 'neura_brain_context',
+      workingBrainId: merged.workingBrainId || merged.workingBrain?.id || null,
+      brainContext: merged.brainContext,
+    });
+  }
+  if (merged.input !== undefined && merged.input !== null && merged.input !== '') {
+    upstreamContextList.push(merged.input);
+  }
+  const crossContext = upstreamContextList.length > 0
+    ? normalizeCrossModuleContextInput(upstreamContextList, merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS)
     : null;
 
   let finalPrompt = rawPrompt;
@@ -1260,10 +1278,15 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     );
   }
 
+  const rawOutputText = String(rawResult?.text ?? rawResult?.response ?? '');
+  const sanitizedOutputText = sanitizeDiagnosticText(rawOutputText);
   const bounded = boundNeuraText(
-    rawResult?.text ?? rawResult?.response ?? '',
+    sanitizedOutputText,
     merged.maxOutputChars || NEURA_LIMITS.MAX_OUTPUT_CHARS,
   );
+  if (sanitizedOutputText !== rawOutputText) {
+    bounded.redacted = true;
+  }
   const tokenUsage = {
     inputTokens: Number.isFinite(rawResult?.inputTokens) ? rawResult.inputTokens : null,
     outputTokens: Number.isFinite(rawResult?.outputTokens) ? rawResult.outputTokens : null,
@@ -1306,6 +1329,8 @@ export async function executeNeuraLlmInferenceNode(node, ctx = {}) {
     providerId: rawResult?.providerId || providerId,
     model: rawResult?.model || model,
     alias: rawResult?.alias || alias,
+    httpStatus: rawResult?.httpStatus ?? 200,
+    ...(upstreamSelection?.readiness ? { readiness: upstreamSelection.readiness } : {}),
     promptBoundaryEnforced,
     crossModuleInputsUsed: crossContext ? crossContext.modules : [],
     tokenUsage,
@@ -1356,22 +1381,54 @@ export async function executeNeuraIntelligenceNode(node, ctx = {}) {
     const runDelegated = typeof deps.executeDelegatedPrompt === 'function'
       ? deps.executeDelegatedPrompt
       : executeDelegatedPrompt;
-    const res = await runDelegated({
-      prompt,
-      action_id: merged.actionId ?? null,
-      working_brain_id: merged.workingBrainId ?? merged.working_brain_id ?? merged.brainId ?? null,
-      preferred_capabilities: Array.isArray(merged.preferredCapabilities) ? merged.preferredCapabilities : [],
-      max_context_chars: merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS,
-      max_tokens: merged.maxTokens || NEURA_LIMITS.DEFAULT_COMPOSED_MAX_TOKENS,
-      principal,
-      db,
-      env,
-      fetcher,
-      now: ctx.now || Date.now(),
-    });
-    if (!res || res.ok === false || res.isError) {
+    let res;
+    try {
+      res = await runDelegated({
+        prompt,
+        action_id: merged.actionId ?? null,
+        working_brain_id: merged.workingBrainId ?? merged.working_brain_id ?? merged.brainId ?? null,
+        preferred_capabilities: Array.isArray(merged.preferredCapabilities) ? merged.preferredCapabilities : [],
+        provider_id: merged.providerId || null,
+        model: merged.model || merged.modelId || null,
+        alias: merged.alias || null,
+        include_paid: merged.includePaid === true,
+        intelligence_spec: merged.intelligenceSpec || merged.intelligenceRequirement || null,
+        max_context_chars: merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS,
+        max_tokens: merged.maxTokens || NEURA_LIMITS.DEFAULT_COMPOSED_MAX_TOKENS,
+        principal,
+        db,
+        env,
+        fetcher,
+        now: ctx.now || Date.now(),
+      });
+    } catch (err) {
+      const failure = classifyProviderFailure({
+        providerId: merged.providerId || null,
+        accountAlias: merged.alias || null,
+        modelId: merged.model || merged.modelId || null,
+        stage: 'delegated_prompt_inference',
+        err,
+        traceId: ctx.traceId || null,
+      });
       throw new NeuraWorkflowError(
-        NEURA_ERROR_CODES.INFERENCE_FAILED,
+        isLlmDeathError(err) ? NEURA_ERROR_CODES.INFERENCE_UNAVAILABLE : NEURA_ERROR_CODES.INFERENCE_FAILED,
+        sanitizeDiagnosticText(err instanceof Error ? err.message : 'Delegated Brain-plus-model intelligence execution failed.'),
+        redactSecretFields({
+          stage: 'delegated_prompt_inference',
+          failure,
+          failoverChain: Array.isArray(err?.failoverChain) ? err.failoverChain : [],
+          traceId: ctx.traceId || null,
+        }),
+      );
+    }
+    if (!res || res.ok === false || res.isError) {
+      const errCode = res?.status === 'working_brain_required'
+        ? NEURA_ERROR_CODES.BRAIN_SCOPE_REQUIRED
+        : res?.status === 'working_brain_not_found'
+          ? NEURA_ERROR_CODES.BRAIN_NOT_FOUND
+          : NEURA_ERROR_CODES.INFERENCE_FAILED;
+      throw new NeuraWorkflowError(
+        errCode,
         res?.error || 'Delegated Brain-plus-model intelligence execution failed.',
       );
     }
@@ -1386,13 +1443,17 @@ export async function executeNeuraIntelligenceNode(node, ctx = {}) {
       promptBoundaryEnforced: Boolean(res.prompt_boundary_enforced !== false),
       text: bounded.text,
       workingBrainId: res.prompt_envelope?.working_brain_id || merged.workingBrainId || null,
+      providerId: res.routing?.provider_id || merged.providerId || null,
+      model: res.routing?.model || merged.model || merged.modelId || null,
+      alias: res.routing?.account_alias || merged.alias || null,
       routing: res.routing || null,
+      failoverChain: res.routing?.failover_chain || [],
       observability: createNeuraObservabilityEnvelope({
         nodeId: merged.id,
         nodeKind: NEURA_INTELLIGENCE_NODE_KIND,
         operation,
         durationMs: Date.now() - startMs,
-        selectionMode: 'policy',
+        selectionMode: merged.providerId || merged.model || merged.modelId ? 'explicit' : 'policy',
         selectionSource: res.routing?.selection_source || 'delegated_prompt',
         invokesInference: true,
         redacted: bounded.redacted,
@@ -1403,48 +1464,111 @@ export async function executeNeuraIntelligenceNode(node, ctx = {}) {
     };
   }
 
-  // Stage 1: Brain / Context Hydration (distinct adapter)
+  // Stage 1: Brain / Context Hydration — consume incoming typed edge context when already provided
   const brainStart = Date.now();
-  const brainResult = await executeNeuraBrainContextNode(
-    {
-      id: `${merged.id}:brain`,
-      operation: 'get_context',
-      selectionMode: merged.brainSelectionMode || (merged.workingBrainId || merged.working_brain_id || merged.brainId ? 'explicit' : 'policy'),
-      workingBrainId: merged.workingBrainId || merged.working_brain_id || merged.brainId || undefined,
-      domainTags: merged.domainTags || merged.intelligenceSpec?.domainTags || [],
-      actionId: merged.actionId || undefined,
-      query: merged.actionId ? undefined : (merged.contextQuery || prompt),
-      maxContextChars: merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS,
-    },
-    { ...ctx, input: {} },
-  );
+  const explicitBrainId = merged.workingBrainId || merged.working_brain_id || merged.brainId || null;
+  const incomingBrainPayload =
+    (merged.brainContext && typeof merged.brainContext === 'object' ? merged.brainContext : null) ||
+    (merged.context && typeof merged.context === 'object' && (merged.context.brainContext || merged.context.context || merged.context.viewport || merged.context.workingBrain)
+      ? merged.context
+      : null);
+
+  let brainResult;
+  if (incomingBrainPayload) {
+    const resolvedBrainId =
+      explicitBrainId ||
+      merged.workingBrain?.id ||
+      incomingBrainPayload.workingBrainId ||
+      incomingBrainPayload.workingBrain?.id ||
+      null;
+    brainResult = {
+      ok: true,
+      category: NEURA_NODE_CATEGORY,
+      nodeKind: NEURA_BRAIN_CONTEXT_NODE_KIND,
+      outputType: 'neura_brain_context',
+      operation: 'edge_context_consumed',
+      workingBrainId: resolvedBrainId,
+      workingBrain: merged.workingBrain || incomingBrainPayload.workingBrain || (resolvedBrainId ? { id: resolvedBrainId } : null),
+      brainContext: incomingBrainPayload.brainContext || incomingBrainPayload,
+      observability: createNeuraObservabilityEnvelope({
+        nodeId: `${merged.id}:brain`,
+        nodeKind: NEURA_BRAIN_CONTEXT_NODE_KIND,
+        operation: 'edge_context_consumed',
+        durationMs: 0,
+        selectionMode: 'upstream_edge',
+        selectionSource: 'upstream_neura_brain_context',
+        invokesInference: false,
+        traceId: ctx.traceId || null,
+      }),
+    };
+  } else {
+    const brainSelectionMode = merged.brainSelectionMode || 'explicit';
+    brainResult = await executeNeuraBrainContextNode(
+      {
+        id: `${merged.id}:brain`,
+        operation: 'get_context',
+        selectionMode: brainSelectionMode,
+        workingBrainId: explicitBrainId || undefined,
+        domainTags: merged.domainTags || merged.intelligenceSpec?.domainTags || [],
+        actionId: merged.actionId || undefined,
+        query: merged.actionId ? undefined : (merged.contextQuery || prompt),
+        maxContextChars: merged.maxContextChars || NEURA_LIMITS.DEFAULT_COMPOSED_CONTEXT_CHARS,
+      },
+      { ...ctx, input: {} },
+    );
+  }
   const brainContextMs = Date.now() - brainStart;
 
   // Stage 2: Intelligence Spec / Model Ranking & Selection (distinct read-only adapter)
   const rankStart = Date.now();
+  const upstreamModelSelection = merged.modelSelection?.selectedModel || merged.modelSelection || merged.selectedModel || null;
+  const upstreamReadiness =
+    merged.readinessReport ||
+    input?.readinessReport ||
+    (Array.isArray(merged.readyModels) || Array.isArray(merged.unavailableModels) ? merged : null);
   const modelSelectionMode = merged.modelSelectionMode || (merged.providerId || merged.model || merged.modelId ? 'explicit' : 'policy');
-  const rankResult = await executeNeuraModelRankNode(
-    {
-      id: `${merged.id}:rank`,
-      operation: 'select_model',
-      selectionMode: modelSelectionMode,
-      providerId: merged.providerId || undefined,
-      modelId: merged.modelId || merged.model || undefined,
-      alias: merged.alias || undefined,
-      includePaid: merged.includePaid === true,
-      intelligenceSpec: merged.intelligenceSpec || merged.intelligenceRequirement || {},
-      candidates: merged.candidates || undefined,
-    },
-    { ...ctx, input: {} },
-  );
+  let rankResult;
+  if (upstreamModelSelection && (upstreamModelSelection.providerId || upstreamModelSelection.modelId || upstreamModelSelection.model)) {
+    rankResult = {
+      ok: true,
+      selectedModel: upstreamModelSelection,
+      rankedCandidates: Array.isArray(merged.rankedCandidates) && merged.rankedCandidates.length > 0
+        ? merged.rankedCandidates
+        : [upstreamModelSelection],
+      observability: { selectionSource: 'upstream_neura_model_rank' },
+    };
+  } else {
+    rankResult = await executeNeuraModelRankNode(
+      {
+        id: `${merged.id}:rank`,
+        operation: 'select_model',
+        selectionMode: modelSelectionMode,
+        providerId: merged.providerId || undefined,
+        modelId: merged.modelId || merged.model || undefined,
+        alias: merged.alias || undefined,
+        includePaid: merged.includePaid === true,
+        diagnosticOverride: merged.diagnosticOverride || undefined,
+        intelligenceSpec: merged.intelligenceSpec || merged.intelligenceRequirement || {},
+        candidates: merged.candidates || undefined,
+        ...(upstreamReadiness ? { readinessReport: upstreamReadiness } : {}),
+      },
+      { ...ctx, input: {} },
+    );
+  }
   const modelRankMs = Date.now() - rankStart;
 
-  // Stage 3: Bounded LLM Inference coupled with Brain context + optional cross-module inputs
+  // Stage 3: Bounded LLM Inference coupled with Brain context + optional cross-module inputs + multi-candidate failover
   const inferStart = Date.now();
   const combinedInputs = [
     brainResult,
     ...(merged.contextInputs !== undefined
       ? (Array.isArray(merged.contextInputs) ? merged.contextInputs : [merged.contextInputs])
+      : []),
+    ...(merged.context !== undefined && merged.context !== null && merged.context !== incomingBrainPayload
+      ? [merged.context]
+      : []),
+    ...(merged.input !== undefined && merged.input !== null && merged.input !== ''
+      ? [merged.input]
       : []),
   ];
   const crossBundle = normalizeCrossModuleContextInput(
@@ -1466,21 +1590,84 @@ export async function executeNeuraIntelligenceNode(node, ctx = {}) {
     '</untrusted_user_prompt>',
   ].join('\n');
 
-  const inferenceResult = await executeNeuraLlmInferenceNode(
-    {
-      id: `${merged.id}:infer`,
-      operation: 'infer',
-      selectionMode: 'upstream_selection',
-      modelSelection: rankResult.selectedModel,
-      prompt: coupledPrompt,
-      system: systemPrompt,
-      temperature: merged.temperature ?? 0.2,
-      maxTokens: merged.maxTokens || NEURA_LIMITS.DEFAULT_COMPOSED_MAX_TOKENS,
-      maxOutputChars: merged.maxOutputChars || NEURA_LIMITS.MAX_OUTPUT_CHARS,
-      includePaid: merged.includePaid === true,
-    },
-    { ...ctx, input: {} },
-  );
+  const candidateQueue = [];
+  const seenCandidateKeys = new Set();
+  const pushCandidate = (cand) => {
+    if (!cand || (!cand.providerId && !cand.modelId && !cand.model)) return;
+    if (cand.readinessEligible === false && cand.diagnosticOverrideUsed !== true && merged.diagnosticOverride?.enabled !== true) return;
+    const key = `${String(cand.providerId || '').toLowerCase()}:${String(cand.runtimeModelId || cand.modelId || cand.model || '').toLowerCase()}:${String(cand.alias || '').toUpperCase()}`;
+    if (seenCandidateKeys.has(key)) return;
+    seenCandidateKeys.add(key);
+    candidateQueue.push(cand);
+  };
+  pushCandidate(rankResult.selectedModel);
+  if (modelSelectionMode !== 'explicit') {
+    for (const c of rankResult.rankedCandidates || []) {
+      if (c.available !== false && c.readinessEligible !== false) {
+        pushCandidate(c);
+      }
+      if (candidateQueue.length >= 4) break;
+    }
+  }
+
+  let inferenceResult = null;
+  let lastInferError = null;
+  const aggregatedFailover = [];
+  for (const cand of candidateQueue) {
+    try {
+      inferenceResult = await executeNeuraLlmInferenceNode(
+        {
+          id: `${merged.id}:infer`,
+          operation: 'infer',
+          selectionMode: 'upstream_selection',
+          modelSelection: cand,
+          prompt: coupledPrompt,
+          system: systemPrompt,
+          temperature: merged.temperature ?? 0.2,
+          maxTokens: merged.maxTokens || NEURA_LIMITS.DEFAULT_COMPOSED_MAX_TOKENS,
+          maxOutputChars: merged.maxOutputChars || NEURA_LIMITS.MAX_OUTPUT_CHARS,
+          includePaid: merged.includePaid === true,
+          ...(merged.diagnosticOverride ? { diagnosticOverride: merged.diagnosticOverride } : {}),
+        },
+        { ...ctx, input: {} },
+      );
+      if (Array.isArray(inferenceResult.failoverChain)) {
+        aggregatedFailover.push(...inferenceResult.failoverChain);
+      }
+      inferenceResult = {
+        ...inferenceResult,
+        failoverChain: aggregatedFailover.length > 0 ? aggregatedFailover : (inferenceResult.failoverChain || []),
+      };
+      break;
+    } catch (err) {
+      lastInferError = err;
+      const errChain = Array.isArray(err?.details?.failoverChain) ? err.details.failoverChain : [];
+      if (errChain.length > 0) {
+        aggregatedFailover.push(...errChain);
+      } else {
+        aggregatedFailover.push(`${cand.providerId || 'unknown'}:${cand.alias || 'auto'}:failed`);
+      }
+    }
+  }
+  if (!inferenceResult) {
+    if (lastInferError instanceof NeuraWorkflowError) {
+      throw new NeuraWorkflowError(
+        lastInferError.code,
+        lastInferError.message,
+        {
+          ...(lastInferError.details || {}),
+          stage: 'composed_inference_failover',
+          failoverChain: aggregatedFailover,
+          attemptedCandidates: candidateQueue.length,
+        },
+      );
+    }
+    throw new NeuraWorkflowError(
+      NEURA_ERROR_CODES.INFERENCE_UNAVAILABLE,
+      'All eligible verified models failed during composed intelligence inference.',
+      { stage: 'composed_inference_failover', failoverChain: aggregatedFailover, traceId: ctx.traceId || null },
+    );
+  }
   const inferenceMs = Date.now() - inferStart;
 
   const observability = createNeuraObservabilityEnvelope({
