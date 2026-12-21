@@ -8,6 +8,7 @@
 
 const usageState = new Map();
 export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+export const DEFAULT_ACCOUNT_BLOCK_COOLDOWN_MS = 10 * 60_000;
 
 function keyFor(providerId, alias) {
   return `${String(providerId).toLowerCase()}:${String(alias).toUpperCase()}`;
@@ -29,11 +30,12 @@ export function getAccountUsage(providerId, alias) {
 export function recordAccountUsage(
   providerId,
   alias,
-  { ok = true, rateLimited = false, remainingFraction = null, cooldownMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS } = {},
+  { ok = true, rateLimited = false, cooldown = false, remainingFraction = null, cooldownMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS } = {},
   now = Date.now(),
 ) {
   const k = keyFor(providerId, alias);
   const prev = getAccountUsage(providerId, alias);
+  const applyCooldown = Boolean(rateLimited || cooldown);
   const next = {
     totalCalls: prev.totalCalls + 1,
     successfulCalls: prev.successfulCalls + (ok ? 1 : 0),
@@ -44,7 +46,7 @@ export function recordAccountUsage(
         ? Math.min(1, Math.max(0, remainingFraction))
         : prev.remainingFraction,
     lastUsedAt: now,
-    cooldownUntil: rateLimited ? now + cooldownMs : (ok ? 0 : prev.cooldownUntil),
+    cooldownUntil: applyCooldown ? Math.max(prev.cooldownUntil, now + cooldownMs) : (ok ? 0 : prev.cooldownUntil),
   };
   usageState.set(k, next);
   return next;
