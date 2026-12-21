@@ -681,7 +681,8 @@ export async function runHydraCronTick(
     const b2Account = String(env.HYDRA_CRON_B2_ACCOUNT || 'TODADJP').trim().toUpperCase();
     const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
     if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && b2Account) {
-      const { backupGithubAccountToB2 } = await import('../../../tools/atax-mcp/backblaze-backup-tools.mjs');
+      const b2Mod = (await import('../../../tools/atax-mcp/backblaze-backup-tools.mjs')) as Record<string, any>;
+      const backupGithubAccountToB2 = b2Mod.backupGithubAccountToB2;
       const res = await backupGithubAccountToB2(
         {
           github_account: ghAccount,
@@ -708,7 +709,8 @@ export async function runHydraCronTick(
     const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
     const glAccount = String(env.HYDRA_CRON_GITLAB_ACCOUNT || 'TODADJP').trim().toUpperCase();
     if (ghAccount && ghAccount !== 'DEXTRO1N1LAEVO' && glAccount) {
-      const { runHydraGitLabMirrorDispatch } = await import('../../../tools/atax-mcp/elements/hydra-tools.mjs');
+      const hydraMod = (await import('../../../tools/atax-mcp/elements/hydra-tools.mjs')) as Record<string, any>;
+      const runHydraGitLabMirrorDispatch = hydraMod.runHydraGitLabMirrorDispatch;
       const mRes = await runHydraGitLabMirrorDispatch(
         {
           github_account: ghAccount,
