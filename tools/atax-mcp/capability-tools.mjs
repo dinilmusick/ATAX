@@ -4,6 +4,11 @@
  * listing/sync, MCP export retrieval, and ledger task hydration.
  */
 import { assertSafePublicHttpsUrl, invokeCapabilityEndpoint, resolveAuthHeader } from './capability-adapter.mjs';
+import {
+  listCapabilityArtifacts,
+  dispatchCapabilityArtifactToCi,
+  NON_REPO_CI_PROVIDERS,
+} from './capability-artifact-dispatcher.mjs';
 import { resolveProviderAccount } from './provider-accounts.mjs';
 import {
   clearCapabilityOverlayForKey,
@@ -1000,5 +1005,93 @@ export const capabilityTools = [
       ['capability', 'repo']
     ),
     capabilityRepoRemove
+  ),
+  tool(
+    'atax_capability_artifact_upsert',
+    'Create or update a typed artifact (skill, script, CI workflow YAML for CircleCI/Semaphore/Buildkite, config, or template) on a module or custom Capability in Supabase.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug or ID (e.g. module-hydra, module-terra, module-ferna)', 120),
+        slug: text('Artifact slug (unique within capability)', 120),
+        name: text('Human-readable artifact name', 160),
+        description: text('Artifact description', 512),
+        artifact_kind: { type: 'string', enum: ['skill', 'script', 'ci_workflow_yaml', 'config', 'template'] },
+        ci_provider: text('Target CI/compute provider (e.g. circleci, semaphore, buildkite, appveyor, daytona)', 64),
+        file_path: text('Repository/pipeline file path (e.g. .circleci/hydra-sync-mirror.yml)', 256),
+        media_type: text('MIME type (defaults to text/yaml)', 80),
+        content: { type: 'string', minLength: 1, maxLength: 65536, description: 'Artifact YAML/script/skill content (supports {{VAR}} placeholders)' },
+        variables_schema: { type: 'object', description: 'Optional JSON schema of template variables' },
+        metadata: { type: 'object', description: 'Optional metadata (e.g. forbid_github_ci, non_repo_ci)' },
+      },
+      ['capability', 'slug', 'content']
+    ),
+    async (args, db) => {
+      if (!db || typeof db.rpc !== 'function') {
+        throw new Error('Supabase capability artifact RPC is not configured.');
+      }
+      return db.rpc('atax_mcp_capability_artifact_upsert_v1', {
+        capability_in: args.capability,
+        payload: {
+          slug: args.slug,
+          name: args.name || args.slug,
+          description: args.description || '',
+          artifact_kind: args.artifact_kind || 'ci_workflow_yaml',
+          ci_provider: args.ci_provider || null,
+          file_path: args.file_path || null,
+          media_type: args.media_type || 'text/yaml',
+          content: args.content,
+          variables_schema: args.variables_schema || {},
+          metadata: args.metadata || {},
+        },
+      });
+    }
+  ),
+  tool(
+    'atax_capability_artifacts_list',
+    'List stored capability artifacts (skills, scripts, CI workflow YAML files) for a module or custom Capability.',
+    'atax:read',
+    schema({
+      capability: text('Optional capability slug or ID (e.g. module-hydra, module-terra)', 120),
+      artifact_kind: { type: 'string', enum: ['skill', 'script', 'ci_workflow_yaml', 'config', 'template'] },
+      ci_provider: text('Optional CI provider filter (e.g. circleci, semaphore, buildkite)', 64),
+    }),
+    async (args, db) => listCapabilityArtifacts(db, {
+      capability: args?.capability || null,
+      artifactKind: args?.artifact_kind || null,
+      ciProvider: args?.ci_provider || null,
+    })
+  ),
+  tool(
+    'atax_capability_artifact_dispatch',
+    'Thin-orchestrator dispatch: select a Capability CI workflow YAML artifact from Supabase, render variables, and dispatch it to external non-repo CI (CircleCI, Semaphore, Buildkite, AppVeyor) without running bulk work inside Cloudflare Workers.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug (e.g. module-hydra, module-terra)', 120),
+        artifact_slug: text('Optional specific artifact slug', 120),
+        repository: text('Target repository owner/name', 200),
+        ref: text('Git branch or commit ref (defaults to main)', 120),
+        variables: { type: 'object', description: 'Template variables to render into the workflow artifact' },
+        preferred_ci_providers: { type: 'array', items: { type: 'string', maxLength: 64 }, description: 'Preferred external CI providers (defaults to CircleCI, Semaphore, Buildkite, AppVeyor)' },
+        forbid_github_ci: { type: 'boolean', description: 'Forbid GitHub Actions CI (automatically true for module-terra / burrow_deploy)' },
+        workload_type: text('Optional workload type (e.g. hydra_sync, burrow_deploy)', 64),
+      },
+      ['capability']
+    ),
+    async (args, db, _principal, ctx) => dispatchCapabilityArtifactToCi({
+      db,
+      accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
+      credentialLookup: ctx?.credentialLookup || null,
+      capability: args.capability,
+      artifactSlug: args.artifact_slug || null,
+      variables: args.variables || {},
+      repository: args.repository || '',
+      ref: args.ref || 'main',
+      preferredCiProviders: Array.isArray(args.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS,
+      forbidGitHubCi: Boolean(args.forbid_github_ci),
+      workloadType: args.workload_type || null,
+      fetcher: typeof ctx?.fetcher === 'function' ? ctx.fetcher : fetch,
+    })
   ),
 ];
