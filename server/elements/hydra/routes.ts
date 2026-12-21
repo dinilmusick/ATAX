@@ -411,6 +411,106 @@ export async function dispatchHydraRequest(
       return safeResponse(200, { ok: true, runs });
     }
 
+    if (url.pathname === '/api/hydra/lanes' && method === 'GET') {
+      const lanes = await runtime.service.listLanes(owner);
+      return safeResponse(200, { ok: true, lanes });
+    }
+
+    if (url.pathname === '/api/hydra/lanes' && (method === 'PUT' || method === 'POST')) {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra lane update');
+      const lane = await runtime.service.upsertLane(owner, {
+        laneKey: String(body.laneKey || ''),
+        label: typeof body.label === 'string' ? body.label : undefined,
+        required: typeof body.required === 'boolean' ? body.required : undefined,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        minVerifiedCopies: typeof body.minVerifiedCopies === 'number' ? body.minVerifiedCopies : undefined,
+      });
+      return safeResponse(200, { ok: true, lane });
+    }
+
+    if (url.pathname === '/api/hydra/routing-policies' && method === 'GET') {
+      const policies = await runtime.service.listRoutingPolicies(owner);
+      return safeResponse(200, { ok: true, policies });
+    }
+
+    if (url.pathname === '/api/hydra/routing-policies' && (method === 'PUT' || method === 'POST')) {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra routing policy update');
+      const policy = await runtime.service.upsertRoutingPolicy(owner, {
+        category: body.category as 'git' | 'bucket' | 'database' | 'physical',
+        laneKey: String(body.laneKey || ''),
+        preferredProviders: Array.isArray(body.preferredProviders) ? body.preferredProviders.map(String) : [],
+        allowedProviders: Array.isArray(body.allowedProviders) ? body.allowedProviders.map(String) : undefined,
+        requiredReplicaCoverage: typeof body.requiredReplicaCoverage === 'number' ? body.requiredReplicaCoverage : undefined,
+        requireProviderIndependence: typeof body.requireProviderIndependence === 'boolean' ? body.requireProviderIndependence : undefined,
+        requireDistinctFailureDomain: typeof body.requireDistinctFailureDomain === 'boolean' ? body.requireDistinctFailureDomain : undefined,
+        autoOnboard: typeof body.autoOnboard === 'boolean' ? body.autoOnboard : undefined,
+        autoBackfill: typeof body.autoBackfill === 'boolean' ? body.autoBackfill : undefined,
+        priority: typeof body.priority === 'number' ? body.priority : undefined,
+      });
+      return safeResponse(200, { ok: true, policy });
+    }
+
+    if (url.pathname === '/api/hydra/onboarding/preview' && method === 'POST') {
+      const preview = await runtime.service.previewOnboarding(owner);
+      return safeResponse(200, { ok: true, ...preview });
+    }
+
+    if (url.pathname === '/api/hydra/onboarding/reconcile' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra onboarding reconcile');
+      if (typeof body.provider === 'string' && typeof body.accountAlias === 'string') {
+        const result = await runtime.service.handleAccountLifecycleEvent(owner, {
+          eventType: (typeof body.eventType === 'string' ? body.eventType : 'manual_reconcile') as any,
+          provider: body.provider,
+          accountAlias: body.accountAlias,
+          idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+          preferredResourceNamespace: typeof body.targetNamespace === 'string' ? body.targetNamespace : undefined,
+          preferredLaneKey: typeof body.laneKey === 'string' ? (body.laneKey as any) : undefined,
+          dryRun: body.dryRun === true,
+          autoBackfill: body.autoBackfill !== false,
+        });
+        return safeResponse(200, { ok: true, ...result });
+      }
+      const result = await runtime.service.reconcileConnectedAccounts(owner, {
+        dryRun: body.dryRun === true,
+        autoBackfill: body.autoBackfill !== false,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/onboarding/select-resource' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra onboarding resource selection');
+      const result = await runtime.service.handleAccountLifecycleEvent(owner, {
+        eventType: 'manual_reconcile',
+        provider: String(body.provider || ''),
+        accountAlias: String(body.accountAlias || ''),
+        preferredResourceNamespace: String(body.targetNamespace || ''),
+        preferredLaneKey: typeof body.laneKey === 'string' ? (body.laneKey as any) : undefined,
+        idempotencyKey: `select:${body.provider}:${body.accountAlias}:${body.targetNamespace}`,
+        autoBackfill: body.autoBackfill !== false,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/backfill' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra backfill request');
+      const laneKey = typeof body.laneKey === 'string' ? body.laneKey : 'mirror_1';
+      const summary = await runtime.service.backfillLane(owner, laneKey, {
+        category: typeof body.category === 'string' ? (body.category as any) : undefined,
+        maxBatchSize: typeof body.maxBatchSize === 'number' ? body.maxBatchSize : 100,
+      });
+      return safeResponse(200, { ok: true, ...summary });
+    }
+
+    if (url.pathname === '/api/hydra/verify' && method === 'POST') {
+      const run = await runtime.service.runSync(owner, { triggerType: 'manual' });
+      return safeResponse(200, { ok: true, run });
+    }
+
     return safeResponse(404, { error: 'Hydra endpoint not found.', code: 'NOT_FOUND' });
   } catch (err) {
     if (err instanceof HydraServiceError) {
