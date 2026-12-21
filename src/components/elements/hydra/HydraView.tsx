@@ -32,6 +32,10 @@ import {
   type HydraLaneTileData,
   type HydraMultiLaneDiversityData,
   type HydraUnusableAccountItem,
+  type HydraInventorySummaryData,
+  type HydraIntraDriveSummaryData,
+  type HydraSchedulerStateData,
+  type HydraTwoPlaneHealthData,
 } from './HydraMultiLanePanel';
 
 interface HydraOverviewPayload {
@@ -229,6 +233,10 @@ interface HydraOverviewPayload {
   laneTiles?: HydraLaneTileData[];
   multiLaneDiversity?: HydraMultiLaneDiversityData;
   unusableAccounts?: HydraUnusableAccountItem[];
+  inventorySummary?: HydraInventorySummaryData;
+  intraDriveSummary?: HydraIntraDriveSummaryData;
+  schedulerState?: HydraSchedulerStateData | null;
+  twoPlaneHealth?: HydraTwoPlaneHealthData;
 }
 
 interface HydraViewProps {
@@ -669,6 +677,10 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
           laneTiles={overview.laneTiles}
           diversity={overview.multiLaneDiversity}
           unusableAccounts={overview.unusableAccounts || []}
+          inventorySummary={overview.inventorySummary}
+          intraDriveSummary={overview.intraDriveSummary}
+          schedulerState={overview.schedulerState}
+          twoPlaneHealth={overview.twoPlaneHealth}
           onRefresh={fetchOverview}
         />
       )}
