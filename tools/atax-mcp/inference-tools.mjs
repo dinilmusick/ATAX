@@ -80,6 +80,22 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
     format: 'openai',
     isFreeTier: true,
   },
+  vercel_ai: {
+    name: 'Vercel AI Gateway',
+    defaultModel: 'google/gemini-2.5-flash-lite',
+    url: 'https://ai-gateway.vercel.sh/v1/chat/completions',
+    apiKeyUrl: 'https://vercel.com/ai-gateway',
+    format: 'openai',
+    isFreeTier: true,
+  },
+  zai: {
+    name: 'Z.ai',
+    defaultModel: 'glm-4.7-flash',
+    url: 'https://api.z.ai/api/paas/v4/chat/completions',
+    apiKeyUrl: 'https://z.ai/manage-apikey/apikey-list',
+    format: 'openai',
+    isFreeTier: true,
+  },
   openrouter: {
     name: 'OpenRouter',
     defaultModel: 'openrouter/free',
@@ -659,10 +675,13 @@ export async function callInferenceProvider(
   } else {
     url = spec.url;
     headers.authorization = 'Bearer ' + candidate.token;
+    // Z.ai OpenAI-compatible PaaS v4 rejects temperature === 0 when sampling; clamp to 0.1.
+    const resolvedTemperature =
+      candidate.providerId === 'zai' && temperature === 0 ? 0.1 : temperature;
     body = {
       model: targetModel,
       messages: buildOpenAiMessages(messages, system, prompt),
-      ...(temperature !== undefined ? { temperature } : {}),
+      ...(resolvedTemperature !== undefined ? { temperature: resolvedTemperature } : {}),
       ...(resolvedMaxTokens !== undefined ? { max_tokens: resolvedMaxTokens } : {}),
       ...(toolDefs
         ? {
