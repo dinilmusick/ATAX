@@ -8,6 +8,8 @@ import {
 } from './resource-telemetry.mjs';
 import { createAtaxGravityRuntime } from '../../shared/gravity/atax-runtime.mjs';
 import { createInferenceResourceSource } from './gravity-resource-sources.mjs';
+import { GRAVITY_DOMAIN_PROFILES } from '../../shared/gravity-policy.mjs';
+import { listInferenceModels } from './provider-adapters.mjs';
 import {providerTools} from './provider-accounts.mjs';
 
 const findTool=(name)=>inferenceTools.find(x=>x.name===name);
@@ -52,10 +54,17 @@ test('gravity neura_inference applies usage spread, error penalty, and 429 coold
   resetAccountUsage();
 });
 
-test('atax_inference_providers exposes all 10 inference providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
+test('atax_inference_providers exposes all 12 inference providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
   resetAccountUsage();
   const res=await findTool('atax_inference_providers').invoke({},null,owner,{env:baseEnv,fetcher:fetch});
-  assert.equal(res.providers.length,10);
+  assert.equal(res.providers.length,12);
+  for(const pid of ['nvidia','vercel_ai','zai']){
+    const entry=res.providers.find(p=>p.providerId===pid);
+    assert.ok(entry,`expected provider ${pid}`);
+    assert.equal(entry.isFreeTier,true);
+    assert.ok(entry.defaultModel);
+    assert.ok(entry.apiKeyUrl.startsWith('https://'));
+  }
   assert.deepEqual(res.providers.map(p=>p.providerId),INFERENCE_PROVIDER_IDS);
   const groq=res.providers.find(p=>p.providerId==='groq');
   assert.deepEqual(groq.aliases,['GROUP_A','GROUP_B']);
@@ -282,4 +291,90 @@ test('reasoning models enforce a 256-token floor when called with low maxTokens'
   assert.equal(out.text,'OK');
   assert.equal(body.max_tokens,256);
   resetAccountUsage();
+});
+
+test('nvidia, vercel_ai, and zai execute OpenAI-compatible inference and apply Z.ai temperature + reasoning guards',async()=>{
+  resetAccountUsage();
+  const env={
+    MCP_SHARED_SUBJECT:'owner',
+    MCP_SHARED_TOKEN_SHA256:'test-hash',
+    AI_KEY_nvidia__PRIMARY:'nvidia-test-placeholder',
+    AI_KEY_vercel_ai__PRIMARY:'vercel-ai-test-placeholder',
+    AI_KEY_zai__PRIMARY:'zai-test-placeholder',
+  };
+  const calls=[];
+  const fetcher=async(url,init)=>{
+    calls.push({url,auth:init.headers.authorization,body:JSON.parse(init.body)});
+    return Response.json({
+      choices:[{message:{content:'OK'}}],
+      usage:{prompt_tokens:5,completion_tokens:2,total_tokens:7},
+    });
+  };
+
+  const nv=await findTool('atax_inference_execute').invoke({
+    providerId:'nvidia',
+    alias:'PRIMARY',
+    prompt:'Reply OK',
+    maxTokens:32,
+  },null,owner,{env,fetcher});
+  assert.equal(nv.providerId,'nvidia');
+  assert.equal(nv.text,'OK');
+  assert.equal(calls[0].url,'https://integrate.api.nvidia.com/v1/chat/completions');
+  assert.equal(calls[0].body.model,'meta/llama-3.1-8b-instruct');
+
+  const vc=await findTool('atax_inference_execute').invoke({
+    providerId:'vercel_ai',
+    alias:'PRIMARY',
+    prompt:'Reply OK',
+    maxTokens:32,
+  },null,owner,{env,fetcher});
+  assert.equal(vc.providerId,'vercel_ai');
+  assert.equal(vc.text,'OK');
+  assert.equal(calls[1].url,'https://ai-gateway.vercel.sh/v1/chat/completions');
+  assert.equal(calls[1].body.model,'google/gemini-2.5-flash-lite');
+
+  const zai=await findTool('atax_inference_execute').invoke({
+    providerId:'zai',
+    alias:'PRIMARY',
+    prompt:'Reply OK',
+    temperature:0,
+    maxTokens:32,
+  },null,owner,{env,fetcher});
+  assert.equal(zai.providerId,'zai');
+  assert.equal(zai.text,'OK');
+  assert.equal(calls[2].url,'https://api.z.ai/api/paas/v4/chat/completions');
+  assert.equal(calls[2].body.model,'glm-4.7-flash');
+  assert.equal(calls[2].body.temperature,0.1);
+  assert.equal(calls[2].body.max_tokens,256);
+  resetAccountUsage();
+});
+
+test('vercel_ai catalogue discovery filters non-language models and Gravity policy prioritizes new free providers',async()=>{
+  const order=GRAVITY_DOMAIN_PROFILES.neura_inference.providerPreferenceOrder;
+  assert.ok(order.includes('nvidia'));
+  assert.ok(order.includes('vercel_ai'));
+  assert.ok(order.includes('zai'));
+  assert.ok(order.indexOf('nvidia')<order.indexOf('cerebras'));
+  assert.ok(order.indexOf('vercel_ai')<order.indexOf('cerebras'));
+  assert.ok(order.indexOf('zai')<order.indexOf('cerebras'));
+
+  const fetcher=async(url)=>{
+    assert.equal(url,'https://ai-gateway.vercel.sh/v1/models');
+    return Response.json({
+      object:'list',
+      data:[
+        {id:'google/gemini-2.5-flash-lite',type:'language',name:'Gemini 2.5 Flash Lite'},
+        {id:'alibaba/happywan',type:'video',name:'HappyWan'},
+        {id:'cohere/embed-v4.0',type:'embedding',name:'Embed v4'},
+      ],
+    });
+  };
+  const cat=await listInferenceModels(
+    {provider:'vercel_ai',alias:'PRIMARY',token:'vercel-ai-test-placeholder'},
+    fetcher
+  );
+  assert.equal(cat.catalogueStatus,'available');
+  const chatModels=cat.models.filter(m=>m.chatCapable);
+  assert.equal(chatModels.length,1);
+  assert.equal(chatModels[0].runtimeModelId,'google/gemini-2.5-flash-lite');
 });
