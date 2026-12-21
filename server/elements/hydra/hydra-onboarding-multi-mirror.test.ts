@@ -6,7 +6,9 @@ import path from 'node:path';
 import {
   HydraService,
   InMemoryHydraStore,
+  SupabaseHydraStore,
 } from './service.ts';
+import { SupabaseHydraMultiLaneStore } from './onboarding.ts';
 import {
   createProductionHydraAdapterRegistry,
   InMemoryHydraShardAdapter,
@@ -683,4 +685,117 @@ test('Production registry never uses InMemoryHydraShardAdapter, migration enforc
     const val = validateHydraWorkflowNode({ id: `node-${op}`, operation: op });
     assert.equal(val.valid, true, `hydra_drive operation ${op} should be valid: ${val.errors.join(', ')}`);
   }
+});
+
+test('Production hardening: SupabaseHydraMultiLaneStore CRUD, auto-wiring on SupabaseHydraStore, and honest shard health guard', async () => {
+  const requests: Array<{ url: string; method: string; body?: any }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ url, method, body });
+
+    if (url.includes('/rest/v1/hydra_lanes')) {
+      return new Response(JSON.stringify(method === 'POST' ? [body] : [
+        {
+          lane_id: 'hlane_d1_mirror_1',
+          drive_id: 'd1',
+          owner_subject: 'owner-1',
+          lane_key: 'mirror_1',
+          lane_role: 'mirror',
+          lane_index: 1,
+          label: 'Mirror 1',
+          required: true,
+          enabled: true,
+          min_verified_copies: 1,
+          failure_domain_policy: { requireProviderIndependence: true, requireDistinctWorker: true },
+          health_status: 'healthy',
+          last_verified_at: null,
+          metadata: {},
+          created_at: '2026-12-21T00:00:00Z',
+          updated_at: '2026-12-21T00:00:00Z',
+        },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/hydra_routing_policies')) {
+      return new Response(JSON.stringify(method === 'POST' ? [body] : []), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/hydra_asset_lane_placements')) {
+      return new Response(JSON.stringify(method === 'POST' ? [body] : []), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/hydra_onboarding_events')) {
+      return new Response(JSON.stringify(method === 'POST' ? [body] : []), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/rest/v1/hydra_shards')) {
+      return new Response(JSON.stringify([
+        {
+          shard_id: 'hshd_unbound_r2',
+          drive_id: 'd1',
+          layout_id: 'hlay_m1',
+          owner_subject: 'owner-1',
+          role: 'mirror',
+          category: 'bucket',
+          provider: 'cloudflare_r2',
+          provider_family: 'cloudflare',
+          account_alias: 'TYPO_ALIAS',
+          provider_account_id: null,
+          credential_ref: null,
+          worker_id: null,
+          target_namespace: 'hydrive-bucket',
+          base_path: '',
+          enabled: true,
+          writable: true,
+          health_status: 'healthy',
+          capacity_status: 'unknown',
+          priority: 100,
+          lane_key: 'mirror_1',
+          metadata: {},
+          created_at: '2026-12-21T00:00:00Z',
+          updated_at: '2026-12-21T00:00:00Z',
+        },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const supaStore = new SupabaseHydraStore('https://example.supabase.co', 'svc-key', fakeFetch);
+  const service = new HydraService({ store: supaStore, productionMode: true });
+  assert.ok(service.onboarding.store instanceof SupabaseHydraMultiLaneStore, 'HydraService must wire SupabaseHydraMultiLaneStore when backed by SupabaseHydraStore');
+
+  const lanes = await service.onboarding.store.listLanes('d1');
+  assert.equal(lanes.length, 1);
+  assert.equal(lanes[0].laneKey, 'mirror_1');
+
+  await service.onboarding.store.saveLanePlacement({
+    placementId: 'hplc_a1_mirror_1',
+    driveId: 'd1',
+    assetId: 'a1',
+    ownerSubject: 'owner-1',
+    laneKey: 'mirror_1',
+    desiredShardId: 's1',
+    observedShardId: 's1',
+    observedObjectKey: 'obj/a1',
+    observedSha256: 'abc',
+    observedSizeBytes: 12,
+    verifiedAt: '2026-12-21T00:00:00Z',
+    placementState: 'aligned',
+    migrationTargetShardId: null,
+    migrationTargetObjectKey: null,
+    retryCount: 0,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    nextRetryAt: null,
+    checkpoint: {},
+    createdAt: '2026-12-21T00:00:00Z',
+    updatedAt: '2026-12-21T00:00:00Z',
+  });
+  assert.ok(requests.some((r) => r.url.includes('/rest/v1/hydra_asset_lane_placements') && r.method === 'POST'));
+
+  const shards = await supaStore.listShards('d1');
+  assert.equal(shards.length, 1);
+  assert.equal(shards[0].healthStatus, 'degraded', 'Unbound cloud shard must never report healthy');
+
+  const hydraToolsSrc = fs.readFileSync(path.join(process.cwd(), 'tools/atax-mcp/elements/hydra-tools.mjs'), 'utf8');
+  assert.ok(!hydraToolsSrc.includes("const status = assetsFailed === 0 ? 'completed' : 'degraded';"));
+  assert.ok(hydraToolsSrc.includes("'completed_with_warnings'"));
 });
