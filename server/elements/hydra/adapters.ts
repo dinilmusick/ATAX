@@ -426,6 +426,24 @@ export function resolveVaultTokenFromEnv(
     if (alias && env[`FRNES_KEY_backblaze_b2__${alias}`]) return env[`FRNES_KEY_backblaze_b2__${alias}`] || null;
     return env.BACKBLAZE_B2_TOKEN || env.BACKBLAZE_B2_KEY || null;
   }
+  if (norm === 'tigris') {
+    if (alias && env[`TIGRIS_TOKEN_${alias}`]) return env[`TIGRIS_TOKEN_${alias}`] || null;
+    if (alias && env[`FRNES_KEY_tigris__${alias}`]) return env[`FRNES_KEY_tigris__${alias}`] || null;
+    return env.TIGRIS_TOKEN || null;
+  }
+  if (norm === 'supabase_db' || norm === 'supabase_storage' || provider === 'supabase') {
+    if (alias && env[`SUPABASE_TOKEN_${alias}`]) return env[`SUPABASE_TOKEN_${alias}`] || null;
+    if (alias && env[`SUPABASE_ACCESS_TOKEN_${alias}`]) return env[`SUPABASE_ACCESS_TOKEN_${alias}`] || null;
+    if (alias && env[`SUPABASE_KEY_${alias}`]) return env[`SUPABASE_KEY_${alias}`] || null;
+    if (alias && env[`FRNES_KEY_supabase__${alias}`]) return env[`FRNES_KEY_supabase__${alias}`] || null;
+    return env.SUPABASE_ACCESS_TOKEN || env.SUPABASE_TOKEN || null;
+  }
+  if (norm === 'neon') {
+    if (alias && env[`NEON_TOKEN_${alias}`]) return env[`NEON_TOKEN_${alias}`] || null;
+    if (alias && env[`NEON_API_KEY_${alias}`]) return env[`NEON_API_KEY_${alias}`] || null;
+    if (alias && env[`FRNES_KEY_neon__${alias}`]) return env[`FRNES_KEY_neon__${alias}`] || null;
+    return env.NEON_API_KEY || env.NEON_TOKEN || null;
+  }
   return null;
 }
 
@@ -921,6 +939,71 @@ export class LiveGitHydraAdapter implements HydraShardAdapter {
     return { deleted: true };
   }
 
+  async discoverResources(
+    provider: string,
+    accountAlias: string
+  ): Promise<Array<{ resourceId: string; targetNamespace: string; label: string; metadata?: Record<string, unknown> }>> {
+    const normProvider = String(provider || '').trim().toLowerCase();
+    const token = this.tokenResolver(normProvider, accountAlias, this.env);
+    if (!token) {
+      throw new HydraAdapterError(
+        `Missing Vault token for ${normProvider} account "${accountAlias}".`,
+        'INVALID_CREDENTIALS',
+        { retryable: false, statusCode: 401 }
+      );
+    }
+    if (normProvider === 'github') {
+      const resp = await this.fetchImpl('https://api.github.com/user/repos?per_page=50&sort=updated', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'ATAX-Hydra/1.0',
+        },
+      });
+      if (!resp.ok) {
+        throw new HydraAdapterError(`GitHub repo discovery failed (${resp.status}).`, resp.status === 401 ? 'INVALID_CREDENTIALS' : resp.status === 403 ? 'INSUFFICIENT_PERMISSION' : 'PROVIDER_UNAVAILABLE', {
+          retryable: resp.status >= 500,
+          statusCode: resp.status,
+        });
+      }
+      const repos = (await resp.json().catch(() => [])) as Array<{ full_name?: string; default_branch?: string; private?: boolean }>;
+      return (Array.isArray(repos) ? repos : [])
+        .filter((r) => typeof r?.full_name === 'string' && r.full_name.trim().length > 0)
+        .map((r) => ({
+          resourceId: `github:${accountAlias}:${r.full_name}`,
+          targetNamespace: String(r.full_name),
+          label: `${r.full_name} (GitHub)`,
+          metadata: { defaultBranch: r.default_branch || 'main', private: Boolean(r.private) },
+        }));
+    }
+    if (normProvider === 'gitlab') {
+      const resp = await this.fetchImpl('https://gitlab.com/api/v4/projects?membership=true&per_page=50', {
+        method: 'GET',
+        headers: {
+          'PRIVATE-TOKEN': token,
+          Accept: 'application/json',
+        },
+      });
+      if (!resp.ok) {
+        throw new HydraAdapterError(`GitLab project discovery failed (${resp.status}).`, resp.status === 401 ? 'INVALID_CREDENTIALS' : resp.status === 403 ? 'INSUFFICIENT_PERMISSION' : 'PROVIDER_UNAVAILABLE', {
+          retryable: resp.status >= 500,
+          statusCode: resp.status,
+        });
+      }
+      const projects = (await resp.json().catch(() => [])) as Array<{ path_with_namespace?: string; default_branch?: string }>;
+      return (Array.isArray(projects) ? projects : [])
+        .filter((r) => typeof r?.path_with_namespace === 'string' && r.path_with_namespace.trim().length > 0)
+        .map((r) => ({
+          resourceId: `gitlab:${accountAlias}:${r.path_with_namespace}`,
+          targetNamespace: String(r.path_with_namespace),
+          label: `${r.path_with_namespace} (GitLab)`,
+          metadata: { defaultBranch: r.default_branch || 'main' },
+        }));
+    }
+    return [];
+  }
+
   async probeCapacity(shard: HydraShardRecord): Promise<HydraCapacityProbeResult> {
     const now = new Date().toISOString();
     const token = this.tokenResolver(shard.provider, shard.accountAlias, this.env);
@@ -976,3 +1059,4 @@ export function createHydraAdapterRegistry(
     },
   };
 }
+export * from './live-adapters.ts';
