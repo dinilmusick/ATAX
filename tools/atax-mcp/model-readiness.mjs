@@ -1193,6 +1193,21 @@ export async function runModelReadinessTest({
           if (rid.endsWith(':free')) return 2;
           return 5;
         }
+        if (pid === 'nvidia') {
+          if (rid === 'meta/llama-3.1-8b-instruct' || rid === 'meta/llama-3.3-70b-instruct') return 1;
+          if (rid.startsWith('meta/llama-3') || rid.startsWith('mistralai/') || rid.startsWith('qwen/')) return 2;
+          return 5;
+        }
+        if (pid === 'vercel_ai') {
+          if (rid === 'google/gemini-2.5-flash-lite' || rid === 'openai/gpt-oss-20b') return 1;
+          if (rid.endsWith('-free') || rid === 'openai/gpt-4o-mini' || rid === 'alibaba/qwen3.7-flash') return 2;
+          return 5;
+        }
+        if (pid === 'zai') {
+          if (rid === 'glm-4.7-flash') return 1;
+          if (rid.includes('flash')) return 2;
+          return 5;
+        }
         return 5;
       };
       candidateRows.sort((a, b) => {
