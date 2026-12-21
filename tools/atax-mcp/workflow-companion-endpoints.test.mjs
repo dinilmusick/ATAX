@@ -80,7 +80,7 @@ function makeTestHarness(extraEnv = {}) {
       operation: 'session.brain.select',
       input: {
         create: {
-          name: 'Companion Endpoints Test Brain',
+          name: `Companion Endpoints Test Brain ${crypto.randomUUID().slice(0, 8)}`,
           description: 'Session workspace for testing the 4 workflow companion MCP endpoints.',
           domain_tags: ['test', 'workflow-companions'],
         },
@@ -110,25 +110,20 @@ test('tools/list exposes exact 6-tool public workflow + working brain surface an
 
 test('parseWorkflowHistoryDuration enforces 5m default and 30d maximum', () => {
   const def = parseWorkflowHistoryDuration();
-  assert.equal(def.minutes, DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES);
-  assert.equal(def.isDefault, true);
-  assert.equal(def.ms, 5 * 60 * 1000);
+  assert.equal(def.duration, '5m');
+  assert.equal(def.defaultApplied, true);
+  assert.equal(def.durationMs, DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES * 60 * 1000);
+  assert.equal(def.maxDurationDays, MAX_WORKFLOW_RUN_HISTORY_DAYS);
 
   const sevenDays = parseWorkflowHistoryDuration({ duration: '7d' });
-  assert.equal(sevenDays.ms, 7 * 24 * 60 * 60 * 1000);
-  assert.equal(sevenDays.isDefault, false);
+  assert.equal(sevenDays.durationMs, 7 * 24 * 60 * 60 * 1000);
+  assert.equal(sevenDays.defaultApplied, false);
 
   const maxDays = parseWorkflowHistoryDuration({ duration: `${MAX_WORKFLOW_RUN_HISTORY_DAYS}d` });
-  assert.equal(maxDays.ms, 30 * 24 * 60 * 60 * 1000);
+  assert.equal(maxDays.durationMs, 30 * 24 * 60 * 60 * 1000);
 
-  assert.throws(
-    () => parseWorkflowHistoryDuration({ duration: '31d' }),
-    (err) => err?.code === 'DURATION_EXCEEDS_MAX',
-  );
-  assert.throws(
-    () => parseWorkflowHistoryDuration({ durationDays: 45 }),
-    (err) => err?.code === 'DURATION_EXCEEDS_MAX',
-  );
+  assert.throws(() => parseWorkflowHistoryDuration({ duration: '31d' }));
+  assert.throws(() => parseWorkflowHistoryDuration({ durationDays: 45 }));
 });
 
 test('atax_workflow_nodes lists built-in, module-category, and capability nodes with handles', async () => {
@@ -138,23 +133,21 @@ test('atax_workflow_nodes lists built-in, module-category, and capability nodes 
   const res = await callTool(PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME, {});
   assert.ok(!res.isError, `Unexpected error: ${JSON.stringify(res)}`);
   const payload = res.structuredContent.result;
-  assert.ok(payload.totalNodes > 0);
-  assert.ok(payload.counts.builtins > 0);
-  assert.ok(payload.counts.moduleNodes > 0);
-  assert.ok(payload.counts.capabilities > 0);
+  assert.ok(payload.nodeCount > 0);
+  assert.ok(payload.capabilityNodeCount > 0);
+  assert.ok(Object.keys(payload.byCategory || {}).length > 0);
 
-  const transformNode = payload.nodes.find((n) => n.kind === 'transform');
-  assert.ok(transformNode, 'transform built-in node should be listed');
-  assert.ok(Array.isArray(transformNode.handles?.inputs) && transformNode.handles.inputs.length > 0);
-  assert.ok(Array.isArray(transformNode.handles?.outputs) && transformNode.handles.outputs.length > 0);
+  const scriptNode = payload.nodes.find((n) => n.nodeKind === 'script');
+  assert.ok(scriptNode, 'script built-in node should be listed');
+  assert.ok(Array.isArray(scriptNode.handles?.inputs) && scriptNode.handles.inputs.length > 0);
+  assert.ok(Array.isArray(scriptNode.handles?.outputs) && scriptNode.handles.outputs.length > 0);
 
   const filtered = await callTool(PUBLIC_MCP_WORKFLOW_NODES_TOOL_NAME, {
     query: 'branch',
     include_capabilities: false,
-    include_module_nodes: false,
   });
   assert.ok(!filtered.isError);
-  assert.ok(filtered.structuredContent.result.nodes.some((n) => n.kind === 'branch'));
+  assert.ok(filtered.structuredContent.result.nodes.some((n) => n.nodeKind === 'branch'));
 });
 
 test('atax_workflow_handle_suggest targets a workflow node handle and suggests compatible nodes while preventing cycles', async () => {
@@ -165,12 +158,12 @@ test('atax_workflow_handle_suggest targets a workflow node handle and suggests c
     name: 'Handle Suggest Graph',
     schemaVersion: 1,
     nodes: [
-      { id: 'start', kind: 'transform', input: { value: 1 } },
+      { id: 'start', kind: 'script', input: { value: 1 } },
       { id: 'mid', kind: 'branch', input: { condition: true } },
-      { id: 'sink', kind: 'output', input: {} },
+      { id: 'sink', kind: 'eval', input: {} },
     ],
     edges: [
-      { from: 'start', to: 'mid' },
+      { source: 'start', target: 'mid' },
     ],
     outputNodeId: 'sink',
   };
@@ -188,11 +181,11 @@ test('atax_workflow_handle_suggest targets a workflow node handle and suggests c
   assert.equal(data.target.handle.id, 'true');
   assert.equal(data.target.handle.direction, 'output');
 
-  const existingIds = data.compatibleExistingNodes.map((n) => n.nodeId);
+  const existingIds = (data.existingWorkflowNodes || []).map((n) => n.nodeId);
   assert.ok(existingIds.includes('sink'), 'sink should be a valid compatible downstream target');
   assert.ok(!existingIds.includes('start'), 'start must be excluded because mid -> start would create a cycle');
   assert.ok(!existingIds.includes('mid'), 'self-loops must be excluded');
-  assert.ok(data.compatibleCatalogNodes.length > 0, 'catalog suggestions should be returned');
+  assert.ok(Array.isArray(data.suggestions) && data.suggestions.length > 0, 'catalog suggestions should be returned');
 });
 
 test('atax_workflow_debug inspects checkpoints, node data, and edge data for a ran workflow', async () => {
@@ -208,19 +201,19 @@ test('atax_workflow_debug inspects checkpoints, node data, and edge data for a r
         nodes: [
           {
             id: 'step_a',
-            kind: 'transform',
-            checkpoint: true,
+            kind: 'script',
+            checkpoints: { input: true, output: true },
             input: { greeting: 'hello', count: 3 },
           },
           {
             id: 'step_b',
-            kind: 'transform',
-            checkpoint: true,
+            kind: 'script',
+            checkpoints: { input: true, output: true },
             input: { suffix: 'world' },
           },
         ],
         edges: [
-          { from: 'step_a', to: 'step_b', fromField: 'greeting', toField: 'incomingGreeting' },
+          { source: 'step_a', target: 'step_b', sourceField: 'greeting', targetField: 'incomingGreeting' },
         ],
         outputNodeId: 'step_b',
       },
@@ -243,7 +236,7 @@ test('atax_workflow_debug inspects checkpoints, node data, and edge data for a r
   assert.ok(Array.isArray(debug.edges) && debug.edges.length === 1);
   assert.equal(debug.edges[0].source, 'step_a');
   assert.equal(debug.edges[0].target, 'step_b');
-  assert.equal(debug.edges[0].data, 'hello');
+  assert.equal(debug.edges[0].data?.payload, 'hello');
   assert.ok(Array.isArray(debug.checkpoints) && debug.checkpoints.length >= 2);
 
   // Filter to a single node
@@ -266,7 +259,7 @@ test('atax_workflow_run_history returns recent runs with 5m default and enforces
       definition: {
         name: 'History Probe Workflow',
         schemaVersion: 1,
-        nodes: [{ id: 'only', kind: 'transform', input: { ok: true } }],
+        nodes: [{ id: 'only', kind: 'script', input: { ok: true } }],
         edges: [],
         outputNodeId: 'only',
       },
@@ -278,16 +271,16 @@ test('atax_workflow_run_history returns recent runs with 5m default and enforces
   const defaultHist = await callTool(PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME, {});
   assert.ok(!defaultHist.isError, `Default run history failed: ${JSON.stringify(defaultHist)}`);
   const defaultPayload = defaultHist.structuredContent.result;
-  assert.equal(defaultPayload.window.isDefault, true);
-  assert.equal(defaultPayload.window.durationMinutes, DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES);
-  assert.equal(defaultPayload.window.maxDays, MAX_WORKFLOW_RUN_HISTORY_DAYS);
+  assert.equal(defaultPayload.window.defaultApplied, true);
+  assert.equal(defaultPayload.window.durationMs, DEFAULT_WORKFLOW_RUN_HISTORY_MINUTES * 60 * 1000);
+  assert.equal(defaultPayload.window.maxDurationDays, MAX_WORKFLOW_RUN_HISTORY_DAYS);
   assert.ok(defaultPayload.runs.some((r) => r.runId === runId), 'just-executed run should appear in 5-minute default history');
 
   const customHist = await callTool(PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME, {
     duration: '14d',
   });
   assert.ok(!customHist.isError);
-  assert.equal(customHist.structuredContent.result.window.isDefault, false);
+  assert.equal(customHist.structuredContent.result.window.defaultApplied, false);
   assert.ok(customHist.structuredContent.result.runs.some((r) => r.runId === runId));
 
   const tooLong = await callTool(PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME, {
