@@ -199,8 +199,12 @@ function buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector =
       continue;
     }
     const extracted = edge.sourceField ? readPath(upstreamValue, edge.sourceField) : upstreamValue;
+    const namedHandle = typeof edge.targetHandle === 'string' ? edge.targetHandle.trim() : '';
     if (edge.targetField) {
       merged[edge.targetField] = extracted;
+    } else if (namedHandle && namedHandle !== 'in' && namedHandle !== 'default') {
+      const targetKey = namedHandle === 'model' ? 'modelSelection' : namedHandle;
+      merged[targetKey] = extracted;
     } else if (isObj(extracted)) {
       Object.assign(merged, extracted);
     } else {
@@ -675,27 +679,63 @@ export function createWorkflowPersistenceStore() {
       };
     },
 
-    async saveRunDebugTrace(_db, trace) {
+    async saveRunDebugTrace(db, trace) {
       if (!trace || !trace.workflowId || !trace.runId) return trace;
       const key = `${trace.workflowId}::${trace.runId}`;
-      debugTracesByRun.set(key, JSON.parse(JSON.stringify(trace)));
+      const cloned = JSON.parse(JSON.stringify(trace));
+      debugTracesByRun.set(key, cloned);
       if (debugTracesByRun.size > 500) {
         const oldestKey = debugTracesByRun.keys().next().value;
         if (oldestKey) debugTracesByRun.delete(oldestKey);
       }
-      return trace;
+      // Persist bounded redacted debug trace durably so cross-isolate debug calls see nodes & edge payloads
+      if (db && trace.ownerId) {
+        const traceCp = createWorkflowCheckpointRecord({
+          workflowId: trace.workflowId,
+          runId: trace.runId,
+          nodeId: '__run_debug_trace__',
+          phase: 'output',
+          payload: cloned,
+          ownerId: trace.ownerId,
+          maxBytes: 131072,
+          nowMs: Date.now(),
+        });
+        await tryRpc(db, 'atax_mcp_workflow_checkpoint_put_v1', {
+          owner_subject_in: trace.ownerId,
+          payload: traceCp,
+        });
+      }
+      return cloned;
     },
 
-    async getRunDebugTrace(_db, { ownerId, workflowId, runId }) {
+    async getRunDebugTrace(db, { ownerId, workflowId, runId }) {
       const key = `${workflowId}::${runId}`;
       const trace = debugTracesByRun.get(key) || null;
-      if (!trace) return null;
-      if (trace.ownerId && ownerId && trace.ownerId !== ownerId) {
-        const err = new Error('Workflow run owner authorization failed.');
-        err.code = 'UNAUTHORIZED';
-        throw err;
+      if (trace) {
+        if (trace.ownerId && ownerId && trace.ownerId !== ownerId) {
+          const err = new Error('Workflow run owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        return JSON.parse(JSON.stringify(trace));
       }
-      return JSON.parse(JSON.stringify(trace));
+      if (db && ownerId) {
+        const rpcRes = await tryRpc(db, 'atax_mcp_workflow_checkpoint_get_v1', {
+          owner_subject_in: ownerId,
+          workflow_id_in: workflowId,
+          run_id_in: runId,
+          node_id_in: '__run_debug_trace__',
+          phase_in: 'output',
+        });
+        if (rpcRes.supported && isObj(rpcRes.value) && isObj(rpcRes.value.payload)) {
+          const payload = rpcRes.value.payload;
+          if (payload.runId && Array.isArray(payload.nodes)) {
+            debugTracesByRun.set(key, payload);
+            return JSON.parse(JSON.stringify(payload));
+          }
+        }
+      }
+      return null;
     },
 
     async listCheckpointsForRun(db, { ownerId, workflowId, runId }) {
@@ -3916,16 +3956,34 @@ export function createCapabilityWorkflowService({
             ? { source: 'execution_trace', ...tNode.output }
             : null;
 
+      const resolvedCategory = tNode?.moduleCategory || summary?.moduleCategory || resolveNodeModuleCategory(n, adapterRegistry);
+      const outPayload = outputBlock?.payload && isObj(outputBlock.payload) ? outputBlock.payload : null;
+      const neuraDiagnostics = resolvedCategory === 'neura'
+        ? redactSecretFields({
+            operation: outPayload?.operation || n.operation || tNode?.operation || null,
+            selectedProvider: outPayload?.providerId || outPayload?.modelSelection?.providerId || outPayload?.selectedModel?.providerId || outPayload?.routing?.provider_id || null,
+            accountAlias: outPayload?.alias || outPayload?.modelSelection?.alias || outPayload?.selectedModel?.alias || outPayload?.routing?.account_alias || null,
+            modelId: outPayload?.model || outPayload?.modelSelection?.modelId || outPayload?.selectedModel?.modelId || outPayload?.routing?.model || null,
+            readiness: outPayload?.readiness || outPayload?.modelSelection?.readiness || outPayload?.selectedModel?.readiness || null,
+            httpStatus: outPayload?.httpStatus ?? null,
+            tokenUsage: outPayload?.tokenUsage || outPayload?.observability?.tokenUsage || null,
+            failoverChain: outPayload?.failoverChain || outPayload?.observability?.failoverChain || outPayload?.routing?.failover_chain || [],
+            workingBrainId: outPayload?.workingBrainId || null,
+            failure: tNode?.failure || null,
+          })
+        : undefined;
+
       return {
         nodeId: n.id,
         kind: n.kind || 'capability_endpoint',
-        moduleCategory: tNode?.moduleCategory || summary?.moduleCategory || resolveNodeModuleCategory(n, adapterRegistry),
+        moduleCategory: resolvedCategory,
         ...(n.capabilityId ? { capabilityId: n.capabilityId } : {}),
         ...(n.endpointId ? { endpointId: n.endpointId } : {}),
         ...(n.operation ? { operation: n.operation } : {}),
         status: tNode?.status || summary?.status || 'not_executed',
         durationMs: tNode?.durationMs ?? summary?.durationMs ?? 0,
         error: tNode?.error || summary?.error || null,
+        ...(neuraDiagnostics ? { neuraDiagnostics } : {}),
         ...(inputBlock !== undefined ? { input: inputBlock } : {}),
         ...(outputBlock !== undefined ? { output: outputBlock } : {}),
         incomingEdgeIds: inspectedEdges.filter((e) => e.target === n.id).map((e) => e.edgeId),
@@ -3944,7 +4002,7 @@ export function createCapabilityWorkflowService({
     const filteredCheckpoints = includeCheckpoints === false
       ? []
       : persistedCheckpoints
-          .filter((cp) => (!nodeId || cp.nodeId === nodeId) && (phase === 'all' || cp.phase === phase))
+          .filter((cp) => cp.nodeId !== '__run_debug_trace__' && (!nodeId || cp.nodeId === nodeId) && (phase === 'all' || cp.phase === phase))
           .map((cp) => ({
             checkpointId: cp.id,
             nodeId: cp.nodeId,

@@ -3190,7 +3190,9 @@ export async function listInferenceModels(
   const models = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const rawId = String(item.id || item.name || item.modelId || '').trim();
+    const rawId = normalizedProvider === 'cloudflare'
+      ? String(item.name || item.id || item.modelId || '').trim()
+      : String(item.id || item.name || item.modelId || '').trim();
     const runtimeModelId = normalizedProvider === 'google'
       ? rawId.replace(/^models\//, '').trim()
       : rawId;

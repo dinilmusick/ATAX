@@ -373,6 +373,7 @@ test('delegated prompt selects internal model via intelligence routing, enforces
             domainTags: ['cloudflare', 'supabase'],
             healthy: true,
             quotaRemaining: 100,
+            readiness: { status: 'ready', testedAt: new Date().toISOString(), workingAliases: ['PRIMARY'] },
           },
           {
             providerId: 'groq',
@@ -382,6 +383,7 @@ test('delegated prompt selects internal model via intelligence routing, enforces
             domainTags: ['general'],
             healthy: true,
             quotaRemaining: 100,
+            readiness: { status: 'ready', testedAt: new Date().toISOString(), workingAliases: ['PRIMARY'] },
           },
         ];
       }

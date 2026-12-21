@@ -70,6 +70,8 @@ import {
   executeWeightedInference,
 } from './inference-tools.mjs';
 import { rankIntelligenceCandidates } from './intelligence-routing.mjs';
+import { extractModelReadiness } from './model-readiness.mjs';
+import { GRAVITY_DOMAIN_PROFILES } from '../../shared/gravity-policy.mjs';
 
 const CONTEXT_BOILERPLATE_TAGS = new Set([
   'please', 'help', 'issue', 'issues', 'problem', 'problems', 'thing', 'things', 'stuff',
@@ -1274,13 +1276,38 @@ export async function retrieveContext({
 async function selectInternalModelForPrompt({
   semanticTags = [],
   preferredCapabilities = [],
+  explicitProviderId = null,
+  explicitModelId = null,
+  explicitAlias = null,
+  includePaid = false,
+  intelligenceSpec = null,
+  principal = null,
   db = null,
   env = {},
+  nowMs = Date.now(),
 } = {}) {
+  const normalizedExplicitProvider = explicitProviderId ? String(explicitProviderId).trim().toLowerCase() : null;
+  const normalizedExplicitModel = explicitModelId ? String(explicitModelId).trim() : null;
+  const normalizedExplicitAlias = explicitAlias ? String(explicitAlias).trim().toUpperCase() : null;
+
+  if (normalizedExplicitProvider || normalizedExplicitModel) {
+    return {
+      providerId: normalizedExplicitProvider,
+      modelId: normalizedExplicitModel || (normalizedExplicitProvider ? AI_PROVIDER_ENDPOINTS[normalizedExplicitProvider]?.defaultModel : null),
+      alias: normalizedExplicitAlias,
+      selectionSource: 'explicit_override',
+      routingScore: null,
+      matchedCapabilities: 0,
+      matchedDomains: 0,
+      fallbackCandidates: [],
+      explicitLocked: true,
+    };
+  }
+
   const configuredByProvider = new Map();
   for (const providerId of INFERENCE_PROVIDER_IDS) {
     try {
-      const map = configuredInferenceAccounts(env, providerId);
+      const map = configuredInferenceAccounts(env, providerId, principal);
       if (map.size > 0) configuredByProvider.set(providerId, [...map.values()]);
     } catch { /* skip unknown/unconfigured */ }
   }
@@ -1296,13 +1323,15 @@ async function selectInternalModelForPrompt({
     }
   }
 
-  const requirement = {
-    minimum: 40,
-    tolerance: 25,
-    dimensions: { reasoning: 65, planning: 55, context: 60 },
-    domainTags: [],
-    requiredCapabilities: [],
-  };
+  const requirement = intelligenceSpec && typeof intelligenceSpec === 'object'
+    ? intelligenceSpec
+    : {
+        minimum: 40,
+        tolerance: 25,
+        dimensions: { reasoning: 65, planning: 55, context: 60 },
+        domainTags: [],
+        requiredCapabilities: [],
+      };
 
   const preferredSet = new Set(
     (Array.isArray(preferredCapabilities) ? preferredCapabilities : [])
@@ -1317,6 +1346,8 @@ async function selectInternalModelForPrompt({
     const modelId = String(row.modelId || row.model_id || row.runtimeModelId || '').trim();
     if (!providerId || !modelId || !configuredByProvider.has(providerId)) continue;
     if (row.enabled === false) continue;
+    if (!includePaid && AI_PROVIDER_ENDPOINTS[providerId]?.isFreeTier === false) continue;
+    const readiness = extractModelReadiness(row, { nowMs });
     const rawDims = row.dimensions || row.intelligence_dimensions || {};
     const caps = Array.isArray(row.capabilities) ? row.capabilities : Array.isArray(row.requiredCapabilities) ? row.requiredCapabilities : [];
     const domains = Array.isArray(row.domainTags) ? row.domainTags : Array.isArray(row.domain_tags) ? row.domain_tags : [];
@@ -1324,7 +1355,9 @@ async function selectInternalModelForPrompt({
       providerId,
       modelId,
       runtimeModelId: row.runtimeModelId || row.runtime_model_id || modelId,
+      alias: row.alias || row.accountAlias || (readiness.workingAliases[0] || null),
       healthy: row.healthy !== false,
+      readiness,
       quotaRemaining: Number.isFinite(Number(row.quotaRemaining)) ? Number(row.quotaRemaining) : 1,
       profile: {
         modelId,
@@ -1345,43 +1378,65 @@ async function selectInternalModelForPrompt({
   }
 
   if (candidates.length > 0) {
-    const ranked = rankIntelligenceCandidates(requirement, candidates);
-    ranked.sort(
+    const ranked = rankIntelligenceCandidates(requirement, candidates, nowMs, {
+      requireVerifiedReadiness: true,
+    });
+    const eligibleRanked = ranked.filter((c) => c.available && c.readinessEligible && c.routingScore > 0);
+    eligibleRanked.sort(
       (a, b) =>
         (b.capabilityOverlap - a.capabilityOverlap) ||
         (b.domainOverlap - a.domainOverlap) ||
         (b.routingScore - a.routingScore),
     );
-    const best = ranked[0];
+    const best = eligibleRanked[0];
     if (best) {
       return {
         providerId: best.providerId,
         modelId: best.runtimeModelId || best.modelId,
+        alias: best.alias || null,
+        readiness: best.readiness || null,
         selectionSource: 'intelligence_catalog',
         routingScore: Number((best.routingScore || 0).toFixed(3)),
         matchedCapabilities: best.capabilityOverlap,
         matchedDomains: best.domainOverlap,
+        fallbackCandidates: eligibleRanked.slice(1, 5).map((c) => ({
+          providerId: c.providerId,
+          modelId: c.runtimeModelId || c.modelId,
+          alias: c.alias || null,
+          readiness: c.readiness || null,
+        })),
+        explicitLocked: false,
       };
     }
   }
 
-  // Fallback to configured free-tier providers first, then any configured provider
-  const freeFirst = [...configuredByProvider.keys()].sort((a, b) => {
-    const af = AI_PROVIDER_ENDPOINTS[a]?.isFreeTier ? 1 : 0;
-    const bf = AI_PROVIDER_ENDPOINTS[b]?.isFreeTier ? 1 : 0;
-    return bf - af || a.localeCompare(b);
-  });
+  // Fallback to Gravity-ordered free-tier routing (do NOT lock providerId so executeWeightedInference fails over cleanly)
+  const gravityOrder = (GRAVITY_DOMAIN_PROFILES?.['neura.inference.v1']?.providerPreference || [])
+    .map((p) => (p === 'google_ai_studio' ? 'google' : p));
+  const freeFirst = [...configuredByProvider.keys()]
+    .filter((pid) => includePaid || AI_PROVIDER_ENDPOINTS[pid]?.isFreeTier !== false)
+    .sort((a, b) => {
+      const af = AI_PROVIDER_ENDPOINTS[a]?.isFreeTier ? 1 : 0;
+      const bf = AI_PROVIDER_ENDPOINTS[b]?.isFreeTier ? 1 : 0;
+      if (bf !== af) return bf - af;
+      const ai = gravityOrder.indexOf(a);
+      const bi = gravityOrder.indexOf(b);
+      if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+      return a.localeCompare(b);
+    });
   if (freeFirst.length === 0) {
     throw new Error('No enabled AI inference accounts configured for delegated prompt execution.');
   }
-  const providerId = freeFirst[0];
   return {
-    providerId,
-    modelId: AI_PROVIDER_ENDPOINTS[providerId].defaultModel,
-    selectionSource: 'configured_provider_fallback',
+    providerId: null,
+    modelId: null,
+    alias: null,
+    selectionSource: 'gravity_weighted_failover',
     routingScore: null,
     matchedCapabilities: 0,
     matchedDomains: 0,
+    fallbackCandidates: [],
+    explicitLocked: false,
   };
 }
 
@@ -1395,6 +1450,11 @@ export async function executeDelegatedPrompt({
   action_id = null,
   working_brain_id = null,
   preferred_capabilities = [],
+  provider_id = null,
+  model = null,
+  alias = null,
+  include_paid = false,
+  intelligence_spec = null,
   max_context_chars = 8000,
   max_tokens = DELEGATED_PROMPT_MAX_TOKENS_DEFAULT,
   principal,
@@ -1436,12 +1496,19 @@ export async function executeDelegatedPrompt({
   const promptTagInfo = extractContextTags({ query: envelope.prompt, maxTags: 16 });
   const routingTags = Array.from(new Set([...(retrieved.semantic_tags || []), ...promptTagInfo.normalizedTags])).slice(0, 24);
 
-  // Step 2: Select internal provider/model using existing intelligence routing
+  // Step 2: Select internal provider/model using verified readiness & Gravity routing
   const modelSelection = await selectInternalModelForPrompt({
     semanticTags: routingTags,
     preferredCapabilities: preferred_capabilities,
+    explicitProviderId: provider_id,
+    explicitModelId: model,
+    explicitAlias: alias,
+    includePaid: include_paid === true,
+    intelligenceSpec: intelligence_spec,
+    principal,
     db,
     env,
+    nowMs: now,
   });
 
   // Step 4: Couple bounded context with untrusted user prompt behind explicit injection boundaries
@@ -1477,21 +1544,69 @@ export async function executeDelegatedPrompt({
     64,
     Math.min(DELEGATED_PROMPT_MAX_TOKENS_LIMIT, Number(max_tokens) || DELEGATED_PROMPT_MAX_TOKENS_DEFAULT),
   );
-  const inferenceResult = await executeWeightedInference(
-    {
-      prompt: coupledPrompt,
-      system: systemPrompt,
-      providerId: modelSelection.providerId,
-      model: modelSelection.modelId,
-      temperature: 0.2,
-      maxTokens: boundedMaxTokens,
-      includePaid: false,
-    },
-    principal,
-    env,
-    fetcher,
-    db,
-  );
+  const attemptTargets = [];
+  if (modelSelection.providerId || modelSelection.modelId) {
+    attemptTargets.push({
+      providerId: modelSelection.providerId || undefined,
+      model: modelSelection.modelId || undefined,
+      alias: modelSelection.alias || undefined,
+    });
+  }
+  for (const fb of modelSelection.fallbackCandidates || []) {
+    attemptTargets.push({
+      providerId: fb.providerId || undefined,
+      model: fb.modelId || undefined,
+      alias: fb.alias || undefined,
+    });
+  }
+  if (!modelSelection.explicitLocked) {
+    attemptTargets.push({ providerId: undefined, model: undefined, alias: undefined });
+  }
+
+  let inferenceResult = null;
+  let lastError = null;
+  const combinedFailoverChain = [];
+  for (const target of attemptTargets) {
+    try {
+      inferenceResult = await executeWeightedInference(
+        {
+          prompt: coupledPrompt,
+          system: systemPrompt,
+          ...(target.providerId ? { providerId: target.providerId } : {}),
+          ...(target.model ? { model: target.model } : {}),
+          ...(target.alias ? { alias: target.alias } : {}),
+          temperature: 0.2,
+          maxTokens: boundedMaxTokens,
+          includePaid: include_paid === true,
+        },
+        principal,
+        env,
+        fetcher,
+        db,
+      );
+      if (Array.isArray(inferenceResult?.failoverChain)) {
+        combinedFailoverChain.push(...inferenceResult.failoverChain);
+      }
+      break;
+    } catch (err) {
+      lastError = err;
+      if (Array.isArray(err?.failoverChain) && err.failoverChain.length > 0) {
+        combinedFailoverChain.push(...err.failoverChain);
+      } else if (target.providerId) {
+        combinedFailoverChain.push(`${target.providerId}:${target.alias || 'auto'}:failed`);
+      }
+      if (modelSelection.explicitLocked) break;
+    }
+  }
+  if (!inferenceResult) {
+    const err = lastError || new Error('All eligible AI inference providers failed for delegated prompt.');
+    err.failoverChain = combinedFailoverChain;
+    throw err;
+  }
+  inferenceResult = {
+    ...inferenceResult,
+    failoverChain: combinedFailoverChain.length > 0 ? combinedFailoverChain : (inferenceResult.failoverChain || []),
+  };
 
   const cleanResponseText = scrubInlineSecrets(inferenceResult?.text || '', env);
 
