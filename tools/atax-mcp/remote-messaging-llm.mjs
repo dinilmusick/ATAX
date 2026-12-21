@@ -39,6 +39,8 @@ const PROVIDER_LABELS = Object.freeze({
   huggingface: 'Hugging Face',
   together: 'Together AI',
   nvidia: 'NVIDIA NIM',
+  vercel_ai: 'Vercel AI Gateway',
+  zai: 'Z.ai',
   openai: 'OpenAI',
   anthropic: 'Anthropic',
 });
