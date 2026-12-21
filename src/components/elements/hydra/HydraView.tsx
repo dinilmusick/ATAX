@@ -27,6 +27,12 @@ import {
   HydraShardRecord,
   HydraSyncScheduleMode,
 } from '../../../../shared/elements/hydra/contract.mjs';
+import {
+  HydraMultiLanePanel,
+  type HydraLaneTileData,
+  type HydraMultiLaneDiversityData,
+  type HydraUnusableAccountItem,
+} from './HydraMultiLanePanel';
 
 interface HydraOverviewPayload {
   drive: {
@@ -220,6 +226,9 @@ interface HydraOverviewPayload {
     online: boolean;
     lastHeartbeatAt: string | null;
   }>;
+  laneTiles?: HydraLaneTileData[];
+  multiLaneDiversity?: HydraMultiLaneDiversityData;
+  unusableAccounts?: HydraUnusableAccountItem[];
 }
 
 interface HydraViewProps {
@@ -654,6 +663,15 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
           </button>
         </div>
       </section>
+
+      {overview?.laneTiles && overview.laneTiles.length > 0 && (
+        <HydraMultiLanePanel
+          laneTiles={overview.laneTiles}
+          diversity={overview.multiLaneDiversity}
+          unusableAccounts={overview.unusableAccounts || []}
+          onRefresh={fetchOverview}
+        />
+      )}
 
       {error && (
         <div role="alert" className="p-3 border border-rose-500/50 bg-rose-500/10 text-rose-200 text-xs font-mono rounded-sm flex items-center gap-2">
