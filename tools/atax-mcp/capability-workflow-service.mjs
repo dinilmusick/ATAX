@@ -88,6 +88,15 @@ import {
   createRecursiveEnvelope,
   spawnChildEnvelope,
 } from './fmrl-recursive-envelope.mjs';
+import {
+  SEMANTIC_FABRIC_DIMS,
+  buildTagVector64,
+  normalizeSemanticSlug,
+} from '../../shared/semantic-nlp-kernel.mjs';
+import {
+  computeScopeFabricAndGhostWires,
+  getWorkingBrain,
+} from './brain-store.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -4101,10 +4110,278 @@ export function createCapabilityWorkflowService({
     };
   }
 
+  const WORKFLOW_SEMANTIC_STOPWORDS = new Set([
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto', 'over', 'under',
+    'node', 'nodes', 'workflow', 'handle', 'handles', 'input', 'inputs', 'output', 'outputs',
+    'any', 'object', 'string', 'number', 'integer', 'boolean', 'array', 'null', 'data',
+    'value', 'values', 'result', 'results', 'payload', 'default', 'primary', 'module',
+    'category', 'capability', 'endpoint', 'atax', 'stock', 'custom', 'action', 'operation',
+    'operations', 'target', 'source', 'step', 'run', 'runs', 'true', 'false', 'pass', 'fail',
+    'out', 'in', 'use', 'using', 'via', 'all', 'get', 'set', 'list',
+  ]);
+
+  function extractWorkflowNodeSemanticTokens(parts = [], maxTokens = 32) {
+    const out = [];
+    const seen = new Set();
+    const pushToken = (raw) => {
+      const slug = normalizeSemanticSlug(raw);
+      if (!slug || slug.length < 3 || WORKFLOW_SEMANTIC_STOPWORDS.has(slug) || seen.has(slug)) return;
+      seen.add(slug);
+      out.push(slug);
+    };
+    const visit = (item) => {
+      if (out.length >= maxTokens || item === null || item === undefined) return;
+      if (Array.isArray(item)) {
+        for (const v of item) visit(v);
+        return;
+      }
+      if (typeof item !== 'string') return;
+      const trimmed = item.trim();
+      if (!trimmed) return;
+      // Include full normalized identifier when compact (e.g. hydra-drive, brain-context)
+      const fullSlug = normalizeSemanticSlug(trimmed);
+      if (fullSlug && fullSlug.length <= 40 && !fullSlug.includes('--')) {
+        const pieceCount = fullSlug.split('-').filter(Boolean).length;
+        if (pieceCount <= 3) pushToken(fullSlug);
+      }
+      // Split camelCase, snake_case, kebab-case, dots, slashes, and whitespace
+      const splitCamel = trimmed.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+      const pieces = splitCamel.split(/[^a-zA-Z0-9]+/).filter(Boolean);
+      for (const piece of pieces) {
+        if (out.length >= maxTokens) break;
+        pushToken(piece);
+      }
+    };
+    visit(parts);
+    return out;
+  }
+
+  function dotVec64(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || a.length === 0) return 0;
+    let sum = 0;
+    for (let i = 0; i < a.length; i += 1) sum += a[i] * b[i];
+    return Math.max(-1, Math.min(1, sum));
+  }
+
+  function normalizeVec64Local(vec) {
+    if (!Array.isArray(vec) || vec.length === 0) return null;
+    let normSq = 0;
+    for (let i = 0; i < vec.length; i += 1) normSq += vec[i] * vec[i];
+    if (normSq <= 1e-12) return null;
+    const inv = 1 / Math.sqrt(normSq);
+    const out = new Array(vec.length);
+    for (let i = 0; i < vec.length; i += 1) out[i] = vec[i] * inv;
+    return out;
+  }
+
+  function resolveWorkingBrainDistortionContext(workingBrainId) {
+    if (typeof workingBrainId !== 'string' || !workingBrainId.trim()) return null;
+    const wb = getWorkingBrain(workingBrainId.trim());
+    if (!wb || !wb.scopeKey) return null;
+    const computed = computeScopeFabricAndGhostWires(wb.scopeKey);
+    const fabric = computed?.fabric || null;
+    const tagVectors64 = isObj(fabric?.tagVectors64) ? fabric.tagVectors64 : {};
+    const baseTagVectors64 = isObj(fabric?.baseTagVectors64) ? fabric.baseTagVectors64 : {};
+    const tagDeltas64 = isObj(fabric?.tagDeltas64) ? fabric.tagDeltas64 : {};
+    const warpPairs = Array.isArray(fabric?.warpPairs) ? fabric.warpPairs : [];
+
+    const baseVecCache = new Map();
+    const getBaseVec = (slug) => {
+      if (baseVecCache.has(slug)) return baseVecCache.get(slug);
+      const v = Array.isArray(baseTagVectors64[slug]) && baseTagVectors64[slug].length === SEMANTIC_FABRIC_DIMS
+        ? baseTagVectors64[slug]
+        : buildTagVector64(slug);
+      baseVecCache.set(slug, v || null);
+      return v || null;
+    };
+
+    const getDistortedVec = (slug) => {
+      const v = tagVectors64[slug];
+      if (Array.isArray(v) && v.length === SEMANTIC_FABRIC_DIMS) return v;
+      return getBaseVec(slug);
+    };
+
+    // Identify all tags with non-zero 64D distortion in this Working Brain
+    const distortedTagMagnitudes = new Map();
+    for (const [slug, delta] of Object.entries(tagDeltas64)) {
+      if (!Array.isArray(delta) || delta.length !== SEMANTIC_FABRIC_DIMS) continue;
+      let magSq = 0;
+      for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) magSq += delta[d] * delta[d];
+      const mag = Math.sqrt(magSq);
+      if (mag > 1e-3) distortedTagMagnitudes.set(slug, mag);
+    }
+    for (const [slug, vec] of Object.entries(tagVectors64)) {
+      if (distortedTagMagnitudes.has(slug)) continue;
+      if (!Array.isArray(vec) || vec.length !== SEMANTIC_FABRIC_DIMS) continue;
+      const base = getBaseVec(slug);
+      if (!base) continue;
+      let diffSq = 0;
+      for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) {
+        const diff = vec[d] - base[d];
+        diffSq += diff * diff;
+      }
+      const mag = Math.sqrt(diffSq);
+      if (mag > 1e-3) distortedTagMagnitudes.set(slug, mag);
+    }
+
+    const warpPairLookup = new Map();
+    for (const pair of warpPairs) {
+      const a = normalizeSemanticSlug(pair?.tagA || '');
+      const b = normalizeSemanticSlug(pair?.tagB || '');
+      const strength = Number(pair?.strength);
+      if (!a || !b || a === b || !Number.isFinite(strength) || strength <= 0) continue;
+      const key = a < b ? `${a}::${b}` : `${b}::${a}`;
+      warpPairLookup.set(key, Math.max(warpPairLookup.get(key) || 0, Math.min(1, strength)));
+    }
+
+    // Build Working Brain distorted focus centroid from distorted tags
+    let brainFocusVec = null;
+    if (distortedTagMagnitudes.size > 0) {
+      const acc = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+      for (const [slug, mag] of distortedTagMagnitudes.entries()) {
+        const v = getDistortedVec(slug);
+        if (!v) continue;
+        const w = Math.max(0.1, Math.min(2.0, mag));
+        for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) acc[d] += v[d] * w;
+      }
+      brainFocusVec = normalizeVec64Local(acc);
+    }
+
+    const distortionApplied = distortedTagMagnitudes.size > 0 || warpPairLookup.size > 0;
+
+    return {
+      workingBrainId: wb.id,
+      workingBrainName: wb.name || wb.id,
+      scopeKey: wb.scopeKey,
+      distortionApplied,
+      pinnedTagCount: distortedTagMagnitudes.size,
+      warpPairCount: warpPairLookup.size,
+      composedFromCount: Number.isFinite(Number(fabric?.composedFromCount)) ? Number(fabric.composedFromCount) : (Array.isArray(wb.mountedBrains) ? wb.mountedBrains.length : 0),
+      activeMaskCount: Number.isFinite(Number(fabric?.activeMaskCount)) ? Number(fabric.activeMaskCount) : (Array.isArray(wb.masks) ? wb.masks.filter((m) => m?.enabled !== false).length : 0),
+      distortedTagMagnitudes,
+      warpPairLookup,
+      brainFocusVec,
+      getBaseVec,
+      getDistortedVec,
+    };
+  }
+
+  function buildCentroidVec64(tokens, vecGetter) {
+    if (!Array.isArray(tokens) || tokens.length === 0) return null;
+    const acc = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+    let count = 0;
+    for (const slug of tokens) {
+      const v = vecGetter(slug);
+      if (!v) continue;
+      for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) acc[d] += v[d];
+      count += 1;
+    }
+    return count > 0 ? normalizeVec64Local(acc) : null;
+  }
+
+  function scoreCandidateWithWorkingBrainDistortion({
+    brainCtx,
+    targetTokens,
+    targetBaseVec,
+    targetDistVec,
+    candidateTokens,
+  }) {
+    if (!brainCtx || !brainCtx.distortionApplied || !Array.isArray(candidateTokens) || candidateTokens.length === 0) {
+      return {
+        boost: 0,
+        baseSimilarity: 0,
+        distortedSimilarity: 0,
+        vectorDelta: 0,
+        brainContextAffinity: 0,
+        warpedTokenMatches: [],
+      };
+    }
+
+    const candBaseVec = buildCentroidVec64(candidateTokens, brainCtx.getBaseVec);
+    const candDistVec = buildCentroidVec64(candidateTokens, brainCtx.getDistortedVec);
+
+    const baseSimilarity = targetBaseVec && candBaseVec ? dotVec64(targetBaseVec, candBaseVec) : 0;
+    const distortedSimilarity = targetDistVec && candDistVec ? dotVec64(targetDistVec, candDistVec) : 0;
+    const centroidDelta = distortedSimilarity - baseSimilarity;
+
+    // Pairwise distorted token alignment between target tokens and candidate tokens
+    let bestPositivePairDelta = 0;
+    let worstNegativePairDelta = 0;
+    let bestWarpStrength = 0;
+    const pairMatches = [];
+
+    for (const t of targetTokens) {
+      const tDistorted = brainCtx.distortedTagMagnitudes.has(t);
+      for (const c of candidateTokens) {
+        const cDistorted = brainCtx.distortedTagMagnitudes.has(c);
+        const key = t < c ? `${t}::${c}` : `${c}::${t}`;
+        const warpStrength = brainCtx.warpPairLookup.get(key) || 0;
+        if (!tDistorted && !cDistorted && warpStrength <= 0) continue;
+
+        const tBase = brainCtx.getBaseVec(t);
+        const cBase = brainCtx.getBaseVec(c);
+        const tDist = brainCtx.getDistortedVec(t);
+        const cDist = brainCtx.getDistortedVec(c);
+        if (!tBase || !cBase || !tDist || !cDist) continue;
+
+        const pairBase = dotVec64(tBase, cBase);
+        const pairDist = dotVec64(tDist, cDist);
+        const pairDelta = pairDist - pairBase;
+
+        if (pairDelta > bestPositivePairDelta) bestPositivePairDelta = pairDelta;
+        if (pairDelta < worstNegativePairDelta) worstNegativePairDelta = pairDelta;
+        if (warpStrength > bestWarpStrength) bestWarpStrength = warpStrength;
+
+        if (Math.abs(pairDelta) >= 0.025 || warpStrength > 0) {
+          pairMatches.push({
+            targetToken: t,
+            candidateToken: c,
+            delta: Math.round(pairDelta * 10000) / 10000,
+            distortedSimilarity: Math.round(pairDist * 10000) / 10000,
+            ...(warpStrength > 0 ? { warpStrength: Math.round(warpStrength * 10000) / 10000 } : {}),
+          });
+        }
+      }
+    }
+
+    pairMatches.sort((a, b) =>
+      (Math.abs(b.delta) + (b.warpStrength || 0)) - (Math.abs(a.delta) + (a.warpStrength || 0))
+      || a.targetToken.localeCompare(b.targetToken)
+    );
+
+    const dominantPairDelta = bestPositivePairDelta > 0 ? bestPositivePairDelta : worstNegativePairDelta;
+    const brainContextAffinity = brainCtx.brainFocusVec && candDistVec
+      ? Math.max(0, dotVec64(brainCtx.brainFocusVec, candDistVec))
+      : 0;
+
+    const rawBoost =
+      centroidDelta * 45 +
+      dominantPairDelta * 55 +
+      bestWarpStrength * 30 +
+      (brainContextAffinity > 0.12 ? (brainContextAffinity - 0.12) * 18 : 0);
+
+    const boost = Math.round(Math.max(-45, Math.min(85, rawBoost)) * 100) / 100;
+
+    return {
+      boost,
+      baseSimilarity: Math.round(baseSimilarity * 10000) / 10000,
+      distortedSimilarity: Math.round(distortedSimilarity * 10000) / 10000,
+      vectorDelta: Math.round(centroidDelta * 10000) / 10000,
+      brainContextAffinity: Math.round(brainContextAffinity * 10000) / 10000,
+      warpedTokenMatches: pairMatches.slice(0, 4),
+    };
+  }
+
   /**
    * Target a handle of a workflow node and return ranked suggestions of all
    * compatible nodes (both catalog nodes and non-cyclic existing workflow nodes)
    * that can be connected to that handle.
+   *
+   * Two-stage ranking:
+   *  1. Compatibility gate: only nodes compatible with the target handle (and non-cyclic) qualify.
+   *  2. Working Brain semantic distortion re-ranking: when an active Working Brain has
+   *     64D semantic distortions (local fabric + mounted Long-Term Brains + Semantic Zone Masks),
+   *     suggestions are re-ranked using distorted token alignment.
    */
   async function suggestCompatibleNodesForHandle({
     db,
@@ -4122,6 +4399,7 @@ export function createCapabilityWorkflowService({
     moduleCategory = null,
     query = '',
     includeCapabilities = true,
+    workingBrainId = null,
     limit = 25,
     nowMs = Date.now(),
   }) {
@@ -4195,19 +4473,43 @@ export function createCapabilityWorkflowService({
     }
 
     const effectiveDirection = resolvedHandle.direction; // 'output' -> suggest downstream targets; 'input' -> suggest upstream sources
+    const brainCtx = resolveWorkingBrainDistortionContext(workingBrainId);
+    const targetTokens = extractWorkflowNodeSemanticTokens([
+      targetNode.id,
+      targetNode.kind,
+      resolveNodeModuleCategory(targetNode, adapterRegistry),
+      targetNode.operation,
+      targetNode.capabilityId,
+      targetNode.endpointId,
+      targetNode.name,
+      targetNode.description,
+      targetEndpoint?.name,
+      targetEndpoint?.description,
+      resolvedHandle.id,
+      resolvedHandle.description,
+      resolvedHandle.dataTypes,
+      activeDefinition?.name,
+      activeDefinition?.description,
+      activeDefinition?.tags,
+      query,
+    ]);
+    const targetBaseVec = brainCtx?.distortionApplied ? buildCentroidVec64(targetTokens, brainCtx.getBaseVec) : null;
+    const targetDistVec = brainCtx?.distortionApplied ? buildCentroidVec64(targetTokens, brainCtx.getDistortedVec) : null;
+
+    const candidateFetchLimit = brainCtx?.distortionApplied ? Math.max(maxSuggestions, 250) : maxSuggestions;
     const available = await listAvailableWorkflowNodes({
       db,
       principal,
       moduleCategory,
       query,
       includeCapabilities,
-      limit: maxSuggestions,
+      limit: candidateFetchLimit,
     });
 
     const suggestions = [];
     const excluded = [];
 
-    const evaluateCandidate = (candidateNode, candidateHandles, meta) => {
+    const evaluateCandidate = (candidateNode, candidateHandles, meta, candidateTokenParts = []) => {
       const candidatePool = effectiveDirection === 'output' ? candidateHandles.inputs : candidateHandles.outputs;
       let bestMatch = null;
       let bestHandle = null;
@@ -4248,12 +4550,28 @@ export function createCapabilityWorkflowService({
             targetHandle: resolvedHandle.id,
           };
 
+      const compatibilityScore = bestMatch.score;
+      const semanticDistortion = brainCtx?.distortionApplied
+        ? scoreCandidateWithWorkingBrainDistortion({
+            brainCtx,
+            targetTokens,
+            targetBaseVec,
+            targetDistVec,
+            candidateTokens: extractWorkflowNodeSemanticTokens(candidateTokenParts),
+          })
+        : null;
+      const finalScore = semanticDistortion
+        ? Math.round((compatibilityScore + semanticDistortion.boost) * 100) / 100
+        : compatibilityScore;
+
       suggestions.push({
         ...meta,
         connectsAs: effectiveDirection === 'output' ? 'target' : 'source',
         recommendedHandle: bestHandle.id,
         compatibility: bestMatch.strength,
-        score: bestMatch.score,
+        compatibilityScore,
+        score: finalScore,
+        ...(semanticDistortion ? { semanticDistortion } : {}),
         matchedTypes: bestMatch.matchedTypes,
         edgeTemplate,
       });
@@ -4268,7 +4586,8 @@ export function createCapabilityWorkflowService({
           moduleCategory: item.moduleCategory,
           description: item.description,
           operations: item.operations,
-        }
+        },
+        [item.nodeKind, item.moduleCategory, item.description, item.operations]
       );
     }
 
@@ -4290,11 +4609,16 @@ export function createCapabilityWorkflowService({
           endpointId: capItem.endpointId,
           name: capItem.name,
           description: capItem.description,
-        }
+        },
+        [capItem.capabilityCategory, capItem.capabilityId, capItem.endpointId, capItem.name, capItem.description, capItem.inputKeys]
       );
     }
 
-    suggestions.sort((a, b) => b.score - a.score || String(a.nodeKind).localeCompare(String(b.nodeKind)));
+    suggestions.sort((a, b) =>
+      b.score - a.score
+      || b.compatibilityScore - a.compatibilityScore
+      || String(a.endpointId || a.nodeKind).localeCompare(String(b.endpointId || b.nodeKind))
+    );
 
     // Also identify compatible existing nodes in the active workflow that wouldn't create a cycle
     const existingWorkflowNodes = [];
@@ -4342,20 +4666,50 @@ export function createCapabilityWorkflowService({
           : validateWorkflowPortCompatibility(existing, targetNode);
         if (!portCheck.compatible) continue;
 
+        const existingCategory = resolveNodeModuleCategory(existing, adapterRegistry);
+        const compatibilityScore = best.score;
+        const semanticDistortion = brainCtx?.distortionApplied
+          ? scoreCandidateWithWorkingBrainDistortion({
+              brainCtx,
+              targetTokens,
+              targetBaseVec,
+              targetDistVec,
+              candidateTokens: extractWorkflowNodeSemanticTokens([
+                existing.id,
+                existing.kind,
+                existingCategory,
+                existing.operation,
+                existing.capabilityId,
+                existing.endpointId,
+                existing.name,
+                existing.description,
+              ]),
+            })
+          : null;
+        const finalScore = semanticDistortion
+          ? Math.round((compatibilityScore + semanticDistortion.boost) * 100) / 100
+          : compatibilityScore;
+
         existingWorkflowNodes.push({
           nodeId: existing.id,
           nodeKind: existing.kind || 'capability_endpoint',
-          moduleCategory: resolveNodeModuleCategory(existing, adapterRegistry),
+          moduleCategory: existingCategory,
           recommendedHandle: bestH.id,
           compatibility: best.strength,
-          score: best.score,
+          compatibilityScore,
+          score: finalScore,
+          ...(semanticDistortion ? { semanticDistortion } : {}),
           matchedTypes: best.matchedTypes,
           edgeTemplate: effectiveDirection === 'output'
             ? { source: targetNode.id, sourceHandle: resolvedHandle.id, target: existing.id, targetHandle: bestH.id }
             : { source: existing.id, sourceHandle: bestH.id, target: targetNode.id, targetHandle: resolvedHandle.id },
         });
       }
-      existingWorkflowNodes.sort((a, b) => b.score - a.score || a.nodeId.localeCompare(b.nodeId));
+      existingWorkflowNodes.sort((a, b) =>
+        b.score - a.score
+        || b.compatibilityScore - a.compatibilityScore
+        || a.nodeId.localeCompare(b.nodeId)
+      );
     }
 
     const slicedSuggestions = suggestions.slice(0, maxSuggestions);
@@ -4368,6 +4722,29 @@ export function createCapabilityWorkflowService({
         handle: resolvedHandle,
         availableHandles: targetHandles,
       },
+      workingBrainRanking: brainCtx
+        ? {
+            active: true,
+            workingBrainId: brainCtx.workingBrainId,
+            workingBrainName: brainCtx.workingBrainName,
+            distortionApplied: brainCtx.distortionApplied,
+            pinnedTagCount: brainCtx.pinnedTagCount,
+            warpPairCount: brainCtx.warpPairCount,
+            composedFromCount: brainCtx.composedFromCount,
+            activeMaskCount: brainCtx.activeMaskCount,
+            targetTokens,
+          }
+        : {
+            active: false,
+            workingBrainId: null,
+            workingBrainName: null,
+            distortionApplied: false,
+            pinnedTagCount: 0,
+            warpPairCount: 0,
+            composedFromCount: 0,
+            activeMaskCount: 0,
+            targetTokens,
+          },
       suggestionCount: slicedSuggestions.length,
       suggestions: slicedSuggestions,
       ...(existingWorkflowNodes.length > 0 ? { existingWorkflowNodes } : {}),
