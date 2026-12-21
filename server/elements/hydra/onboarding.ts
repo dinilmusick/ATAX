@@ -119,6 +119,301 @@ export class InMemoryHydraMultiLaneStore implements HydraMultiLaneStore {
   }
 }
 
+export class SupabaseHydraMultiLaneStore implements HydraMultiLaneStore {
+  private readonly baseUrl: string;
+  private readonly serviceKey: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(supabaseUrl: string, serviceKey: string, fetchImpl: typeof fetch = fetch) {
+    this.baseUrl = supabaseUrl.replace(/\/+$/, '');
+    this.serviceKey = serviceKey;
+    this.fetchImpl =
+      fetchImpl === globalThis.fetch
+        ? (input, init) => globalThis.fetch(input, init)
+        : (input, init) => fetchImpl(input, init);
+  }
+
+  private async request<T>(
+    table: string,
+    {
+      method = 'GET',
+      query = '',
+      body,
+      prefer,
+    }: { method?: string; query?: string; body?: unknown; prefer?: string } = {}
+  ): Promise<T> {
+    const url = `${this.baseUrl}/rest/v1/${table}${query ? `?${query}` : ''}`;
+    const headers: Record<string, string> = {
+      apikey: this.serviceKey,
+      Authorization: `Bearer ${this.serviceKey}`,
+      'Content-Type': 'application/json',
+    };
+    if (prefer) headers.Prefer = prefer;
+    const resp = await this.fetchImpl(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!resp.ok) {
+      throw new Error(`Supabase multi-lane persistence error on ${table} (HTTP ${resp.status}).`);
+    }
+    if (resp.status === 204) return [] as unknown as T;
+    return (await resp.json()) as T;
+  }
+
+  private static mapLane(r: Record<string, any>): HydraLaneRecord {
+    return {
+      laneId: String(r.lane_id),
+      driveId: String(r.drive_id),
+      ownerSubject: String(r.owner_subject),
+      laneKey: normalizeHydraLaneKey(r.lane_key) as HydraLaneKey,
+      laneRole: r.lane_role === 'primary' ? 'primary' : 'mirror',
+      laneIndex: Number(r.lane_index ?? 0),
+      label: String(r.label || r.lane_key),
+      required: Boolean(r.required),
+      enabled: Boolean(r.enabled),
+      minVerifiedCopies: Number(r.min_verified_copies ?? 1),
+      failureDomainPolicy: (r.failure_domain_policy && typeof r.failure_domain_policy === 'object')
+        ? r.failure_domain_policy
+        : { requireProviderIndependence: true, requireDistinctWorker: true },
+      healthStatus: r.health_status || 'unknown',
+      lastVerifiedAt: r.last_verified_at ?? null,
+      metadata: (r.metadata && typeof r.metadata === 'object') ? r.metadata : {},
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  private static mapPolicy(r: Record<string, any>): HydraRoutingPolicyRecord {
+    return {
+      policyId: String(r.policy_id),
+      driveId: String(r.drive_id),
+      ownerSubject: String(r.owner_subject),
+      category: r.category as HydraCategory,
+      laneKey: normalizeHydraLaneKey(r.lane_key) as HydraLaneKey,
+      preferredProviders: Array.isArray(r.preferred_providers) ? r.preferred_providers : [],
+      allowedProviders: Array.isArray(r.allowed_providers) ? r.allowed_providers : [],
+      requiredReplicaCoverage: Number(r.required_replica_coverage ?? 1),
+      requireProviderIndependence: Boolean(r.require_provider_independence),
+      requireDistinctFailureDomain: Boolean(r.require_distinct_failure_domain),
+      autoOnboard: Boolean(r.auto_onboard),
+      autoBackfill: Boolean(r.auto_backfill),
+      priority: Number(r.priority ?? 100),
+      metadata: (r.metadata && typeof r.metadata === 'object') ? r.metadata : {},
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  private static mapPlacement(r: Record<string, any>): HydraAssetLanePlacementRecord {
+    return {
+      placementId: String(r.placement_id),
+      driveId: String(r.drive_id),
+      assetId: String(r.asset_id),
+      ownerSubject: String(r.owner_subject),
+      laneKey: normalizeHydraLaneKey(r.lane_key) as HydraLaneKey,
+      desiredShardId: r.desired_shard_id ?? null,
+      observedShardId: r.observed_shard_id ?? null,
+      observedObjectKey: r.observed_object_key ?? null,
+      observedSha256: r.observed_sha256 ?? null,
+      observedSizeBytes: r.observed_size_bytes !== null && r.observed_size_bytes !== undefined ? Number(r.observed_size_bytes) : null,
+      verifiedAt: r.verified_at ?? null,
+      placementState: r.placement_state || 'unprotected',
+      migrationTargetShardId: r.migration_target_shard_id ?? null,
+      migrationTargetObjectKey: r.migration_target_object_key ?? null,
+      retryCount: Number(r.retry_count ?? 0),
+      lastErrorCode: r.last_error_code ?? null,
+      lastErrorMessage: r.last_error_message ?? null,
+      nextRetryAt: r.next_retry_at ?? null,
+      checkpoint: (r.checkpoint && typeof r.checkpoint === 'object') ? r.checkpoint : {},
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  private static mapEvent(r: Record<string, any>): HydraOnboardingEventRecord {
+    return {
+      eventId: String(r.event_id),
+      driveId: String(r.drive_id),
+      ownerSubject: String(r.owner_subject),
+      idempotencyKey: String(r.idempotency_key),
+      eventType: r.event_type,
+      provider: String(r.provider),
+      accountAlias: String(r.account_alias),
+      providerAccountId: r.provider_account_id ?? null,
+      status: r.status || 'pending',
+      reasonCode: r.reason_code ?? null,
+      reasonDetail: r.reason_detail ?? null,
+      discoveredResources: Array.isArray(r.discovered_resources) ? r.discovered_resources : [],
+      assignedLaneKey: r.assigned_lane_key ? (normalizeHydraLaneKey(r.assigned_lane_key) as HydraLaneKey) : null,
+      provisionedShardId: r.provisioned_shard_id ?? null,
+      attemptCount: Number(r.attempt_count ?? 0),
+      nextRetryAt: r.next_retry_at ?? null,
+      leaseId: r.lease_id ?? null,
+      leaseExpiresAt: r.lease_expires_at ?? null,
+      checkpoint: (r.checkpoint && typeof r.checkpoint === 'object') ? r.checkpoint : {},
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      completedAt: r.completed_at ?? null,
+    };
+  }
+
+  async listLanes(driveId: string): Promise<HydraLaneRecord[]> {
+    const rows = await this.request<Record<string, any>[]>('hydra_lanes', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&order=lane_index.asc,lane_key.asc`,
+    });
+    return rows.map(SupabaseHydraMultiLaneStore.mapLane);
+  }
+
+  async saveLane(lane: HydraLaneRecord): Promise<HydraLaneRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_lanes', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      query: 'on_conflict=drive_id,lane_key',
+      body: {
+        lane_id: lane.laneId,
+        drive_id: lane.driveId,
+        owner_subject: lane.ownerSubject,
+        lane_key: lane.laneKey,
+        lane_role: lane.laneRole,
+        lane_index: lane.laneIndex,
+        label: lane.label,
+        required: lane.required,
+        enabled: lane.enabled,
+        min_verified_copies: lane.minVerifiedCopies,
+        failure_domain_policy: lane.failureDomainPolicy,
+        health_status: lane.healthStatus,
+        last_verified_at: lane.lastVerifiedAt,
+        metadata: lane.metadata,
+        created_at: lane.createdAt,
+        updated_at: lane.updatedAt,
+      },
+    });
+    return rows[0] ? SupabaseHydraMultiLaneStore.mapLane(rows[0]) : lane;
+  }
+
+  async listRoutingPolicies(driveId: string): Promise<HydraRoutingPolicyRecord[]> {
+    const rows = await this.request<Record<string, any>[]>('hydra_routing_policies', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&order=priority.asc,category.asc,lane_key.asc`,
+    });
+    return rows.map(SupabaseHydraMultiLaneStore.mapPolicy);
+  }
+
+  async saveRoutingPolicy(policy: HydraRoutingPolicyRecord): Promise<HydraRoutingPolicyRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_routing_policies', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      query: 'on_conflict=drive_id,category,lane_key',
+      body: {
+        policy_id: policy.policyId,
+        drive_id: policy.driveId,
+        owner_subject: policy.ownerSubject,
+        category: policy.category,
+        lane_key: policy.laneKey,
+        preferred_providers: policy.preferredProviders,
+        allowed_providers: policy.allowedProviders,
+        required_replica_coverage: policy.requiredReplicaCoverage,
+        require_provider_independence: policy.requireProviderIndependence,
+        require_distinct_failure_domain: policy.requireDistinctFailureDomain,
+        auto_onboard: policy.autoOnboard,
+        auto_backfill: policy.autoBackfill,
+        priority: policy.priority,
+        metadata: policy.metadata,
+        created_at: policy.createdAt,
+        updated_at: policy.updatedAt,
+      },
+    });
+    return rows[0] ? SupabaseHydraMultiLaneStore.mapPolicy(rows[0]) : policy;
+  }
+
+  async listLanePlacements(driveId: string, filter?: { assetId?: string; laneKey?: string }): Promise<HydraAssetLanePlacementRecord[]> {
+    let query = `drive_id=eq.${encodeURIComponent(driveId)}&order=updated_at.desc`;
+    if (filter?.assetId) query += `&asset_id=eq.${encodeURIComponent(filter.assetId)}`;
+    if (filter?.laneKey) query += `&lane_key=eq.${encodeURIComponent(filter.laneKey)}`;
+    const rows = await this.request<Record<string, any>[]>('hydra_asset_lane_placements', { query });
+    return rows.map(SupabaseHydraMultiLaneStore.mapPlacement);
+  }
+
+  async saveLanePlacement(placement: HydraAssetLanePlacementRecord): Promise<HydraAssetLanePlacementRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_asset_lane_placements', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      query: 'on_conflict=drive_id,asset_id,lane_key',
+      body: {
+        placement_id: placement.placementId,
+        drive_id: placement.driveId,
+        asset_id: placement.assetId,
+        owner_subject: placement.ownerSubject,
+        lane_key: placement.laneKey,
+        desired_shard_id: placement.desiredShardId,
+        observed_shard_id: placement.observedShardId,
+        observed_object_key: placement.observedObjectKey,
+        observed_sha256: placement.observedSha256,
+        observed_size_bytes: placement.observedSizeBytes,
+        verified_at: placement.verifiedAt,
+        placement_state: placement.placementState,
+        migration_target_shard_id: placement.migrationTargetShardId,
+        migration_target_object_key: placement.migrationTargetObjectKey,
+        retry_count: placement.retryCount,
+        last_error_code: placement.lastErrorCode,
+        last_error_message: placement.lastErrorMessage,
+        next_retry_at: placement.nextRetryAt,
+        checkpoint: placement.checkpoint,
+        created_at: placement.createdAt,
+        updated_at: placement.updatedAt,
+      },
+    });
+    return rows[0] ? SupabaseHydraMultiLaneStore.mapPlacement(rows[0]) : placement;
+  }
+
+  async listOnboardingEvents(driveId: string, limit = 50): Promise<HydraOnboardingEventRecord[]> {
+    const rows = await this.request<Record<string, any>[]>('hydra_onboarding_events', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&order=created_at.desc&limit=${Math.max(1, Math.min(200, Math.floor(limit)))}`,
+    });
+    return rows.map(SupabaseHydraMultiLaneStore.mapEvent);
+  }
+
+  async getOnboardingEventByIdempotencyKey(driveId: string, idempotencyKey: string): Promise<HydraOnboardingEventRecord | null> {
+    const rows = await this.request<Record<string, any>[]>('hydra_onboarding_events', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&idempotency_key=eq.${encodeURIComponent(idempotencyKey)}&limit=1`,
+    });
+    return rows[0] ? SupabaseHydraMultiLaneStore.mapEvent(rows[0]) : null;
+  }
+
+  async saveOnboardingEvent(event: HydraOnboardingEventRecord): Promise<HydraOnboardingEventRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_onboarding_events', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      query: 'on_conflict=drive_id,idempotency_key',
+      body: {
+        event_id: event.eventId,
+        drive_id: event.driveId,
+        owner_subject: event.ownerSubject,
+        idempotency_key: event.idempotencyKey,
+        event_type: event.eventType,
+        provider: event.provider,
+        account_alias: event.accountAlias,
+        provider_account_id: event.providerAccountId,
+        status: event.status,
+        reason_code: event.reasonCode,
+        reason_detail: event.reasonDetail,
+        discovered_resources: event.discoveredResources,
+        assigned_lane_key: event.assignedLaneKey,
+        provisioned_shard_id: event.provisionedShardId,
+        attempt_count: event.attemptCount,
+        next_retry_at: event.nextRetryAt,
+        lease_id: event.leaseId,
+        lease_expires_at: event.leaseExpiresAt,
+        checkpoint: event.checkpoint,
+        created_at: event.createdAt,
+        updated_at: event.updatedAt,
+        completed_at: event.completedAt,
+      },
+    });
+    return rows[0] ? SupabaseHydraMultiLaneStore.mapEvent(rows[0]) : event;
+  }
+}
+
 export interface HydraUnusableAccountDiagnostic {
   provider: string;
   category: HydraCategory;
