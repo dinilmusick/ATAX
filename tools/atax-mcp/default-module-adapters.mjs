@@ -141,7 +141,7 @@ export function createDefaultModuleAdapterRegistry({
   const neuraOperations = {};
   for (const kind of NEURA_WORKFLOW_NODE_KINDS) {
     const catalogForKind = NEURA_NODE_CATALOG.find((entry) => entry.kind === kind);
-    neuraOperations[kind] = catalogForKind ? Object.keys(catalogForKind) : [];
+    neuraOperations[kind] = catalogForKind ? [...(catalogForKind.operations || [])] : [];
   }
 
   const agoraDescriptors = listAgoraNodeDescriptors();
@@ -167,6 +167,7 @@ export function createDefaultModuleAdapterRegistry({
           fetcher,
           context,
           signal,
+          input: nodeInput && typeof nodeInput === 'object' ? nodeInput : (node.input || {}),
           upstreamInput: nodeInput,
         });
       },

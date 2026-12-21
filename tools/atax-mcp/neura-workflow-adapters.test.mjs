@@ -47,6 +47,7 @@ const SAMPLE_WORKING_BRAINS = [
   },
 ];
 
+const FRESH_READINESS = { status: 'ready', testedAt: new Date().toISOString() };
 const SAMPLE_MODEL_CATALOG = [
   {
     modelId: 'openai/gpt-oss-120b',
@@ -55,6 +56,7 @@ const SAMPLE_MODEL_CATALOG = [
     isFreeTier: true,
     healthy: true,
     quotaRemaining: 0.9,
+    readiness: FRESH_READINESS,
     dimensions: { reasoning: 92, planning: 88, tool_use: 85, context: 86, execution: 90 },
     domainTags: ['neura', 'workflow', 'code'],
     requiredCapabilities: ['json', 'tools'],
@@ -66,6 +68,7 @@ const SAMPLE_MODEL_CATALOG = [
     isFreeTier: true,
     healthy: true,
     quotaRemaining: 0.95,
+    readiness: FRESH_READINESS,
     dimensions: { reasoning: 60, planning: 58, tool_use: 55, context: 70, execution: 65 },
     domainTags: ['neura', 'workflow'],
     requiredCapabilities: ['json'],
@@ -77,6 +80,7 @@ const SAMPLE_MODEL_CATALOG = [
     isFreeTier: false,
     healthy: true,
     quotaRemaining: 1.0,
+    readiness: FRESH_READINESS,
     dimensions: { reasoning: 96, planning: 95, tool_use: 94, context: 95, execution: 95 },
     domainTags: ['neura', 'workflow', 'code'],
     requiredCapabilities: ['json', 'tools'],
@@ -88,6 +92,7 @@ const SAMPLE_MODEL_CATALOG = [
     isFreeTier: true,
     healthy: false,
     quotaRemaining: 0,
+    readiness: { status: 'unavailable', testedAt: new Date().toISOString(), error: 'Provider down' },
     dimensions: { reasoning: 99, planning: 99, tool_use: 99, context: 99, execution: 99 },
     domainTags: ['neura', 'workflow', 'code'],
     requiredCapabilities: ['json', 'tools'],

@@ -2732,45 +2732,514 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
 }
 
 
+const NON_CHAT_CATALOGUE_PATTERN =
+  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
+
+const INFERENCE_CATALOGUE_ENDPOINTS = Object.freeze({
+  google: 'https://generativelanguage.googleapis.com/v1beta/models',
+  groq: 'https://api.groq.com/openai/v1/models',
+  cerebras: 'https://api.cerebras.ai/v1/models',
+  together: 'https://api.together.xyz/v1/models',
+  nvidia: 'https://integrate.api.nvidia.com/v1/models',
+  openrouter: 'https://openrouter.ai/api/v1/models',
+  huggingface: 'https://router.huggingface.co/v1/models',
+  openai: 'https://api.openai.com/v1/models',
+  anthropic: 'https://api.anthropic.com/v1/models',
+});
+
+function sanitizeCatalogueErrorMessage(message, token = '') {
+  let out = String(message || '').trim();
+  if (token && token.length >= 6) {
+    out = out.split(token).join('[REDACTED]');
+  }
+  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1[REDACTED]');
+  out = out.replace(/\b(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9_-]{8,}|csk-[A-Za-z0-9_-]{8,}|nvapi-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]');
+  return out.slice(0, 240);
+}
+
+function classifyCatalogueModel(provider, item, runtimeModelId, displayName) {
+  const combined = `${runtimeModelId} ${displayName}`.trim();
+  const modalities = new Set();
+  const capabilities = new Set();
+  let chatCapable = true;
+
+  if (provider === 'google') {
+    const methods = Array.isArray(item?.supportedGenerationMethods)
+      ? item.supportedGenerationMethods.map((m) => String(m).trim())
+      : [];
+    if (methods.length > 0) {
+      const supportsGenerate = methods.some((m) => m === 'generateContent' || m === 'streamGenerateContent');
+      if (!supportsGenerate) chatCapable = false;
+      if (methods.includes('embedContent') || methods.includes('batchEmbedContents')) {
+        capabilities.add('embedding');
+        modalities.add('embedding');
+      }
+      if (supportsGenerate) {
+        capabilities.add('chat');
+        capabilities.add('text');
+        modalities.add('text');
+      }
+    }
+  } else if (provider === 'together') {
+    const t = String(item?.type || '').trim().toLowerCase();
+    if (t) {
+      if (['embedding', 'image', 'moderation', 'rerank', 'audio'].includes(t)) {
+        chatCapable = false;
+        capabilities.add(t);
+        modalities.add(t);
+      } else if (['chat', 'language', 'code'].includes(t)) {
+        capabilities.add('chat');
+        capabilities.add('text');
+        modalities.add('text');
+      }
+    }
+  } else if (provider === 'openrouter') {
+    const mod = String(item?.architecture?.modality || '').toLowerCase();
+    if (mod) {
+      if (mod.includes('->text') || mod.includes('text->')) {
+        modalities.add('text');
+        capabilities.add('chat');
+      }
+      if (mod.includes('image')) modalities.add('vision');
+      if (mod.includes('audio')) modalities.add('audio');
+      if (!mod.includes('text')) chatCapable = false;
+    }
+  } else if (provider === 'cloudflare') {
+    const taskName = String(item?.task?.name || '').toLowerCase();
+    if (taskName && !taskName.includes('text generation')) {
+      chatCapable = false;
+      modalities.add(taskName.replace(/\s+/g, '_'));
+    } else if (taskName) {
+      capabilities.add('chat');
+      capabilities.add('text');
+      modalities.add('text');
+    }
+  }
+
+  if (NON_CHAT_CATALOGUE_PATTERN.test(combined)) {
+    chatCapable = false;
+    if (/embed/i.test(combined)) {
+      capabilities.add('embedding');
+      modalities.add('embedding');
+    } else if (/whisper|tts|stt|speech|audio|bark|kokoro|music|suno/i.test(combined)) {
+      capabilities.add('audio');
+      modalities.add('audio');
+    } else if (/imagen|flux|sdxl|diffusion|dall-e|image-gen/i.test(combined)) {
+      capabilities.add('image');
+      modalities.add('image');
+    } else if (/veo|video/i.test(combined)) {
+      capabilities.add('video');
+      modalities.add('video');
+    } else if (/rerank/i.test(combined)) {
+      capabilities.add('rerank');
+    } else if (/moderation|guard/i.test(combined)) {
+      capabilities.add('moderation');
+    }
+  }
+
+  if (chatCapable) {
+    capabilities.add('chat');
+    capabilities.add('text');
+    if (modalities.size === 0) modalities.add('text');
+  } else {
+    capabilities.delete('chat');
+  }
+
+  return {
+    chatCapable,
+    capabilities: [...capabilities],
+    modalities: [...modalities],
+  };
+}
+
+function buildCatalogueFailure({
+  provider,
+  alias,
+  statusCode = null,
+  catalogueStatus = 'provider_error',
+  code = 'CATALOGUE_DISCOVERY_FAILED',
+  message = 'Model catalogue discovery failed.',
+  retryable = false,
+  rateLimited = false,
+  quotaExhausted = false,
+  timeout = false,
+  testedAt,
+  traceId = null,
+  token = '',
+}) {
+  return {
+    code,
+    stage: 'catalogue_discovery',
+    providerId: provider,
+    accountAlias: alias,
+    modelId: null,
+    httpStatus: statusCode,
+    catalogueStatus,
+    retryable,
+    rateLimited,
+    quotaExhausted,
+    timeout,
+    message: sanitizeCatalogueErrorMessage(message, token),
+    testedAt,
+    traceId,
+  };
+}
+
 /** Fetch the live model catalog exposed by an authenticated inference provider account. */
 export async function listInferenceModels(
-  { provider, alias, token, metadata = {} },
+  { provider, alias, token, metadata = {}, timeoutMs = 10000, traceId = null },
   fetcher = fetch
 ) {
-  const headers = providerAuthHeaders(provider, token, metadata);
-  let url;
-  if (provider === 'google') url = 'https://generativelanguage.googleapis.com/v1beta/models';
-  else if (provider === 'together') url = 'https://api.together.xyz/v1/models';
-  else if (provider === 'openrouter') url = 'https://openrouter.ai/api/v1/models';
-  else if (provider === 'huggingface') url = 'https://huggingface.co/api/models?limit=200';
-  else {
-    const manifest = getProviderManifest(provider);
-    url = manifest?.account_health_probe?.url || '';
-  }
-  if (!url) return { ok:false, provider, alias, models:[], statusCode:501, summary:'No inference model catalog endpoint is registered.' };
+  const normalizedProvider = String(provider || '').trim().toLowerCase();
+  const normalizedAlias = String(alias || 'DEFAULT').trim().toUpperCase();
+  const discoveredAt = new Date().toISOString();
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
 
-  const { res, data, networkError, timedOut } = await fetchJsonWithTimeout(fetcher, url, { method:'GET', headers });
-  if (networkError || !res) {
-    return { ok:false, provider, alias, models:[], statusCode:502, summary:timedOut ? 'Inference model probe timed out.' : 'Inference model probe could not be reached.' };
-  }
-  if (!res.ok) return { ok:false, provider, alias, models:[], statusCode:res.status, summary:`Inference model probe rejected credential (HTTP ${res.status}).` };
-
-  const raw = provider === 'google'
-    ? (Array.isArray(data?.models) ? data.models : [])
-    : provider === 'huggingface'
-      ? (Array.isArray(data) ? data : [])
-      : (Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []);
-
-  const models = raw.map((item) => {
-    const id = String(item?.id || item?.name || item?.modelId || '').replace(/^models\//,'').trim();
-    if (!id) return null;
+  if (!normalizedProvider) {
+    const failure = buildCatalogueFailure({
+      provider: '',
+      alias: normalizedAlias,
+      statusCode: 400,
+      catalogueStatus: 'unsupported',
+      code: 'CATALOGUE_PROVIDER_MISSING',
+      message: 'Inference provider ID is required for model catalogue discovery.',
+      testedAt: discoveredAt,
+      traceId,
+    });
     return {
-      modelId:id,
-      displayName:String(item?.displayName || item?.name || id).replace(/^models\//,''),
-      provider,
-      alias,
+      ok: false,
+      provider: '',
+      providerId: '',
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus: 'unsupported',
+      catalogueEndpoint: null,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: 400,
+      summary: failure.message,
+      failure,
     };
-  }).filter(Boolean);
+  }
 
-  return { ok:true, provider, alias, models, statusCode:res.status, summary:`Fetched ${models.length} models from ${provider}.` };
+  // Cloudflare Workers AI: REST catalogue requires both accountId and API token.
+  // Native Workers AI bindings do not expose a REST model catalogue endpoint.
+  let url = '';
+  if (normalizedProvider === 'cloudflare') {
+    const accountId = String(metadata?.accountId || metadata?.account_id || '').trim();
+    if (!cleanToken || !accountId) {
+      const reason = metadata?.binding
+        ? 'Cloudflare Workers AI native binding does not expose a live model catalogue REST endpoint.'
+        : 'Cloudflare Workers AI catalogue discovery requires both accountId and API token.';
+      const failure = buildCatalogueFailure({
+        provider: normalizedProvider,
+        alias: normalizedAlias,
+        statusCode: 501,
+        catalogueStatus: 'unsupported',
+        code: 'CATALOGUE_UNSUPPORTED',
+        message: reason,
+        retryable: false,
+        testedAt: discoveredAt,
+        traceId,
+        token: cleanToken,
+      });
+      return {
+        ok: false,
+        provider: normalizedProvider,
+        providerId: normalizedProvider,
+        alias: normalizedAlias,
+        accountAlias: normalizedAlias,
+        catalogueStatus: 'unsupported',
+        catalogueEndpoint: null,
+        discoveredAt,
+        models: [],
+        chatCapableModels: [],
+        nonChatModels: [],
+        statusCode: 501,
+        summary: reason,
+        failure,
+      };
+    }
+    url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?task=Text+Generation`;
+  } else {
+    url = INFERENCE_CATALOGUE_ENDPOINTS[normalizedProvider] || '';
+    if (!url) {
+      const manifest = getProviderManifest(normalizedProvider);
+      url = manifest?.capability_contracts?.inference?.models_probe || manifest?.account_health_probe?.url || '';
+    }
+  }
+
+  if (!url) {
+    const failure = buildCatalogueFailure({
+      provider: normalizedProvider,
+      alias: normalizedAlias,
+      statusCode: 501,
+      catalogueStatus: 'unsupported',
+      code: 'CATALOGUE_UNSUPPORTED',
+      message: `No inference model catalogue endpoint is registered for provider "${normalizedProvider}".`,
+      retryable: false,
+      testedAt: discoveredAt,
+      traceId,
+      token: cleanToken,
+    });
+    return {
+      ok: false,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus: 'unsupported',
+      catalogueEndpoint: null,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: 501,
+      summary: failure.message,
+      failure,
+    };
+  }
+
+  if (!cleanToken) {
+    const failure = buildCatalogueFailure({
+      provider: normalizedProvider,
+      alias: normalizedAlias,
+      statusCode: 401,
+      catalogueStatus: 'auth_failed',
+      code: 'CREDENTIALS_MISSING',
+      message: `Missing credentials for ${normalizedProvider}:${normalizedAlias}.`,
+      retryable: false,
+      testedAt: discoveredAt,
+      traceId,
+    });
+    return {
+      ok: false,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus: 'auth_failed',
+      catalogueEndpoint: url,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: 401,
+      summary: failure.message,
+      failure,
+    };
+  }
+
+  const headers = providerAuthHeaders(normalizedProvider, cleanToken, metadata);
+  const { res, data, networkError, timedOut } = await fetchJsonWithTimeout(
+    fetcher,
+    url,
+    { method: 'GET', headers },
+    Number(timeoutMs) || 10000
+  );
+
+  if (networkError || !res) {
+    const catalogueStatus = timedOut ? 'timeout' : 'provider_error';
+    const message = timedOut
+      ? `Inference model catalogue probe timed out for ${normalizedProvider}:${normalizedAlias}.`
+      : `Inference model catalogue endpoint could not be reached for ${normalizedProvider}:${normalizedAlias}.`;
+    const failure = buildCatalogueFailure({
+      provider: normalizedProvider,
+      alias: normalizedAlias,
+      statusCode: timedOut ? 504 : 502,
+      catalogueStatus,
+      code: timedOut ? 'CATALOGUE_TIMEOUT' : 'CATALOGUE_UNREACHABLE',
+      message,
+      retryable: true,
+      timeout: Boolean(timedOut),
+      testedAt: discoveredAt,
+      traceId,
+      token: cleanToken,
+    });
+    return {
+      ok: false,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus,
+      catalogueEndpoint: url,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: timedOut ? 504 : 502,
+      summary: failure.message,
+      failure,
+    };
+  }
+
+  if (!res.ok) {
+    const httpStatus = Number(res.status) || 500;
+    const providerDetail =
+      (typeof data?.error === 'string' ? data.error : data?.error?.message) ||
+      data?.message ||
+      '';
+    let catalogueStatus = 'provider_error';
+    let code = `CATALOGUE_HTTP_${httpStatus}`;
+    let retryable = httpStatus >= 500;
+    let rateLimited = false;
+    let quotaExhausted = false;
+    if (httpStatus === 401 || httpStatus === 403) {
+      catalogueStatus = 'auth_failed';
+      code = 'AUTH_FAILED';
+      retryable = false;
+    } else if (httpStatus === 402) {
+      catalogueStatus = 'quota_exhausted';
+      code = 'QUOTA_EXHAUSTED';
+      retryable = false;
+      quotaExhausted = true;
+    } else if (httpStatus === 429) {
+      catalogueStatus = 'rate_limited';
+      code = 'RATE_LIMITED';
+      retryable = true;
+      rateLimited = true;
+    } else if (httpStatus === 404 || httpStatus === 405 || httpStatus === 501) {
+      catalogueStatus = 'unsupported';
+      code = 'CATALOGUE_UNSUPPORTED';
+      retryable = false;
+    }
+    const baseMsg = `Inference model catalogue rejected request (HTTP ${httpStatus})${providerDetail ? `: ${providerDetail}` : ''}.`;
+    const failure = buildCatalogueFailure({
+      provider: normalizedProvider,
+      alias: normalizedAlias,
+      statusCode: httpStatus,
+      catalogueStatus,
+      code,
+      message: baseMsg,
+      retryable,
+      rateLimited,
+      quotaExhausted,
+      testedAt: discoveredAt,
+      traceId,
+      token: cleanToken,
+    });
+    return {
+      ok: false,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus,
+      catalogueEndpoint: url,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: httpStatus,
+      summary: failure.message,
+      failure,
+    };
+  }
+
+  // Extract raw model list and detect malformed payloads
+  let raw = null;
+  if (normalizedProvider === 'google') {
+    raw = Array.isArray(data?.models) ? data.models : null;
+  } else if (normalizedProvider === 'cloudflare') {
+    raw = Array.isArray(data?.result) ? data.result : null;
+  } else if (Array.isArray(data?.data)) {
+    raw = data.data;
+  } else if (Array.isArray(data)) {
+    raw = data;
+  } else if (Array.isArray(data?.models)) {
+    raw = data.models;
+  }
+
+  if (!Array.isArray(raw)) {
+    const failure = buildCatalogueFailure({
+      provider: normalizedProvider,
+      alias: normalizedAlias,
+      statusCode: res.status,
+      catalogueStatus: 'provider_error',
+      code: 'CATALOGUE_MALFORMED_RESPONSE',
+      message: `Provider ${normalizedProvider} returned a malformed model catalogue response.`,
+      retryable: true,
+      testedAt: discoveredAt,
+      traceId,
+      token: cleanToken,
+    });
+    return {
+      ok: false,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      catalogueStatus: 'provider_error',
+      catalogueEndpoint: url,
+      discoveredAt,
+      models: [],
+      chatCapableModels: [],
+      nonChatModels: [],
+      statusCode: res.status,
+      summary: failure.message,
+      failure,
+    };
+  }
+
+  const seenIds = new Set();
+  const models = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rawId = String(item.id || item.name || item.modelId || '').trim();
+    const runtimeModelId = normalizedProvider === 'google'
+      ? rawId.replace(/^models\//, '').trim()
+      : rawId;
+    if (!runtimeModelId || seenIds.has(runtimeModelId)) continue;
+    seenIds.add(runtimeModelId);
+
+    const displayName = String(item.displayName || item.display_name || item.name || runtimeModelId)
+      .replace(/^models\//, '')
+      .trim();
+    const classification = classifyCatalogueModel(normalizedProvider, item, runtimeModelId, displayName);
+    const pricingPrompt = item?.pricing?.prompt;
+    const pricingCompletion = item?.pricing?.completion;
+    const isFree = normalizedProvider === 'openrouter'
+      ? (runtimeModelId.endsWith(':free') || (String(pricingPrompt) === '0' && String(pricingCompletion) === '0'))
+      : undefined;
+
+    models.push({
+      modelId: runtimeModelId,
+      runtimeModelId,
+      canonicalModelId: `${normalizedProvider}/${runtimeModelId}`,
+      displayName,
+      provider: normalizedProvider,
+      providerId: normalizedProvider,
+      alias: normalizedAlias,
+      accountAlias: normalizedAlias,
+      chatCapable: classification.chatCapable,
+      capabilities: classification.capabilities,
+      modalities: classification.modalities,
+      ...(typeof isFree === 'boolean' ? { isFree } : {}),
+      source: 'live_provider_catalogue',
+      discoveredAt,
+    });
+  }
+
+  const chatCapableModels = models.filter((m) => m.chatCapable);
+  const nonChatModels = models.filter((m) => !m.chatCapable);
+
+  return {
+    ok: true,
+    provider: normalizedProvider,
+    providerId: normalizedProvider,
+    alias: normalizedAlias,
+    accountAlias: normalizedAlias,
+    catalogueStatus: 'available',
+    catalogueEndpoint: url,
+    discoveredAt,
+    models,
+    chatCapableModels,
+    nonChatModels,
+    statusCode: res.status,
+    summary: `Fetched ${models.length} models (${chatCapableModels.length} chat-capable) from ${normalizedProvider}:${normalizedAlias}.`,
+    failure: null,
+  };
 }

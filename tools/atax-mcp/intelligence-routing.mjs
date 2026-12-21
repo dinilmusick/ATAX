@@ -148,17 +148,109 @@ export function intelligenceFit(requirement, profile) {
   });
 }
 
-export function rankIntelligenceCandidates(requirement, candidates = [], now = Date.now()) {
+const DEFAULT_ROUTING_READINESS_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Evaluates a candidate's verified readiness & freshness independently from Intelligence Spec suitability.
+ */
+export function evaluateCandidateReadiness(candidate, now = Date.now(), options = {}) {
+  const requireVerified = options.requireVerifiedReadiness === true;
+  const ttlMs = Number.isFinite(Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    ? Math.max(0, Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    : DEFAULT_ROUTING_READINESS_TTL_MS;
+
+  const meta =
+    candidate?.provider_model_metadata && typeof candidate.provider_model_metadata === 'object'
+      ? candidate.provider_model_metadata
+      : candidate?.providerModelMetadata && typeof candidate.providerModelMetadata === 'object'
+        ? candidate.providerModelMetadata
+        : null;
+  const raw =
+    (candidate?.readiness && typeof candidate.readiness === 'object' ? candidate.readiness : null) ||
+    (meta?.readiness && typeof meta.readiness === 'object' ? meta.readiness : null);
+  const explicitStatus = raw?.status ?? candidate?.readinessStatus ?? candidate?.readiness_status ?? null;
+  const hasMetadata = Boolean(raw || explicitStatus !== null);
+
+  if (!hasMetadata) {
+    if (requireVerified) {
+      return Object.freeze({
+        status: 'untested',
+        eligible: false,
+        isFresh: false,
+        testedAt: null,
+        expiresAt: null,
+        reason: 'Model has no verified readiness probe result.',
+      });
+    }
+    return Object.freeze({
+      status: 'not_evaluated',
+      eligible: true,
+      isFresh: true,
+      testedAt: null,
+      expiresAt: null,
+      reason: null,
+    });
+  }
+
+  const status = String(explicitStatus || 'untested').trim().toLowerCase();
+  const testedAt = raw?.testedAt ?? raw?.tested_at ?? candidate?.readinessTestedAt ?? candidate?.readiness_tested_at ?? null;
+  const expiresAt = raw?.expiresAt ?? raw?.expires_at ?? candidate?.readinessExpiresAt ?? candidate?.readiness_expires_at ?? null;
+
+  if (status !== 'ready') {
+    return Object.freeze({
+      status,
+      eligible: false,
+      isFresh: false,
+      testedAt,
+      expiresAt,
+      reason: raw?.error || `Model readiness status is "${status}".`,
+    });
+  }
+
+  let isFresh = false;
+  if (expiresAt) {
+    const expMs = Date.parse(String(expiresAt));
+    if (Number.isFinite(expMs)) isFresh = expMs > now;
+  } else if (testedAt) {
+    const testedMs = Date.parse(String(testedAt));
+    if (Number.isFinite(testedMs)) isFresh = now - testedMs <= ttlMs;
+  } else if (raw?.isFresh === true) {
+    isFresh = true;
+  }
+
+  if (!isFresh) {
+    return Object.freeze({
+      status: 'stale',
+      eligible: false,
+      isFresh: false,
+      testedAt,
+      expiresAt,
+      reason: 'Model readiness verification is stale or missing a valid freshness timestamp.',
+    });
+  }
+
+  return Object.freeze({
+    status: 'ready',
+    eligible: true,
+    isFresh: true,
+    testedAt,
+    expiresAt,
+    reason: null,
+  });
+}
+
+export function rankIntelligenceCandidates(requirement, candidates = [], now = Date.now(), options = {}) {
   const req = normalizeIntelligenceRequirement(requirement);
   return candidates.map((candidate) => {
     const fit = intelligenceFit(req, candidate.profile ?? candidate);
+    const readiness = evaluateCandidateReadiness(candidate, now, options);
     const deadlineAt = candidate.deadlineAt ? Date.parse(candidate.deadlineAt) : Infinity;
     const deadlineUrgency = Number.isFinite(deadlineAt) ? 1 / Math.max(1, deadlineAt - now) : 0;
     const quota = Number.isFinite(candidate.quotaRemaining) ? Math.max(0, candidate.quotaRemaining) : 1;
     const health = candidate.healthy === false ? 0 : 1;
-    const available = health === 1 && quota > 0;
+    const available = readiness.eligible && health === 1 && quota > 0;
     const score = fit.eligible && available ? fit.fit * 100 + deadlineUrgency * 1000000 + health * 0.01 + Math.min(1, quota) * 0.01 : 0;
-    return { ...candidate, available, suitability: fit, routingScore: score };
+    return { ...candidate, available, readiness, readinessEligible: readiness.eligible, suitability: fit, routingScore: score };
   }).sort((a,b)=>b.routingScore-a.routingScore || String(a.modelId ?? '').localeCompare(String(b.modelId ?? '')));
 }
 

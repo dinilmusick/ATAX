@@ -64,6 +64,8 @@ export const NEURA_MODEL_RANK_OPERATIONS = Object.freeze([
   'select_model',
   'list_models',
   'list_providers',
+  'discover_models',
+  'verify_readiness',
 ]);
 
 export const NEURA_LLM_INFERENCE_OPERATIONS = Object.freeze([
@@ -124,6 +126,7 @@ export const NEURA_ERROR_CODES = Object.freeze({
   BRAIN_SCOPE_REQUIRED: 'NEURA_BRAIN_SCOPE_REQUIRED',
   BRAIN_NOT_FOUND: 'NEURA_BRAIN_NOT_FOUND',
   NO_ELIGIBLE_MODEL: 'NEURA_NO_ELIGIBLE_MODEL',
+  NO_VERIFIED_MODEL: 'NEURA_NO_VERIFIED_MODEL',
   INFERENCE_UNAVAILABLE: 'NEURA_INFERENCE_UNAVAILABLE',
   INFERENCE_FAILED: 'NEURA_INFERENCE_FAILED',
   CONTEXT_BOUND_EXCEEDED: 'NEURA_CONTEXT_BOUND_EXCEEDED',
@@ -196,6 +199,20 @@ export const NEURA_NODE_PERMISSIONS = Object.freeze({
     mutatesState: false,
     backingApis: Object.freeze(['atax_inference_providers', 'listInferenceProviders']),
   }),
+  [`${NEURA_MODEL_RANK_NODE_KIND}:discover_models`]: Object.freeze({
+    scope: 'atax:read',
+    requiresOwnerPrincipal: true,
+    invokesInference: false,
+    mutatesState: false,
+    backingApis: Object.freeze(['listInferenceModels', 'discoverLiveProviderModels']),
+  }),
+  [`${NEURA_MODEL_RANK_NODE_KIND}:verify_readiness`]: Object.freeze({
+    scope: 'atax:write',
+    requiresOwnerPrincipal: true,
+    invokesInference: true,
+    mutatesState: true,
+    backingApis: Object.freeze(['atax_inference_models_test', 'runModelReadinessTest']),
+  }),
   [`${NEURA_LLM_INFERENCE_NODE_KIND}:infer`]: Object.freeze({
     scope: 'atax:write',
     requiresOwnerPrincipal: true,
@@ -248,6 +265,8 @@ export const NEURA_CROSS_MODULE_INPUT_TYPES = Object.freeze([
   'brain_context',
   'context_bundle',
   'neura_brain_context',
+  'neura_provider_discovery',
+  'neura_readiness_report',
   'neura_model_selection',
   'neura_model_ranking',
   'neura_inference_result',
@@ -263,7 +282,7 @@ export const NEURA_NODE_PORT_COMPATIBILITY = Object.freeze({
   }),
   [NEURA_MODEL_RANK_NODE_KIND]: Object.freeze({
     category: NEURA_NODE_CATEGORY,
-    emits: Object.freeze(['neura_model_selection', 'neura_model_ranking']),
+    emits: Object.freeze(['neura_provider_discovery', 'neura_readiness_report', 'neura_model_selection', 'neura_model_ranking']),
     accepts: NEURA_CROSS_MODULE_INPUT_TYPES,
   }),
   [NEURA_LLM_INFERENCE_NODE_KIND]: Object.freeze({

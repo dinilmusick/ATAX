@@ -1,14 +1,16 @@
 /**
- * Automated AI Inference Model Readiness & Availability Verification.
+ * Automated AI Inference Live Provider Discovery, Model Readiness & Availability Verification.
  *
- * Sends a deterministic live readiness prompt to candidate chat models across
- * configured inference provider keys, persists per-model readiness to
- * `atax_intelligence_models.provider_model_metadata`, tags keys with zero
- * responding models as `not_working` in `atax_mcp_upsert_capability_usage_v1`,
- * and exports canonical filtering helpers consumed by:
- *   - Chat `@model` mention listing & invocation
- *   - Agent spawning (`spawnAndRoamAgents`)
- *   - Socket / handoff model candidate listing (`listAvailableModelsForSocket`)
+ * Pipeline:
+ *   Stage A (Discovery): Enumerates configured inference provider accounts, checks auth/reachability,
+ *     fetches live model catalogues via `listInferenceModels`, normalizes IDs, classifies chat vs
+ *     non-chat modalities, and explicitly records unsupported catalogue endpoints without ever
+ *     treating provider defaults as verified discovered models.
+ *   Stage B (Inference Verification): Sends a deterministic live readiness prompt to each discovered
+ *     chat-capable `providerId + accountAlias + runtimeModelId`, validates a non-empty completion,
+ *     measures latency, classifies HTTP/provider failures with secret redaction, and persists
+ *     freshness-stamped readiness to `atax_intelligence_models.provider_model_metadata` and account
+ *     health snapshots via `atax_mcp_upsert_capability_usage_v1`.
  */
 import {
   AI_PROVIDER_ENDPOINTS,
@@ -16,19 +18,191 @@ import {
   callInferenceProvider,
   configuredInferenceAccounts,
 } from './inference-tools.mjs';
+import { listInferenceModels } from './provider-adapters.mjs';
 import { isOwnerPrincipal } from './provider-accounts.mjs';
 import { openControlPlaneLedger, parseDataApiConfig } from './data-api-ledger.mjs';
+import { redactSecretFields } from '../../shared/capability-workflow-contract.mjs';
 
 export const READINESS_PROMPT_TEMPLATE =
   "this is a test message. Respond with '{model_name} is ready!' if you can read this message";
 
+export const READINESS_STATUSES = Object.freeze([
+  'untested',
+  'ready',
+  'stale',
+  'unavailable',
+  'auth_failed',
+  'rate_limited',
+  'quota_exhausted',
+  'timeout',
+  'provider_error',
+]);
+
+export const DEFAULT_READINESS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
 const NON_CHAT_MODEL_PATTERN =
-  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison)/i;
+  /(embed|embedding|tts|whisper|stt|transcrib|speech|audio|imagen|veo|lyria|video|image-gen|flux|sdxl|stable-diffusion|diffusion|dall-e|rerank|moderation|shieldgemma|prompt-guard|llama-guard|guard|bark|kokoro|chatterbox|suno|music|:batch|aqa$|text-bison|chat-bison|code-bison|bge-|e5-|nomic-embed)/i;
 
 const DEFAULT_MAX_MODELS_PER_PROVIDER = 12;
 const DEFAULT_SINGLE_PROVIDER_MAX_MODELS = 25;
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_PROBE_TIMEOUT_MS = 12000;
+
+function generateTraceId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `neura_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return `neura_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Redacts raw tokens, bearer headers, and known provider API key patterns from diagnostic strings.
+ */
+export function sanitizeDiagnosticText(text, secretTokens = []) {
+  let out = String(text || '').trim();
+  if (!out) return '';
+  for (const secret of Array.isArray(secretTokens) ? secretTokens : []) {
+    const clean = typeof secret === 'string' ? secret.trim() : '';
+    if (clean.length >= 6) {
+      out = out.split(clean).join('[REDACTED]');
+    }
+  }
+  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1[REDACTED]');
+  out = out.replace(/\b(x-goog-api-key|x-api-key|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+  out = out.replace(
+    /\b(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9_-]{8,}|csk-[A-Za-z0-9_-]{8,}|nvapi-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_-]{12,}|sbp_[A-Za-z0-9_-]{12,})\b/g,
+    '[REDACTED]'
+  );
+  return out.slice(0, 260);
+}
+
+/**
+ * Classifies any provider/HTTP/network/validation failure into the canonical redacted ProviderFailure shape.
+ */
+export function classifyProviderFailure({
+  providerId = null,
+  accountAlias = null,
+  modelId = null,
+  stage = 'inference_probe',
+  err = null,
+  httpStatus = null,
+  code = null,
+  message = null,
+  testedAt = new Date().toISOString(),
+  traceId = null,
+  secretTokens = [],
+} = {}) {
+  const status = Number.isFinite(Number(httpStatus ?? err?.status ?? err?.httpStatus))
+    ? Number(httpStatus ?? err?.status ?? err?.httpStatus)
+    : null;
+  const rawMessage = String(message || err?.message || err || 'Provider operation failed');
+  const lower = rawMessage.toLowerCase();
+
+  let readinessStatus = 'provider_error';
+  let errorCode = code || 'PROVIDER_ERROR';
+  let retryable = false;
+  let rateLimited = false;
+  let quotaExhausted = false;
+  let timeout = false;
+
+  if (
+    err?.name === 'AbortError' ||
+    status === 408 ||
+    status === 504 ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted')
+  ) {
+    readinessStatus = 'timeout';
+    errorCode = code || 'PROVIDER_TIMEOUT';
+    retryable = true;
+    timeout = true;
+  } else if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('unauthorized') ||
+    lower.includes('invalid api key') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('revoked') ||
+    lower.includes('authentication') ||
+    lower.includes('missing credentials')
+  ) {
+    readinessStatus = 'auth_failed';
+    errorCode = code || 'AUTH_FAILED';
+    retryable = false;
+  } else if (
+    status === 402 ||
+    lower.includes('quota') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('insufficient balance') ||
+    lower.includes('credit') ||
+    lower.includes('billing') ||
+    lower.includes('payment required')
+  ) {
+    readinessStatus = 'quota_exhausted';
+    errorCode = code || 'QUOTA_EXHAUSTED';
+    retryable = false;
+    quotaExhausted = true;
+  } else if (status === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
+    readinessStatus = 'rate_limited';
+    errorCode = code || 'RATE_LIMITED';
+    retryable = true;
+    rateLimited = true;
+  } else if (
+    status === 404 ||
+    status === 400 ||
+    lower.includes('model not found') ||
+    lower.includes('does not exist') ||
+    lower.includes('empty response') ||
+    lower.includes('empty completion') ||
+    lower.includes('empty text') ||
+    lower.includes('returned empty') ||
+    lower.includes('unexpected readiness response') ||
+    lower.includes('malformed') ||
+    lower.includes('not chat-capable')
+  ) {
+    readinessStatus = 'unavailable';
+    errorCode =
+      code ||
+      (lower.includes('empty')
+        ? 'EMPTY_COMPLETION'
+        : lower.includes('malformed')
+          ? 'MALFORMED_RESPONSE'
+          : status === 404
+            ? 'MODEL_NOT_FOUND'
+            : 'MODEL_UNAVAILABLE');
+    retryable = false;
+  } else if (status !== null && status >= 500) {
+    readinessStatus = 'provider_error';
+    errorCode = code || `PROVIDER_HTTP_${status}`;
+    retryable = true;
+  } else {
+    readinessStatus = 'provider_error';
+    errorCode = code || 'PROVIDER_ERROR';
+    retryable = lower.includes('network') || lower.includes('fetch') || lower.includes('unreachable');
+  }
+
+  return {
+    code: String(errorCode),
+    stage: String(stage || 'inference_probe'),
+    readinessStatus,
+    providerId: providerId ? String(providerId).trim().toLowerCase() : null,
+    accountAlias: accountAlias ? String(accountAlias).trim().toUpperCase() : null,
+    modelId: modelId ? String(modelId).trim() : null,
+    httpStatus: status,
+    retryable,
+    rateLimited,
+    quotaExhausted,
+    timeout,
+    message: sanitizeDiagnosticText(rawMessage, secretTokens),
+    testedAt,
+    traceId: traceId || null,
+  };
+}
 
 export function buildReadinessPrompt(modelName) {
   const cleanName = String(modelName || '').trim() || 'model';
@@ -38,6 +212,7 @@ export function buildReadinessPrompt(modelName) {
 export function isChatCapableModelRow(row) {
   if (!row || typeof row !== 'object') return false;
   if (row.enabled === false) return false;
+  if (row.chatCapable === false) return false;
   const modelId = String(row.model_id || row.modelId || '').trim();
   const runtimeId = String(row.runtime_model_id || row.runtimeModelId || '').trim();
   const displayName = String(row.display_name || row.displayName || '').trim();
@@ -49,7 +224,7 @@ export function isChatCapableModelRow(row) {
   if (
     caps.length > 0 &&
     caps.every((c) =>
-      ['embedding', 'embeddings', 'tts', 'stt', 'audio', 'image', 'image_generation', 'video', 'rerank'].includes(c)
+      ['embedding', 'embeddings', 'tts', 'stt', 'audio', 'image', 'image_generation', 'video', 'rerank', 'moderation'].includes(c)
     )
   ) {
     return false;
@@ -80,7 +255,31 @@ export function verifyReadinessReply(replyText, modelName = '', runtimeModelId =
   };
 }
 
-export function extractModelReadiness(row) {
+export function isReadinessFresh(readiness, options = {}) {
+  if (!readiness || typeof readiness !== 'object') return false;
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const ttlMs = Number.isFinite(Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    ? Math.max(0, Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    : DEFAULT_READINESS_TTL_MS;
+
+  if (readiness.expiresAt) {
+    const expMs = Date.parse(String(readiness.expiresAt));
+    if (Number.isFinite(expMs)) {
+      return expMs > nowMs;
+    }
+  }
+  if (!readiness.testedAt) return false;
+  const testedMs = Date.parse(String(readiness.testedAt));
+  if (!Number.isFinite(testedMs)) return false;
+  return nowMs - testedMs <= ttlMs;
+}
+
+export function extractModelReadiness(row, options = {}) {
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const ttlMs = Number.isFinite(Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    ? Math.max(0, Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    : DEFAULT_READINESS_TTL_MS;
+
   const meta =
     row?.provider_model_metadata && typeof row.provider_model_metadata === 'object'
       ? row.provider_model_metadata
@@ -91,49 +290,86 @@ export function extractModelReadiness(row) {
     (meta?.readiness && typeof meta.readiness === 'object' ? meta.readiness : null) ||
     (row?.readiness && typeof row.readiness === 'object' ? row.readiness : null);
 
-  if (!raw || typeof raw.status !== 'string') {
-    const fallbackStatus = String(row?.readinessStatus || row?.readiness_status || '').toLowerCase();
-    if (fallbackStatus === 'ready' || fallbackStatus === 'unavailable') {
-      return {
-        status: fallbackStatus,
-        testedAt: row?.readinessTestedAt || row?.readiness_tested_at || null,
-        latencyMs: Number.isFinite(Number(row?.readinessLatencyMs)) ? Number(row.readinessLatencyMs) : null,
-        workingAliases: Array.isArray(row?.readinessWorkingAliases) ? row.readinessWorkingAliases : [],
-        failedAliases: Array.isArray(row?.readinessFailedAliases) ? row.readinessFailedAliases : [],
-        responseExcerpt: null,
-        error: row?.readinessError || null,
-        httpStatus: null,
-      };
+  let rawStatus = 'untested';
+  let testedAt = null;
+  let expiresAt = null;
+  let latencyMs = null;
+  let workingAliases = [];
+  let failedAliases = [];
+  let byAccount = {};
+  let responseExcerpt = null;
+  let error = null;
+  let httpStatus = null;
+  let failure = null;
+  let source = null;
+  let traceId = null;
+
+  if (raw && typeof raw.status === 'string') {
+    const candidateStatus = String(raw.status).trim().toLowerCase();
+    rawStatus = READINESS_STATUSES.includes(candidateStatus) ? candidateStatus : 'untested';
+    testedAt = raw.testedAt || raw.tested_at || null;
+    expiresAt = raw.expiresAt || raw.expires_at || null;
+    latencyMs = Number.isFinite(Number(raw.latencyMs ?? raw.latency_ms))
+      ? Number(raw.latencyMs ?? raw.latency_ms)
+      : null;
+    workingAliases = Array.isArray(raw.workingAliases)
+      ? raw.workingAliases.map((a) => String(a).toUpperCase())
+      : [];
+    failedAliases = Array.isArray(raw.failedAliases)
+      ? raw.failedAliases.map((a) => String(a).toUpperCase())
+      : [];
+    byAccount = raw.byAccount && typeof raw.byAccount === 'object' ? raw.byAccount : {};
+    responseExcerpt = typeof raw.responseExcerpt === 'string' ? raw.responseExcerpt : null;
+    error = typeof raw.error === 'string' ? raw.error : null;
+    httpStatus = Number.isFinite(Number(raw.httpStatus)) ? Number(raw.httpStatus) : null;
+    failure = raw.failure && typeof raw.failure === 'object' ? raw.failure : null;
+    source = typeof raw.source === 'string' ? raw.source : null;
+    traceId = typeof raw.traceId === 'string' ? raw.traceId : null;
+  } else {
+    const fallbackStatus = String(row?.readinessStatus || row?.readiness_status || '').trim().toLowerCase();
+    if (READINESS_STATUSES.includes(fallbackStatus) && fallbackStatus !== 'untested') {
+      rawStatus = fallbackStatus;
+      testedAt = row?.readinessTestedAt || row?.readiness_tested_at || null;
+      expiresAt = row?.readinessExpiresAt || row?.readiness_expires_at || null;
+      latencyMs = Number.isFinite(Number(row?.readinessLatencyMs)) ? Number(row?.readinessLatencyMs) : null;
+      workingAliases = Array.isArray(row?.readinessWorkingAliases)
+        ? row.readinessWorkingAliases.map((a) => String(a).toUpperCase())
+        : [];
+      failedAliases = Array.isArray(row?.readinessFailedAliases)
+        ? row.readinessFailedAliases.map((a) => String(a).toUpperCase())
+        : [];
+      error = row?.readinessError || null;
     }
-    return {
-      status: 'untested',
-      testedAt: null,
-      latencyMs: null,
-      workingAliases: [],
-      failedAliases: [],
-      responseExcerpt: null,
-      error: null,
-      httpStatus: null,
-    };
   }
 
-  const status =
-    raw.status === 'ready' || raw.status === 'unavailable' ? raw.status : 'untested';
+  let effectiveStatus = rawStatus;
+  let isFresh = false;
+  if (rawStatus === 'ready') {
+    isFresh = isReadinessFresh({ testedAt, expiresAt }, { nowMs, freshnessTtlMs: ttlMs });
+    if (!isFresh) {
+      effectiveStatus = 'stale';
+    }
+  } else if (rawStatus !== 'untested' && rawStatus !== 'stale') {
+    isFresh = isReadinessFresh({ testedAt, expiresAt }, { nowMs, freshnessTtlMs: ttlMs });
+  }
+
   return {
-    status,
-    testedAt: raw.testedAt || raw.tested_at || null,
-    latencyMs: Number.isFinite(Number(raw.latencyMs ?? raw.latency_ms))
-      ? Number(raw.latencyMs ?? raw.latency_ms)
-      : null,
-    workingAliases: Array.isArray(raw.workingAliases)
-      ? raw.workingAliases.map((a) => String(a).toUpperCase())
-      : [],
-    failedAliases: Array.isArray(raw.failedAliases)
-      ? raw.failedAliases.map((a) => String(a).toUpperCase())
-      : [],
-    responseExcerpt: typeof raw.responseExcerpt === 'string' ? raw.responseExcerpt : null,
-    error: typeof raw.error === 'string' ? raw.error : null,
-    httpStatus: Number.isFinite(Number(raw.httpStatus)) ? Number(raw.httpStatus) : null,
+    status: effectiveStatus,
+    rawStatus,
+    isFresh,
+    isVerifiedReady: effectiveStatus === 'ready' && isFresh,
+    testedAt,
+    expiresAt,
+    latencyMs,
+    workingAliases,
+    failedAliases,
+    byAccount,
+    responseExcerpt,
+    error,
+    httpStatus,
+    failure,
+    source,
+    traceId,
   };
 }
 
@@ -141,19 +377,19 @@ export function extractModelReadiness(row) {
  * Canonical filter for verified available models.
  *
  * Rules:
- * - Models explicitly marked `unavailable` are always excluded (unless `includeUnavailable`).
- * - For any provider where at least one model has been readiness-tested, ONLY models
- *   with `readiness.status === 'ready'` are returned (eliminating untested/broken models).
- * - If `notWorkingAccountKeys` (Set of `provider:ALIAS`) is provided:
- *   - Models whose `workingAliases` are all in `notWorkingAccountKeys` are excluded.
- *   - Providers whose configured aliases are all in `notWorkingAccountKeys` are excluded.
- * - For providers with zero tested models so far, enabled chat-capable models remain
- *   available until the first readiness run completes (unless `requireVerified: true`).
+ * - Models with any failed/unavailable/stale readiness state are always excluded (unless `includeUnavailable`).
+ * - Fresh `ready` models pass only if they have at least one working alias not in `notWorkingAccountKeys`.
+ * - When `requireVerified: true`, ONLY fresh `ready` models pass (untested and stale models are excluded).
+ * - For providers with at least one tested model, untested models are excluded even when `requireVerified` is false.
  */
 export function filterVerifiedReadyModels(models = [], options = {}) {
   const list = Array.isArray(models) ? models : [];
   const includeUnavailable = options.includeUnavailable === true;
   const requireVerified = options.requireVerified === true;
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const freshnessTtlMs = Number.isFinite(Number(options.freshnessTtlMs ?? options.maxAgeMs))
+    ? Number(options.freshnessTtlMs ?? options.maxAgeMs)
+    : DEFAULT_READINESS_TTL_MS;
   const notWorkingKeys =
     options.notWorkingAccountKeys instanceof Set
       ? options.notWorkingAccountKeys
@@ -165,12 +401,11 @@ export function filterVerifiedReadyModels(models = [], options = {}) {
   const workingProviders =
     options.workingProviders instanceof Set ? options.workingProviders : null;
 
-  // Determine which providers have at least one readiness-tested model
   const testedProviders = new Set();
   for (const row of list) {
     const pid = String(row?.provider_id || row?.providerId || '').trim().toLowerCase();
-    const readiness = extractModelReadiness(row);
-    if (pid && (readiness.status === 'ready' || readiness.status === 'unavailable')) {
+    const readiness = extractModelReadiness(row, { nowMs, freshnessTtlMs });
+    if (pid && readiness.rawStatus !== 'untested') {
       testedProviders.add(pid);
     }
   }
@@ -178,9 +413,18 @@ export function filterVerifiedReadyModels(models = [], options = {}) {
   return list.filter((row) => {
     if (!row || row.enabled === false) return false;
     const pid = String(row.provider_id || row.providerId || '').trim().toLowerCase();
-    const readiness = extractModelReadiness(row);
+    const readiness = extractModelReadiness(row, { nowMs, freshnessTtlMs });
 
-    if (!includeUnavailable && readiness.status === 'unavailable') {
+    const isFailedState =
+      readiness.status === 'unavailable' ||
+      readiness.status === 'auth_failed' ||
+      readiness.status === 'rate_limited' ||
+      readiness.status === 'quota_exhausted' ||
+      readiness.status === 'timeout' ||
+      readiness.status === 'provider_error' ||
+      readiness.status === 'stale';
+
+    if (!includeUnavailable && isFailedState) {
       return false;
     }
 
@@ -188,7 +432,7 @@ export function filterVerifiedReadyModels(models = [], options = {}) {
       return false;
     }
 
-    if (readiness.status === 'ready') {
+    if (readiness.isVerifiedReady) {
       if (readiness.workingAliases.length > 0 && notWorkingKeys.size > 0) {
         const hasWorkingAlias = readiness.workingAliases.some(
           (alias) => !notWorkingKeys.has(`${pid}:${String(alias).toLowerCase()}`)
@@ -200,18 +444,21 @@ export function filterVerifiedReadyModels(models = [], options = {}) {
 
     if (requireVerified) return false;
 
-    // If this provider already has readiness test data, exclude untested models
     if (pid && testedProviders.has(pid)) {
       return false;
     }
 
-    // Before first readiness test for this provider, allow chat-capable enabled models
     return isChatCapableModelRow(row);
   });
 }
 
 function getSupabaseRestConfig(env) {
-  const cfg = parseDataApiConfig(env);
+  let cfg = null;
+  try {
+    cfg = parseDataApiConfig(env);
+  } catch {
+    return null;
+  }
   if (!cfg?.url || !cfg?.apiKey) return null;
   const baseUrl = String(cfg.url).replace(/\/+$/, '');
   return {
@@ -296,7 +543,7 @@ async function persistModelReadinessRow(rest, fetcher, row, readiness) {
       : {};
   const nextMeta = {
     ...existingMeta,
-    readiness,
+    readiness: redactSecretFields(readiness),
   };
   const encodedId = encodeURIComponent(String(row.model_id));
   const res = await fetcher(`${rest.baseUrl}/rest/v1/atax_intelligence_models?model_id=eq.${encodedId}`, {
@@ -310,15 +557,23 @@ async function persistModelReadinessRow(rest, fetcher, row, readiness) {
       updated_at: new Date().toISOString(),
     }),
   });
-  return res.ok;
+  if (!res.ok) {
+    return { ok: false, status: res.status, modelId: row.model_id };
+  }
+  return { ok: true, status: res.status, modelId: row.model_id };
 }
 
-async function persistAccountReadinessStatus(db, owner, { provider, alias, working, testedCount, readyCount, sampleError, testedAt }) {
-  if (!db || typeof db.rpc !== 'function') return false;
+async function persistAccountReadinessStatus(
+  db,
+  owner,
+  { provider, alias, working, testedCount, readyCount, sampleError, catalogueStatus, testedAt, traceId }
+) {
+  if (!db || typeof db.rpc !== 'function') return { ok: false, skipped: true };
   const healthState = working ? 'healthy' : 'not_working';
+  const safeError = sampleError ? sanitizeDiagnosticText(sampleError) : null;
   const note = working
     ? `Readiness verified: ${readyCount}/${testedCount} models responded ready.`
-    : `Not working: 0/${testedCount} models responded to readiness test${sampleError ? ` (${String(sampleError).slice(0, 140)})` : ''}.`;
+    : `Not working: 0/${testedCount} models responded to readiness test${safeError ? ` (${safeError.slice(0, 140)})` : ''}.`;
   try {
     await db.rpc('atax_mcp_upsert_capability_usage_v1', {
       owner_subject_in: owner,
@@ -332,17 +587,19 @@ async function persistAccountReadinessStatus(db, owner, { provider, alias, worki
         source: 'model_readiness_test',
         confidence: working ? 'fresh' : 'error',
         health_state: healthState,
-        consecutive_errors: working ? 0 : testedCount,
+        consecutive_errors: working ? 0 : Math.max(1, testedCount),
         note,
         readiness_status: working ? 'working' : 'not_working',
         readiness_tested_at: testedAt,
+        catalogue_status: catalogueStatus || null,
         ready_model_count: readyCount,
         tested_model_count: testedCount,
+        trace_id: traceId || null,
       },
     });
-    return true;
-  } catch {
-    return false;
+    return { ok: true, skipped: false };
+  } catch (err) {
+    return { ok: false, skipped: false, error: sanitizeDiagnosticText(err?.message || 'Account snapshot persistence failed') };
   }
 }
 
@@ -361,9 +618,137 @@ async function mapWithConcurrency(items, concurrency, fn) {
 }
 
 /**
- * Runs live readiness testing across configured inference provider accounts and
- * their catalog models, persists model readiness + `not_working` key tags to Supabase,
- * and returns a structured report.
+ * Stage A — Canonical live provider & model catalogue discovery across configured accounts.
+ * Never exposes credentials and never represents a provider default model as a verified discovered model.
+ */
+export async function discoverLiveProviderModels({
+  env,
+  principal,
+  fetcher = fetch,
+  providerId = null,
+  alias = null,
+  includePaid = false,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  concurrency = DEFAULT_CONCURRENCY,
+  traceId = null,
+} = {}) {
+  const effectiveTraceId = traceId || generateTraceId();
+  const discoveredAt = new Date().toISOString();
+  const normalizedProvider = providerId ? String(providerId).trim().toLowerCase() : null;
+  const normalizedAlias = alias ? String(alias).trim().toUpperCase() : null;
+
+  if (normalizedProvider && !Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, normalizedProvider)) {
+    throw new Error(`Unsupported inference provider: ${normalizedProvider}`);
+  }
+
+  const targetProviders = normalizedProvider ? [normalizedProvider] : [...INFERENCE_PROVIDER_IDS];
+  const skippedPaidProviders = [];
+  const accountTasks = [];
+
+  for (const pid of targetProviders) {
+    const endpointMeta = AI_PROVIDER_ENDPOINTS[pid];
+    const isPaid = endpointMeta?.isFreeTier === false;
+    if (isPaid && includePaid !== true) {
+      skippedPaidProviders.push({
+        providerId: pid,
+        reason: 'Paid provider discovery/probing requires explicit includePaid: true opt-in.',
+      });
+      continue;
+    }
+    const configured = configuredInferenceAccounts(env, pid, principal);
+    for (const acc of configured.values()) {
+      if (normalizedAlias && acc.alias !== normalizedAlias) continue;
+      accountTasks.push({ providerId: pid, account: acc });
+    }
+  }
+
+  const accountResults = await mapWithConcurrency(accountTasks, concurrency, async ({ providerId: pid, account }) => {
+    const res = await listInferenceModels(
+      {
+        provider: pid,
+        alias: account.alias,
+        token: account.token || '',
+        metadata: {
+          ...(account.metadata || {}),
+          ...(account.accountId ? { accountId: account.accountId } : {}),
+          ...(account.binding ? { binding: true } : {}),
+        },
+        timeoutMs,
+        traceId: effectiveTraceId,
+      },
+      fetcher
+    );
+    return {
+      providerId: pid,
+      accountAlias: account.alias,
+      ok: Boolean(res.ok),
+      catalogueStatus: res.catalogueStatus || (res.ok ? 'available' : 'provider_error'),
+      catalogueEndpoint: res.catalogueEndpoint || null,
+      statusCode: res.statusCode ?? null,
+      discoveredAt: res.discoveredAt || discoveredAt,
+      modelCount: Array.isArray(res.models) ? res.models.length : 0,
+      chatCapableCount: Array.isArray(res.chatCapableModels) ? res.chatCapableModels.length : 0,
+      nonChatCount: Array.isArray(res.nonChatModels) ? res.nonChatModels.length : 0,
+      models: Array.isArray(res.models) ? res.models : [],
+      chatCapableModels: Array.isArray(res.chatCapableModels) ? res.chatCapableModels : [],
+      nonChatModels: Array.isArray(res.nonChatModels) ? res.nonChatModels : [],
+      summary: sanitizeDiagnosticText(res.summary || '', [account.token]),
+      failure: res.failure || null,
+    };
+  });
+
+  const allModels = [];
+  const allChatModels = [];
+  let nonChatCount = 0;
+  for (const r of accountResults) {
+    allModels.push(...r.models);
+    allChatModels.push(...r.chatCapableModels);
+    nonChatCount += r.nonChatCount;
+  }
+
+  return {
+    ok: true,
+    traceId: effectiveTraceId,
+    discoveredAt,
+    includePaid: includePaid === true,
+    skippedPaidProviders,
+    accountsScanned: accountResults.length,
+    accountsAvailable: accountResults.filter((a) => a.catalogueStatus === 'available').length,
+    accountsUnsupported: accountResults.filter((a) => a.catalogueStatus === 'unsupported').length,
+    accountsFailed: accountResults.filter(
+      (a) => a.catalogueStatus !== 'available' && a.catalogueStatus !== 'unsupported'
+    ).length,
+    discoveredModelCount: allModels.length,
+    discoveredChatModelCount: allChatModels.length,
+    skippedNonChatCount: nonChatCount,
+    accounts: accountResults,
+    models: allModels,
+    chatCapableModels: allChatModels,
+  };
+}
+
+function matchesModelFilter(row, modelFilter) {
+  if (!modelFilter) return true;
+  const target = String(modelFilter).trim().toLowerCase();
+  if (!target) return true;
+  const candidates = [
+    row?.model_id,
+    row?.modelId,
+    row?.runtime_model_id,
+    row?.runtimeModelId,
+    row?.canonicalModelId,
+    row?.display_name,
+    row?.displayName,
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
+  return candidates.includes(target);
+}
+
+/**
+ * Runs canonical live discovery + prompt-based readiness testing across configured inference provider accounts,
+ * persists freshness-stamped model readiness + `not_working` key tags to Supabase,
+ * and returns a structured, redacted report.
  */
 export async function runModelReadinessTest({
   env,
@@ -371,22 +756,40 @@ export async function runModelReadinessTest({
   fetcher = fetch,
   providerId = null,
   alias = null,
+  modelId = null,
+  model = null,
   maxModelsPerProvider = null,
   concurrency = DEFAULT_CONCURRENCY,
   retestOnlyNotWorking = false,
+  retestFailed = false,
+  refreshOnlyStale = false,
+  dryRun = false,
+  includePaid = false,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
-}) {
+  freshnessTtlMs = DEFAULT_READINESS_TTL_MS,
+  traceId = null,
+  useLiveDiscovery = true,
+} = {}) {
   if (!isOwnerPrincipal(env, principal)) {
     throw new Error('Model readiness testing requires owner authorization');
   }
 
+  const effectiveTraceId = traceId || generateTraceId();
   const normalizedProvider = providerId ? String(providerId).trim().toLowerCase() : null;
   const normalizedAlias = alias ? String(alias).trim().toUpperCase() : null;
+  const normalizedModelFilter = String(modelId || model || '').trim() || null;
+
   if (normalizedProvider && !Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, normalizedProvider)) {
     throw new Error(`Unsupported inference provider: ${normalizedProvider}`);
   }
 
-  const testedAt = new Date().toISOString();
+  const nowMs = Date.now();
+  const testedAt = new Date(nowMs).toISOString();
+  const ttlMs = Number.isFinite(Number(freshnessTtlMs)) && Number(freshnessTtlMs) > 0
+    ? Number(freshnessTtlMs)
+    : DEFAULT_READINESS_TTL_MS;
+  const expiresAt = new Date(nowMs + ttlMs).toISOString();
+
   const rest = getSupabaseRestConfig(env);
   const db = env?.__ledgerDb || (await openControlPlaneLedger(env).catch(() => null));
   const owner = String(
@@ -396,10 +799,19 @@ export async function runModelReadinessTest({
   const { notWorkingKeys } = await loadNotWorkingInferenceAccounts(env, fetcher);
 
   const targetProviders = normalizedProvider ? [normalizedProvider] : [...INFERENCE_PROVIDER_IDS];
+  const skippedPaidProviders = [];
   const accountsByProvider = new Map();
 
   for (const pid of targetProviders) {
-    const configured = configuredInferenceAccounts(env, pid);
+    const endpointMeta = AI_PROVIDER_ENDPOINTS[pid];
+    if (endpointMeta?.isFreeTier === false && includePaid !== true) {
+      skippedPaidProviders.push({
+        providerId: pid,
+        reason: 'Paid provider probing is opt-in; pass includePaid: true to test paid providers.',
+      });
+      continue;
+    }
+    const configured = configuredInferenceAccounts(env, pid, principal);
     const list = [];
     for (const acc of configured.values()) {
       if (normalizedAlias && acc.alias !== normalizedAlias) continue;
@@ -414,24 +826,59 @@ export async function runModelReadinessTest({
   }
 
   if (accountsByProvider.size === 0) {
+    const paidSkippedNote = skippedPaidProviders.length > 0
+      ? `Skipped paid provider(s) (${skippedPaidProviders.map((p) => p.providerId).join(', ')}); pass includePaid: true to test them.`
+      : null;
     return {
       ok: true,
+      traceId: effectiveTraceId,
       testedAt,
+      expiresAt,
+      freshnessTtlMs: ttlMs,
+      dryRun: dryRun === true,
+      includePaid: includePaid === true,
       promptTemplate: READINESS_PROMPT_TEMPLATE,
+      skippedPaidProviders,
+      discovery: {
+        accountsScanned: 0,
+        accountsAvailable: 0,
+        accountsUnsupported: 0,
+        accountsFailed: 0,
+        discoveredModelCount: 0,
+        discoveredChatModelCount: 0,
+        skippedNonChatCount: 0,
+        accounts: [],
+      },
       totalTested: 0,
       readyCount: 0,
       unavailableCount: 0,
       skippedNonChatCount: 0,
+      skippedFreshCount: 0,
+      notWorkingAccounts: [],
+      workingAccounts: [],
+      accountStatuses: [],
       readyModels: [],
       unavailableModels: [],
-      accountStatuses: [],
-      note: retestOnlyNotWorking
-        ? 'No inference accounts are currently tagged not_working.'
-        : 'No matching inference accounts configured.',
+      failures: [],
+      persistence: { ok: true, updatedRows: 0, failedRows: 0, accountSnapshotsUpdated: 0, accountSnapshotsFailed: 0, errors: [] },
+      note:
+        paidSkippedNote ||
+        (retestOnlyNotWorking
+          ? 'No inference accounts are currently tagged not_working.'
+          : 'No matching inference accounts configured.'),
     };
   }
 
   const catalogRows = await fetchCatalogModelsForReadiness(env, fetcher, normalizedProvider);
+  const catalogByKey = new Map();
+  for (const row of catalogRows) {
+    const pid = String(row.provider_id || '').trim().toLowerCase();
+    const mid = String(row.model_id || '').trim().toLowerCase();
+    const rid = String(row.runtime_model_id || '').trim().toLowerCase();
+    if (mid) catalogByKey.set(`${pid}:${mid}`, row);
+    if (rid) catalogByKey.set(`${pid}:${rid}`, row);
+  }
+
   const perProviderLimit =
     Number.isFinite(Number(maxModelsPerProvider)) && Number(maxModelsPerProvider) > 0
       ? Math.min(50, Math.max(1, Math.floor(Number(maxModelsPerProvider))))
@@ -439,82 +886,401 @@ export async function runModelReadinessTest({
         ? DEFAULT_SINGLE_PROVIDER_MAX_MODELS
         : DEFAULT_MAX_MODELS_PER_PROVIDER;
 
-  // Build candidate models per provider (chat-capable rows from catalog, or provider defaultModel fallback)
-  const modelsByProvider = new Map();
+  // Stage A: Live per-account discovery
+  const discoveryByAccountKey = new Map();
+  const discoveryAccountsSummary = [];
   let skippedNonChatCount = 0;
-  for (const [pid] of accountsByProvider.entries()) {
-    const providerRows = catalogRows.filter((r) => String(r.provider_id || '').toLowerCase() === pid);
-    const chatRows = [];
-    for (const row of providerRows) {
-      if (isChatCapableModelRow(row)) {
-        chatRows.push(row);
-      } else {
-        skippedNonChatCount += 1;
+
+  if (useLiveDiscovery) {
+    const accountEntries = [];
+    for (const [pid, accounts] of accountsByProvider.entries()) {
+      for (const account of accounts) {
+        accountEntries.push({ pid, account });
       }
     }
-    const specDefault = AI_PROVIDER_ENDPOINTS[pid]?.defaultModel || '';
-    chatRows.sort((a, b) => {
-      const aDef = String(a.runtime_model_id || '') === specDefault ? 1 : 0;
-      const bDef = String(b.runtime_model_id || '') === specDefault ? 1 : 0;
-      if (bDef !== aDef) return bDef - aDef;
-      return String(a.model_id || '').localeCompare(String(b.model_id || ''));
+    const discoveredList = await mapWithConcurrency(accountEntries, concurrency, async ({ pid, account }) => {
+      const res = await listInferenceModels(
+        {
+          provider: pid,
+          alias: account.alias,
+          token: account.token || '',
+          metadata: {
+            ...(account.metadata || {}),
+            ...(account.accountId ? { accountId: account.accountId } : {}),
+            ...(account.binding ? { binding: true } : {}),
+          },
+          timeoutMs,
+          traceId: effectiveTraceId,
+        },
+        fetcher
+      );
+      return { pid, account, res };
     });
 
-    if (chatRows.length === 0 && specDefault) {
-      chatRows.push({
-        model_id: `${pid}/${specDefault}`,
-        provider_id: pid,
-        runtime_model_id: specDefault,
-        display_name: specDefault,
-        enabled: true,
-        provider_model_metadata: {},
-        _synthetic: true,
+    for (const { pid, account, res } of discoveredList) {
+      const acctKey = `${pid}:${account.alias}`;
+      discoveryByAccountKey.set(acctKey, res);
+      skippedNonChatCount += Array.isArray(res.nonChatModels) ? res.nonChatModels.length : 0;
+      discoveryAccountsSummary.push({
+        providerId: pid,
+        accountAlias: account.alias,
+        ok: Boolean(res.ok),
+        catalogueStatus: res.catalogueStatus || (res.ok ? 'available' : 'provider_error'),
+        catalogueEndpoint: res.catalogueEndpoint || null,
+        statusCode: res.statusCode ?? null,
+        discoveredAt: res.discoveredAt || testedAt,
+        modelCount: Array.isArray(res.models) ? res.models.length : 0,
+        chatCapableCount: Array.isArray(res.chatCapableModels) ? res.chatCapableModels.length : 0,
+        nonChatCount: Array.isArray(res.nonChatModels) ? res.nonChatModels.length : 0,
+        summary: sanitizeDiagnosticText(res.summary || '', [account.token]),
+        failure: res.failure || null,
       });
     }
-    modelsByProvider.set(pid, chatRows.slice(0, perProviderLimit));
+  }
+
+  const discoverySummary = {
+    accountsScanned: discoveryAccountsSummary.length,
+    accountsAvailable: discoveryAccountsSummary.filter((a) => a.catalogueStatus === 'available').length,
+    accountsUnsupported: discoveryAccountsSummary.filter((a) => a.catalogueStatus === 'unsupported').length,
+    accountsFailed: discoveryAccountsSummary.filter(
+      (a) => a.catalogueStatus !== 'available' && a.catalogueStatus !== 'unsupported'
+    ).length,
+    discoveredModelCount: discoveryAccountsSummary.reduce((sum, a) => sum + a.modelCount, 0),
+    discoveredChatModelCount: discoveryAccountsSummary.reduce((sum, a) => sum + a.chatCapableCount, 0),
+    skippedNonChatCount,
+    accounts: discoveryAccountsSummary,
+  };
+
+  // Dry-run mode: return discovery results without running inference probes or persisting
+  if (dryRun === true) {
+    return {
+      ok: true,
+      traceId: effectiveTraceId,
+      testedAt,
+      expiresAt,
+      freshnessTtlMs: ttlMs,
+      dryRun: true,
+      includePaid: includePaid === true,
+      promptTemplate: READINESS_PROMPT_TEMPLATE,
+      skippedPaidProviders,
+      discovery: discoverySummary,
+      totalTested: 0,
+      readyCount: 0,
+      unavailableCount: 0,
+      skippedNonChatCount,
+      skippedFreshCount: 0,
+      notWorkingAccounts: [],
+      workingAccounts: [],
+      accountStatuses: [],
+      readyModels: [],
+      unavailableModels: [],
+      failures: discoveryAccountsSummary.map((a) => a.failure).filter(Boolean),
+      persistence: { ok: true, updatedRows: 0, failedRows: 0, accountSnapshotsUpdated: 0, accountSnapshotsFailed: 0, errors: [] },
+      note: 'Dry-run discovery completed; no inference probes were executed.',
+    };
   }
 
   const modelAgg = new Map();
   const accountStatuses = [];
+  const allFailures = [];
+  let skippedFreshCount = 0;
+  let accountSnapshotsUpdated = 0;
+  let accountSnapshotsFailed = 0;
+  const persistenceErrors = [];
 
   for (const [pid, accounts] of accountsByProvider.entries()) {
-    const providerModels = modelsByProvider.get(pid) || [];
-    if (providerModels.length === 0) continue;
+    const specDefault = AI_PROVIDER_ENDPOINTS[pid]?.defaultModel || '';
+    const providerCatalogRows = catalogRows.filter((r) => String(r.provider_id || '').toLowerCase() === pid);
 
     for (const account of accounts) {
+      const acctKey = `${pid}:${account.alias}`;
+      const discovery = discoveryByAccountKey.get(acctKey) || null;
+      const secretTokens = [account.token].filter(Boolean);
+
+      // Build candidate chat-capable models for THIS account
+      let candidateRows = [];
+      let discoverySource = 'live_provider_catalogue';
+
+      if (discovery && discovery.catalogueStatus === 'available') {
+        const discoveredChat = (discovery.chatCapableModels || []).filter((m) => {
+          if (pid === 'openrouter' && includePaid !== true && m.isFree === false) return false;
+          return true;
+        });
+        for (const dm of discoveredChat) {
+          const existingRow =
+            catalogByKey.get(`${pid}:${dm.runtimeModelId.toLowerCase()}`) ||
+            catalogByKey.get(`${pid}:${dm.canonicalModelId.toLowerCase()}`) ||
+            null;
+          candidateRows.push(
+            existingRow
+              ? {
+                  ...existingRow,
+                  runtime_model_id: existingRow.runtime_model_id || dm.runtimeModelId,
+                  display_name: existingRow.display_name || dm.displayName,
+                  capabilities: existingRow.capabilities?.length ? existingRow.capabilities : dm.capabilities,
+                  _discoverySource: 'live_provider_catalogue',
+                }
+              : {
+                  model_id: dm.canonicalModelId,
+                  provider_id: pid,
+                  runtime_model_id: dm.runtimeModelId,
+                  display_name: dm.displayName,
+                  capabilities: dm.capabilities,
+                  enabled: true,
+                  provider_model_metadata: {},
+                  _synthetic: true,
+                  _discoverySource: 'live_provider_catalogue',
+                }
+          );
+        }
+        // If user explicitly asked to test a specific modelId not returned by catalogue, include it so we verify & report accurately
+        if (normalizedModelFilter && !candidateRows.some((r) => matchesModelFilter(r, normalizedModelFilter))) {
+          const rawRuntime = normalizedModelFilter.startsWith(`${pid}/`)
+            ? normalizedModelFilter.slice(pid.length + 1)
+            : normalizedModelFilter;
+          const existingRow =
+            catalogByKey.get(`${pid}:${normalizedModelFilter.toLowerCase()}`) ||
+            catalogByKey.get(`${pid}:${rawRuntime.toLowerCase()}`) ||
+            null;
+          candidateRows.push(
+            existingRow || {
+              model_id: normalizedModelFilter.includes('/') ? normalizedModelFilter : `${pid}/${rawRuntime}`,
+              provider_id: pid,
+              runtime_model_id: rawRuntime,
+              display_name: rawRuntime,
+              capabilities: ['chat'],
+              enabled: true,
+              provider_model_metadata: {},
+              _synthetic: true,
+              _discoverySource: 'explicit_model_filter',
+            }
+          );
+        }
+      } else if (discovery && discovery.catalogueStatus === 'unsupported') {
+        // Explicit unsupported catalogue endpoint (e.g., Cloudflare native Workers AI binding):
+        // Never represent provider default as discovered live catalogue; only probe existing catalog rows or explicit filter.
+        discoverySource = 'catalog_unsupported_endpoint';
+        for (const row of providerCatalogRows) {
+          if (isChatCapableModelRow(row)) {
+            candidateRows.push({ ...row, _discoverySource: discoverySource });
+          } else {
+            skippedNonChatCount += 1;
+          }
+        }
+        if (normalizedModelFilter && !candidateRows.some((r) => matchesModelFilter(r, normalizedModelFilter))) {
+          const rawRuntime = normalizedModelFilter.startsWith(`${pid}/`)
+            ? normalizedModelFilter.slice(pid.length + 1)
+            : normalizedModelFilter;
+          candidateRows.push({
+            model_id: normalizedModelFilter.includes('/') ? normalizedModelFilter : `${pid}/${rawRuntime}`,
+            provider_id: pid,
+            runtime_model_id: rawRuntime,
+            display_name: rawRuntime,
+            capabilities: ['chat'],
+            enabled: true,
+            provider_model_metadata: {},
+            _synthetic: true,
+            _discoverySource: 'explicit_model_filter',
+          });
+        }
+        if (discovery.failure) allFailures.push(discovery.failure);
+      } else if (discovery && !discovery.ok) {
+        // Live discovery failed (auth_failed, quota_exhausted, rate_limited, timeout, provider_error)
+        const failure = discovery.failure || classifyProviderFailure({
+          providerId: pid,
+          accountAlias: account.alias,
+          stage: 'catalogue_discovery',
+          httpStatus: discovery.statusCode,
+          message: discovery.summary || 'Catalogue discovery failed',
+          testedAt,
+          traceId: effectiveTraceId,
+          secretTokens,
+        });
+        allFailures.push(failure);
+        const snapRes = await persistAccountReadinessStatus(db, owner, {
+          provider: pid,
+          alias: account.alias,
+          working: false,
+          testedCount: 0,
+          readyCount: 0,
+          sampleError: failure.message,
+          catalogueStatus: discovery.catalogueStatus,
+          testedAt,
+          traceId: effectiveTraceId,
+        });
+        if (snapRes.ok) accountSnapshotsUpdated += 1;
+        else if (!snapRes.skipped) {
+          accountSnapshotsFailed += 1;
+          if (snapRes.error) persistenceErrors.push(snapRes.error);
+        }
+        accountStatuses.push({
+          provider: pid,
+          providerId: pid,
+          alias: account.alias,
+          accountAlias: account.alias,
+          status: 'not_working',
+          catalogueStatus: discovery.catalogueStatus,
+          testedCount: 0,
+          readyCount: 0,
+          failedCount: 0,
+          sampleError: failure.message,
+          failure,
+          testedAt,
+          traceId: effectiveTraceId,
+        });
+        continue;
+      } else {
+        // Legacy fallback when useLiveDiscovery === false
+        discoverySource = 'supabase_catalog';
+        for (const row of providerCatalogRows) {
+          if (isChatCapableModelRow(row)) {
+            candidateRows.push({ ...row, _discoverySource: discoverySource });
+          } else {
+            skippedNonChatCount += 1;
+          }
+        }
+      }
+
+      if (normalizedModelFilter) {
+        candidateRows = candidateRows.filter((r) => matchesModelFilter(r, normalizedModelFilter));
+      }
+
+      candidateRows.sort((a, b) => {
+        const aDef = String(a.runtime_model_id || '') === specDefault ? 1 : 0;
+        const bDef = String(b.runtime_model_id || '') === specDefault ? 1 : 0;
+        if (bDef !== aDef) return bDef - aDef;
+        return String(a.model_id || '').localeCompare(String(b.model_id || ''));
+      });
+
+      const boundedRows = candidateRows.slice(0, perProviderLimit);
+
+      if (boundedRows.length === 0) {
+        const emptyMsg =
+          discovery?.catalogueStatus === 'available'
+            ? `Provider ${pid}:${account.alias} returned an empty chat-capable model catalogue.`
+            : discovery?.summary || `No chat-capable models available to probe for ${pid}:${account.alias}.`;
+        const failure = classifyProviderFailure({
+          providerId: pid,
+          accountAlias: account.alias,
+          stage: 'catalogue_discovery',
+          code: discovery?.catalogueStatus === 'unsupported' ? 'CATALOGUE_UNSUPPORTED' : 'EMPTY_CATALOGUE',
+          message: emptyMsg,
+          testedAt,
+          traceId: effectiveTraceId,
+          secretTokens,
+        });
+        const snapRes = await persistAccountReadinessStatus(db, owner, {
+          provider: pid,
+          alias: account.alias,
+          working: false,
+          testedCount: 0,
+          readyCount: 0,
+          sampleError: emptyMsg,
+          catalogueStatus: discovery?.catalogueStatus || 'available',
+          testedAt,
+          traceId: effectiveTraceId,
+        });
+        if (snapRes.ok) accountSnapshotsUpdated += 1;
+        else if (!snapRes.skipped) {
+          accountSnapshotsFailed += 1;
+          if (snapRes.error) persistenceErrors.push(snapRes.error);
+        }
+        accountStatuses.push({
+          provider: pid,
+          providerId: pid,
+          alias: account.alias,
+          accountAlias: account.alias,
+          status: 'not_working',
+          catalogueStatus: discovery?.catalogueStatus || 'available',
+          testedCount: 0,
+          readyCount: 0,
+          failedCount: 0,
+          sampleError: emptyMsg,
+          failure,
+          testedAt,
+          traceId: effectiveTraceId,
+        });
+        continue;
+      }
+
       let readyCountForAcct = 0;
       let failedCountForAcct = 0;
       let sampleError = null;
+      let sampleFailure = null;
       let consecutiveAuthErrors = 0;
 
       const probeSingleModel = async (row) => {
-        const modelId = String(row.model_id);
+        const currentModelId = String(row.model_id);
         const runtimeModelId =
           String(row.runtime_model_id || '').trim() ||
-          (modelId.includes('/') ? modelId.slice(modelId.indexOf('/') + 1) : modelId);
+          (currentModelId.includes('/') ? currentModelId.slice(currentModelId.indexOf('/') + 1) : currentModelId);
         const displayName = String(row.display_name || runtimeModelId).trim();
 
-        if (!modelAgg.has(modelId)) {
-          modelAgg.set(modelId, {
+        const existingReadiness = extractModelReadiness(row, { nowMs, freshnessTtlMs: ttlMs });
+        if (refreshOnlyStale && existingReadiness.isVerifiedReady) {
+          const acctRec = existingReadiness.byAccount?.[account.alias];
+          if (!acctRec || acctRec.status === 'ready') {
+            skippedFreshCount += 1;
+            readyCountForAcct += 1;
+            return;
+          }
+        }
+        if (retestFailed && existingReadiness.isVerifiedReady) {
+          skippedFreshCount += 1;
+          readyCountForAcct += 1;
+          return;
+        }
+
+        if (!modelAgg.has(currentModelId)) {
+          modelAgg.set(currentModelId, {
             row,
-            modelId,
+            modelId: currentModelId,
             providerId: pid,
             runtimeModelId,
             displayName,
+            discoverySource: row._discoverySource || discoverySource,
             workingAliases: new Set(),
             failedAliases: new Set(),
+            byAccount: {},
             bestLatencyMs: null,
             responseExcerpt: null,
             lastError: null,
             lastHttpStatus: null,
+            lastStatus: 'unavailable',
+            lastFailure: null,
           });
         }
-        const agg = modelAgg.get(modelId);
+        const agg = modelAgg.get(currentModelId);
 
         if (consecutiveAuthErrors >= 2) {
           failedCountForAcct += 1;
           agg.failedAliases.add(account.alias);
-          if (!agg.lastError) agg.lastError = sampleError || 'Account credential unauthorized';
+          const authFailure = classifyProviderFailure({
+            providerId: pid,
+            accountAlias: account.alias,
+            modelId: currentModelId,
+            stage: 'inference_probe',
+            httpStatus: 401,
+            code: 'AUTH_FAILED',
+            message: sampleError || 'Account credential unauthorized',
+            testedAt,
+            traceId: effectiveTraceId,
+            secretTokens,
+          });
+          agg.byAccount[account.alias] = {
+            status: authFailure.readinessStatus,
+            testedAt,
+            expiresAt,
+            latencyMs: null,
+            httpStatus: authFailure.httpStatus,
+            error: authFailure.message,
+            failure: authFailure,
+          };
+          if (!agg.lastError) {
+            agg.lastError = authFailure.message;
+            agg.lastStatus = authFailure.readinessStatus;
+            agg.lastFailure = authFailure;
+          }
           return;
         }
 
@@ -532,59 +1298,135 @@ export async function runModelReadinessTest({
             fetcher
           );
           const latencyMs = Math.max(1, Date.now() - startedAt);
-          const check = verifyReadinessReply(reply.text, displayName, runtimeModelId);
+          const replyText = typeof reply?.text === 'string' ? reply.text : '';
+          const check = verifyReadinessReply(replyText, displayName, runtimeModelId);
           if (check.ready) {
             readyCountForAcct += 1;
             agg.workingAliases.add(account.alias);
             if (agg.bestLatencyMs === null || latencyMs < agg.bestLatencyMs) {
               agg.bestLatencyMs = latencyMs;
             }
+            const excerpt = sanitizeDiagnosticText(replyText.trim().slice(0, 140), secretTokens);
             if (!agg.responseExcerpt) {
-              agg.responseExcerpt = String(reply.text || '').trim().slice(0, 140);
+              agg.responseExcerpt = excerpt;
             }
+            agg.byAccount[account.alias] = {
+              status: 'ready',
+              testedAt,
+              expiresAt,
+              latencyMs,
+              httpStatus: 200,
+              responseExcerpt: excerpt,
+              error: null,
+              failure: null,
+            };
           } else {
             failedCountForAcct += 1;
             agg.failedAliases.add(account.alias);
-            agg.lastError = check.reason;
-            if (!sampleError) sampleError = check.reason;
+            const failure = classifyProviderFailure({
+              providerId: pid,
+              accountAlias: account.alias,
+              modelId: currentModelId,
+              stage: 'response_validation',
+              httpStatus: 200,
+              code: replyText.trim() ? 'INVALID_COMPLETION' : 'EMPTY_COMPLETION',
+              message: check.reason,
+              testedAt,
+              traceId: effectiveTraceId,
+              secretTokens,
+            });
+            agg.byAccount[account.alias] = {
+              status: failure.readinessStatus,
+              testedAt,
+              expiresAt,
+              latencyMs,
+              httpStatus: 200,
+              error: failure.message,
+              failure,
+            };
+            agg.lastError = failure.message;
+            agg.lastHttpStatus = 200;
+            agg.lastStatus = failure.readinessStatus;
+            agg.lastFailure = failure;
+            allFailures.push(failure);
+            if (!sampleError) {
+              sampleError = failure.message;
+              sampleFailure = failure;
+            }
           }
         } catch (err) {
           failedCountForAcct += 1;
-          const status = Number(err?.status) || null;
-          const message = String(err?.message || 'Readiness probe failed').slice(0, 180);
+          const latencyMs = Math.max(1, Date.now() - startedAt);
+          const failure = classifyProviderFailure({
+            providerId: pid,
+            accountAlias: account.alias,
+            modelId: currentModelId,
+            stage: 'inference_probe',
+            err,
+            testedAt,
+            traceId: effectiveTraceId,
+            secretTokens,
+          });
           agg.failedAliases.add(account.alias);
-          agg.lastError = message;
-          agg.lastHttpStatus = status;
-          if (!sampleError) sampleError = message;
-          if (status === 401 || status === 403) {
+          agg.byAccount[account.alias] = {
+            status: failure.readinessStatus,
+            testedAt,
+            expiresAt,
+            latencyMs,
+            httpStatus: failure.httpStatus,
+            error: failure.message,
+            failure,
+          };
+          agg.lastError = failure.message;
+          agg.lastHttpStatus = failure.httpStatus;
+          agg.lastStatus = failure.readinessStatus;
+          agg.lastFailure = failure;
+          allFailures.push(failure);
+          if (!sampleError) {
+            sampleError = failure.message;
+            sampleFailure = failure;
+          }
+          if (failure.readinessStatus === 'auth_failed') {
             consecutiveAuthErrors += 1;
           }
         }
       };
 
-      await mapWithConcurrency(providerModels, concurrency, probeSingleModel);
+      await mapWithConcurrency(boundedRows, concurrency, probeSingleModel);
 
       const testedCountForAcct = readyCountForAcct + failedCountForAcct;
       const working = readyCountForAcct > 0;
-      await persistAccountReadinessStatus(db, owner, {
+      const snapRes = await persistAccountReadinessStatus(db, owner, {
         provider: pid,
         alias: account.alias,
         working,
         testedCount: testedCountForAcct,
         readyCount: readyCountForAcct,
         sampleError,
+        catalogueStatus: discovery?.catalogueStatus || 'available',
         testedAt,
+        traceId: effectiveTraceId,
       });
+      if (snapRes.ok) accountSnapshotsUpdated += 1;
+      else if (!snapRes.skipped) {
+        accountSnapshotsFailed += 1;
+        if (snapRes.error) persistenceErrors.push(snapRes.error);
+      }
 
       accountStatuses.push({
         provider: pid,
+        providerId: pid,
         alias: account.alias,
+        accountAlias: account.alias,
         status: working ? 'working' : 'not_working',
+        catalogueStatus: discovery?.catalogueStatus || 'available',
         testedCount: testedCountForAcct,
         readyCount: readyCountForAcct,
         failedCount: failedCountForAcct,
         sampleError: working ? null : sampleError,
+        failure: working ? null : sampleFailure,
         testedAt,
+        traceId: effectiveTraceId,
       });
     }
   }
@@ -595,21 +1437,29 @@ export async function runModelReadinessTest({
 
   for (const agg of modelAgg.values()) {
     const isReady = agg.workingAliases.size > 0;
+    const status = isReady ? 'ready' : agg.lastStatus || 'unavailable';
     const readiness = {
-      status: isReady ? 'ready' : 'unavailable',
+      status,
       testedAt,
+      expiresAt,
       latencyMs: agg.bestLatencyMs,
       workingAliases: [...agg.workingAliases].sort(),
       failedAliases: [...agg.failedAliases].sort(),
+      byAccount: agg.byAccount,
       responseExcerpt: agg.responseExcerpt,
       error: isReady ? null : agg.lastError,
       httpStatus: isReady ? 200 : agg.lastHttpStatus,
+      failure: isReady ? null : agg.lastFailure,
+      source: agg.discoverySource,
+      traceId: effectiveTraceId,
     };
     const summaryItem = {
       modelId: agg.modelId,
       providerId: agg.providerId,
       runtimeModelId: agg.runtimeModelId,
       displayName: agg.displayName,
+      isFresh: true,
+      isVerifiedReady: isReady,
       ...readiness,
     };
     if (isReady) readyModels.push(summaryItem);
@@ -620,24 +1470,56 @@ export async function runModelReadinessTest({
     }
   }
 
+  let updatedRows = 0;
+  let failedRows = 0;
   if (rest && toPersist.length > 0) {
-    await mapWithConcurrency(toPersist, 6, ({ row, readiness }) =>
-      persistModelReadinessRow(rest, fetcher, row, readiness).catch(() => false)
+    const persistResults = await mapWithConcurrency(toPersist, 6, ({ row, readiness }) =>
+      persistModelReadinessRow(rest, fetcher, row, readiness).catch((err) => ({
+        ok: false,
+        modelId: row.model_id,
+        error: sanitizeDiagnosticText(err?.message || 'Supabase readiness persistence failed'),
+      }))
     );
+    for (const pr of persistResults) {
+      if (pr?.ok) updatedRows += 1;
+      else {
+        failedRows += 1;
+        persistenceErrors.push(
+          pr?.error || `Failed to persist readiness for ${pr?.modelId || 'unknown'} (HTTP ${pr?.status ?? 'error'}).`
+        );
+      }
+    }
   }
 
   return {
     ok: true,
+    traceId: effectiveTraceId,
     testedAt,
+    expiresAt,
+    freshnessTtlMs: ttlMs,
+    dryRun: false,
+    includePaid: includePaid === true,
     promptTemplate: READINESS_PROMPT_TEMPLATE,
+    skippedPaidProviders,
+    discovery: discoverySummary,
     totalTested: readyModels.length + unavailableModels.length,
     readyCount: readyModels.length,
     unavailableCount: unavailableModels.length,
     skippedNonChatCount,
+    skippedFreshCount,
     notWorkingAccounts: accountStatuses.filter((a) => a.status === 'not_working'),
     workingAccounts: accountStatuses.filter((a) => a.status === 'working'),
     accountStatuses,
     readyModels,
     unavailableModels,
+    failures: allFailures,
+    persistence: {
+      ok: failedRows === 0 && accountSnapshotsFailed === 0,
+      updatedRows,
+      failedRows,
+      accountSnapshotsUpdated,
+      accountSnapshotsFailed,
+      errors: persistenceErrors,
+    },
   };
 }
