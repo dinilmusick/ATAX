@@ -1,5 +1,5 @@
 export type HydraCategory = 'git' | 'bucket' | 'database' | 'physical';
-export type HydraDriveOperation = 'overview' | 'read' | 'write' | 'list' | 'search' | 'delete' | 'restore' | 'sync';
+export type HydraDriveOperation = 'overview' | 'read' | 'write' | 'list' | 'search' | 'delete' | 'restore' | 'sync' | 'preview_onboarding' | 'reconcile_accounts' | 'backfill' | 'rebalance' | 'verify' | 'lane_health';
 export type HydraLayoutRole = 'primary' | 'mirror' | 'physical_mirror';
 export type HydraSyncScheduleMode = 'manual' | 'daily' | 'three_times_daily' | 'custom';
 export type HydraHealthStatus = 'healthy' | 'degraded' | 'offline' | 'error' | 'unknown';
@@ -22,6 +22,12 @@ export interface HydraShardRecord {
   layoutId: string;
   ownerSubject: string;
   role: HydraLayoutRole;
+  laneKey?: string;
+  onboardingStatus?: 'manual' | 'auto_provisioned' | 'pending_verification' | 'awaiting_selection' | 'blocked' | 'revoked' | 'evacuating';
+  onboardingReason?: string | null;
+  adapterSupported?: boolean;
+  lastVerifiedAt?: string | null;
+  failureDomainKey?: string | null;
   category: HydraCategory;
   provider: string;
   providerFamily: string;
@@ -495,3 +501,5 @@ export {
 } from '../../../tools/atax-mcp/gravity-router.mjs';
 export declare const HYDRA_ROUTING_ENGINE: 'gravity';
 export declare const HYDRA_ROUTING_PROFILE_ID: 'hydra_storage_v1';
+
+export * from './multi-lane-contract.d.ts';

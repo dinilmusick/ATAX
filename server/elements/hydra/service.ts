@@ -55,10 +55,28 @@ import {
 import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 import {
   createHydraAdapterRegistry,
+  createProductionHydraAdapterRegistry,
   HydraAdapterError,
   sha256Hex,
   type HydraAdapterRegistry,
 } from './adapters.ts';
+import {
+  HydraMultiLaneOnboardingEngine,
+  InMemoryHydraMultiLaneStore,
+  type HydraAccountLifecycleEventInput,
+  type HydraLaneTileSummary,
+  type HydraMultiLaneStore,
+  type HydraOnboardingResult,
+  type HydraUnusableAccountDiagnostic,
+} from './onboarding.ts';
+import type {
+  HydraAssetLanePlacementRecord,
+  HydraLaneKey,
+  HydraLaneRecord,
+  HydraMultiLaneDiversityReport,
+  HydraOnboardingEventRecord,
+  HydraRoutingPolicyRecord,
+} from '../../../shared/elements/hydra/contract.mjs';
 import { createSubstrateService } from '../../supabaseSubstrate.ts';
 import { createVaultService } from '../../supabaseVault.ts';
 
@@ -301,6 +319,18 @@ export interface HydraOverview {
   availableProviders: typeof HYDRA_PROVIDER_CATALOG;
   connectedAccounts: HydraConnectedAccountOption[];
   remoteWorkers: HydraRemoteWorkerOption[];
+  lanes?: HydraLaneRecord[];
+  routingPolicies?: HydraRoutingPolicyRecord[];
+  laneTiles?: HydraLaneTileSummary[];
+  multiLaneDiversity?: HydraMultiLaneDiversityReport;
+  unusableAccounts?: HydraUnusableAccountDiagnostic[];
+  recentOnboardingEvents?: HydraOnboardingEventRecord[];
+  scheduleHealth?: {
+    stale: boolean;
+    lastSyncAt: string | null;
+    nextSyncAt: string | null;
+    detail: string;
+  };
 }
 
 export class HydraServiceError extends Error {
@@ -1148,9 +1178,11 @@ function mapSyncRunRow(r: Record<string, any>): HydraSyncRunRecord {
 
 export interface HydraServiceOptions {
   store?: HydraPersistenceStore;
+  multiLaneStore?: HydraMultiLaneStore;
   adapters?: HydraAdapterRegistry;
   env?: Record<string, string | undefined>;
   now?: () => Date;
+  productionMode?: boolean;
   discoverConnectedAccounts?: () => Promise<HydraConnectedAccountOption[]>;
   discoverRemoteWorkers?: () => Promise<HydraRemoteWorkerOption[]>;
 }
@@ -1168,6 +1200,7 @@ export interface HydraReplicaEntry {
 export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
+  readonly onboarding: HydraMultiLaneOnboardingEngine;
   private readonly env: Record<string, string | undefined>;
   private readonly nowFn: () => Date;
   private readonly discoverAccountsFn?: () => Promise<HydraConnectedAccountOption[]>;
@@ -1176,7 +1209,6 @@ export class HydraService {
   constructor(options: HydraServiceOptions = {}) {
     this.env = options.env || {};
     this.nowFn = options.now || (() => new Date());
-    this.adapters = options.adapters || createHydraAdapterRegistry();
     this.discoverAccountsFn = options.discoverConnectedAccounts;
     this.discoverWorkersFn = options.discoverRemoteWorkers;
 
@@ -1189,6 +1221,29 @@ export class HydraService {
         ? new SupabaseHydraStore(supabaseUrl, serviceKey)
         : new InMemoryHydraStore();
     }
+
+    const isProduction =
+      options.productionMode === true || this.store instanceof SupabaseHydraStore;
+    this.adapters =
+      options.adapters ||
+      (isProduction
+        ? createProductionHydraAdapterRegistry({ env: this.env })
+        : createHydraAdapterRegistry());
+
+    this.onboarding = new HydraMultiLaneOnboardingEngine(
+      {
+        ensureDrive: (owner) => this.ensureDrive(owner),
+        listShards: (driveId) => this.store.listShards(driveId),
+        saveShard: (shard) => this.store.saveShard(shard),
+        listAssets: (driveId) => this.store.listAssets(driveId),
+        saveAsset: (asset) => this.store.saveAsset(asset),
+        upsertShard: (owner, input) => this.upsertShard(owner, input as Parameters<HydraService['upsertShard']>[1]),
+        discoverAccounts: () => this.discoverAccounts(),
+        adapters: this.adapters,
+        nowFn: () => this.nowFn(),
+      },
+      options.multiLaneStore || new InMemoryHydraMultiLaneStore()
+    );
   }
 
   private nowIso(): string {
@@ -1644,6 +1699,30 @@ export class HydraService {
       availableProviders: HYDRA_PROVIDER_CATALOG,
       connectedAccounts,
       remoteWorkers,
+      ...(await (async () => {
+        const snap = await this.onboarding.buildMultiLaneSnapshot(ownerSubject, drive.driveId, connectedAccounts);
+        const staleSchedule = Boolean(
+          drive.syncScheduleMode !== 'manual' &&
+          drive.lastSyncAt &&
+          (!drive.nextSyncAt || Date.parse(drive.nextSyncAt) <= Date.parse(drive.lastSyncAt))
+        );
+        return {
+          lanes: snap.lanes,
+          routingPolicies: snap.routingPolicies,
+          laneTiles: snap.laneTiles,
+          multiLaneDiversity: snap.diversity,
+          unusableAccounts: snap.unusableAccounts,
+          recentOnboardingEvents: snap.recentOnboardingEvents,
+          scheduleHealth: {
+            stale: staleSchedule,
+            lastSyncAt: drive.lastSyncAt,
+            nextSyncAt: drive.nextSyncAt,
+            detail: staleSchedule
+              ? 'Scheduled next_sync_at is stale (<= last_sync_at); next tick will repair timestamp.'
+              : 'Sync schedule healthy.',
+          },
+        };
+      })()),
     };
   }
 
@@ -2466,10 +2545,25 @@ export class HydraService {
       updatedAt: now,
     });
 
+    // Replicate across all configured independent mirror lanes (mirror_1, mirror_2, mirror_3, ...)
+    const configuredLanes = await this.onboarding.store.listLanes(drive.driveId);
+    const hasMultiLaneMirrors = configuredLanes.some((l) => l.enabled && l.laneKey !== 'primary' && l.laneKey !== 'mirror_1') ||
+      shards.some((s) => s.enabled && s.laneKey && s.laneKey !== 'primary' && s.laneKey !== 'mirror_1');
+    let finalAsset = assetRecord;
+    let finalProtected = isProtected;
+    if (hasMultiLaneMirrors) {
+      const multiLaneRes = await this.onboarding.replicateAssetAcrossLanes(ownerSubject, assetRecord, bytes, {
+        primaryShard,
+      });
+      const reloaded = await this.store.getAsset(drive.driveId, assetRecord.assetId);
+      if (reloaded) finalAsset = reloaded;
+      finalProtected = multiLaneRes.protectionStatus === 'protected';
+    }
+
     return {
-      asset: assetRecord,
-      protected: isProtected,
-      degraded: !isProtected,
+      asset: finalAsset,
+      protected: finalProtected,
+      degraded: !finalProtected,
       replication,
       idempotentHit: false,
       replicas: verifiedReplicas,
@@ -4124,17 +4218,80 @@ export class HydraService {
     return run;
   }
 
-  async runScheduledSyncIfDue(ownerSubject: string): Promise<{ triggered: boolean; run?: HydraSyncRunRecord; reason?: string }> {
+  async runScheduledSyncIfDue(ownerSubject: string): Promise<{ triggered: boolean; run?: HydraSyncRunRecord; reason?: string; repairedStaleSchedule?: boolean }> {
     const { drive } = await this.ensureDrive(ownerSubject);
     if (drive.syncScheduleMode === 'manual') {
       return { triggered: false, reason: 'Schedule mode is manual.' };
     }
     const nowMs = this.nowFn().getTime();
-    if (drive.nextSyncAt && Date.parse(drive.nextSyncAt) > nowMs) {
+    const isStale = Boolean(
+      drive.lastSyncAt && (!drive.nextSyncAt || Date.parse(drive.nextSyncAt) <= Date.parse(drive.lastSyncAt))
+    );
+    if (!isStale && drive.nextSyncAt && Date.parse(drive.nextSyncAt) > nowMs) {
       return { triggered: false, reason: `Next scheduled sync is at ${drive.nextSyncAt}.` };
     }
     const run = await this.runSync(ownerSubject, { triggerType: 'scheduled' });
-    return { triggered: true, run };
+    return { triggered: true, run, repairedStaleSchedule: isStale };
+  }
+
+  async listLanes(ownerSubject: string): Promise<HydraLaneRecord[]> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const { lanes } = await this.onboarding.ensureDefaultLanesAndPolicies(ownerSubject, drive.driveId);
+    return lanes;
+  }
+
+  async upsertLane(
+    ownerSubject: string,
+    input: Parameters<HydraMultiLaneOnboardingEngine['upsertLane']>[1]
+  ): Promise<HydraLaneRecord> {
+    return this.onboarding.upsertLane(ownerSubject, input);
+  }
+
+  async listRoutingPolicies(ownerSubject: string): Promise<HydraRoutingPolicyRecord[]> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const { policies } = await this.onboarding.ensureDefaultLanesAndPolicies(ownerSubject, drive.driveId);
+    return policies;
+  }
+
+  async upsertRoutingPolicy(
+    ownerSubject: string,
+    input: Parameters<HydraMultiLaneOnboardingEngine['upsertRoutingPolicy']>[1]
+  ): Promise<HydraRoutingPolicyRecord> {
+    return this.onboarding.upsertRoutingPolicy(ownerSubject, input);
+  }
+
+  async handleAccountLifecycleEvent(
+    ownerSubject: string,
+    input: HydraAccountLifecycleEventInput
+  ): Promise<HydraOnboardingResult> {
+    return this.onboarding.handleAccountLifecycleEvent(ownerSubject, input);
+  }
+
+  async previewOnboarding(ownerSubject: string) {
+    return this.onboarding.reconcileConnectedAccounts(ownerSubject, { dryRun: true, autoBackfill: false });
+  }
+
+  async reconcileConnectedAccounts(
+    ownerSubject: string,
+    options?: { dryRun?: boolean; autoBackfill?: boolean; accounts?: HydraConnectedAccountOption[] }
+  ) {
+    return this.onboarding.reconcileConnectedAccounts(ownerSubject, options);
+  }
+
+  async backfillLane(
+    ownerSubject: string,
+    laneKey: string,
+    options?: { category?: HydraCategory; maxBatchSize?: number; interruptAfterCount?: number | null }
+  ) {
+    return this.onboarding.backfillLane(ownerSubject, laneKey, options);
+  }
+
+  async listLanePlacements(
+    ownerSubject: string,
+    filter?: { assetId?: string; laneKey?: HydraLaneKey | string }
+  ): Promise<HydraAssetLanePlacementRecord[]> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    return this.onboarding.store.listLanePlacements(drive.driveId, filter);
   }
 }
 

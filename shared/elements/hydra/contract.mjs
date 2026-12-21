@@ -50,6 +50,12 @@ export const HYDRA_DRIVE_OPERATIONS = Object.freeze([
   'delete',
   'restore',
   'sync',
+  'preview_onboarding',
+  'reconcile_accounts',
+  'backfill',
+  'rebalance',
+  'verify',
+  'lane_health',
 ]);
 export const HYDRA_ASSET_KINDS = Object.freeze([
   'folder_repo',
@@ -1960,3 +1966,5 @@ export function planAutonomousMirrorDistribution(input = {}) {
     gitSizeLimitBytes: input?.gitSizeLimitBytes ?? HYDRA_DEFAULT_GIT_SIZE_LIMIT_BYTES,
   });
 }
+
+export * from './multi-lane-contract.mjs';
