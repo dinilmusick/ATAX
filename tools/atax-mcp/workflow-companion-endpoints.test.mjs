@@ -20,6 +20,7 @@ import {
   PUBLIC_MCP_WORKFLOW_RUN_HISTORY_TOOL_NAME,
   PUBLIC_MCP_WORKFLOW_TOOL_NAME,
   PUBLIC_MCP_WORKING_BRAIN_LOAD_TOOL_NAME,
+  PUBLIC_MCP_PLAN_TOOL_NAME,
   parseWorkflowHistoryDuration,
 } from '../../shared/techne-workflow-contract.mjs';
 
@@ -100,12 +101,12 @@ function makeTestHarness(extraEnv = {}) {
   return { rpc, callTool, bindSession };
 }
 
-test('tools/list exposes exact 6-tool public workflow + working brain surface and nothing else', async () => {
+test('tools/list exposes exact 7-tool public workflow + working brain + plan surface and nothing else', async () => {
   const { rpc } = makeTestHarness();
   const listed = await rpc('tools/list', {});
   const names = listed.result.tools.map((t) => t.name);
   assert.deepEqual(names, [...PUBLIC_MCP_TOOL_NAMES]);
-  assert.equal(names.length, 6);
+  assert.equal(names.length, 7);
   assert.deepEqual(names, [
     'atax_workflow',
     'atax_workflow_debug',
@@ -113,6 +114,7 @@ test('tools/list exposes exact 6-tool public workflow + working brain surface an
     'atax_workflow_handle_suggest',
     'atax_workflow_run_history',
     'atax_working_brain_load',
+    'atax_plan',
   ]);
 });
 
@@ -572,4 +574,169 @@ test('atax_workflow_handle_suggest inherits mounted Long-Term Brain distortions 
     maskedBoost < terraMounted.semanticDistortion.boost,
     `expected Semantic Zone Mask to attenuate terra_burrow distortion boost (${maskedBoost} < ${terraMounted.semanticDistortion.boost})`
   );
+});
+
+test('atax_plan assesses planning need, creates Working Brain + connected Visions, spawns internal LLM fleshing into Goals & Workflows, inspects status, and edits safely', async () => {
+  const llmCalls = [];
+  const { callTool } = makeTestHarness({
+    __planLlmExecutor: async ({ systemPrompt, prompt }) => {
+      llmCalls.push({ systemPrompt, prompt });
+      if (systemPrompt.includes('Decompose the given Vision')) {
+        const parsed = JSON.parse(prompt);
+        return {
+          providerId: 'groq',
+          modelId: 'llama-3.3-70b-versatile',
+          json: {
+            goals: [
+              {
+                title: `Architect ${parsed.vision.title}`,
+                description: `Design contracts and dependencies for ${parsed.vision.title}.`,
+                domainTags: ['architecture', ...(parsed.vision.domainTags || [])],
+              },
+              {
+                title: `Ship ${parsed.vision.title}`,
+                description: `Implement and verify ${parsed.vision.title}.`,
+                domainTags: ['delivery', ...(parsed.vision.domainTags || [])],
+              },
+            ],
+          },
+        };
+      }
+      const parsed = JSON.parse(prompt);
+      return {
+        providerId: 'groq',
+        modelId: 'llama-3.3-70b-versatile',
+        json: {
+          workflow: {
+            name: `${parsed.goal.title} Pipeline`,
+            description: `Auto-fleshed Techne Workflow for ${parsed.goal.title}`,
+            nodes: [
+              { id: 'draft', kind: 'script', name: 'Draft Plan Artifacts', config: { expression: '({ ok: true, step: "draft" })' } },
+              { id: 'validate', kind: 'eval', name: 'Validate Readiness', config: { expression: 'Boolean(input && input.ok)' } },
+            ],
+            edges: [{ source: 'draft', target: 'validate' }],
+            outputNodeId: 'validate',
+          },
+        },
+      };
+    },
+  });
+
+  // 1. Assess works on first contact (bootstrap-exempt) before any Working Brain is selected
+  const assessed = await callTool(PUBLIC_MCP_PLAN_TOOL_NAME, {
+    action: 'assess',
+    objective: 'Build and launch a multi-stage billing and analytics platform with automated verification',
+    domain_tags: ['billing', 'analytics'],
+  });
+  assert.ok(!assessed.isError, `atax_plan assess failed: ${JSON.stringify(assessed)}`);
+  const assessRes = assessed.structuredContent.result;
+  assert.equal(assessRes.action, 'assess');
+  assert.equal(assessRes.should_plan, true);
+  assert.equal(assessRes.complexity_tier, 'structured_plan');
+  assert.equal(assessRes.working_brain_recommendation.strategy, 'create_new');
+  assert.equal(assessRes.available_internal_llms.available, true);
+  assert.equal(assessRes.ready_commands.create_visions_and_flesh.tool, 'atax_plan');
+  assert.equal(assessRes.ready_commands.create_visions_and_flesh.arguments.action, 'create_visions');
+
+  // 2. Reject cyclic Vision plans before mutating anything
+  const cyclic = await callTool(PUBLIC_MCP_PLAN_TOOL_NAME, {
+    action: 'create_visions',
+    create_working_brain: {
+      name: 'Cyclic Plan Should Fail',
+      description: 'Should be rejected due to cycle.',
+    },
+    visions: [
+      { key: 'v1', title: 'Vision One' },
+      { key: 'v2', title: 'Vision Two' },
+    ],
+    connections: [
+      { from: 'v1', to: 'v2' },
+      { from: 'v2', to: 'v1' },
+    ],
+  });
+  assert.equal(cyclic.isError, true, 'Cyclic Vision plan must be rejected');
+
+  // 3. Create Working Brain + connected Visions + automatic internal LLM fleshing (Visions -> Goals -> Workflows)
+  const created = await callTool(PUBLIC_MCP_PLAN_TOOL_NAME, {
+    action: 'create_visions',
+    create_working_brain: {
+      name: 'Billing Analytics Orchestrator Plan',
+      description: 'Top-level plan for billing and analytics platform.',
+      domain_tags: ['billing', 'analytics'],
+    },
+    visions: [
+      {
+        key: 'v_core',
+        title: 'Billing Core Ledger',
+        description: 'Implement invoice ledger and subscription state machine.',
+        domain_tags: ['billing', 'ledger'],
+      },
+      {
+        key: 'v_analytics',
+        title: 'Revenue Analytics Pipeline',
+        description: 'Aggregate ledger events into real-time MRR and churn dashboards.',
+        domain_tags: ['analytics', 'mrr'],
+        depends_on: ['v_core'],
+      },
+    ],
+    connections: [
+      { from: 'v_core', to: 'v_analytics', label: 'streams_events_to' },
+    ],
+    auto_flesh: true,
+    await_fleshing: true,
+  });
+  assert.ok(!created.isError, `atax_plan create_visions failed: ${JSON.stringify(created)}`);
+  const createdRes = created.structuredContent.result;
+  assert.equal(createdRes.working_brain_created, true);
+  assert.equal(createdRes.created_visions.length, 2);
+  assert.equal(createdRes.created_connections.length, 1);
+  assert.equal(createdRes.fleshing_dispatch, 'completed_inline');
+  assert.ok(llmCalls.length >= 6, `Expected internal LLM calls for 2 visions + 4 goals, got ${llmCalls.length}`);
+
+  const wbId = createdRes.working_brain.id;
+  const vCoreId = createdRes.created_visions.find((v) => v.key === 'v_core').vision_id;
+  const vAnalyticsId = createdRes.created_visions.find((v) => v.key === 'v_analytics').vision_id;
+
+  // 4. Inspect status to verify topological order, Goals, and materialized Techne Workflows
+  const statusCall = await callTool(PUBLIC_MCP_PLAN_TOOL_NAME, {
+    action: 'status',
+    working_brain_id: wbId,
+  });
+  assert.ok(!statusCall.isError, `atax_plan status failed: ${JSON.stringify(statusCall)}`);
+  const statusRes = statusCall.structuredContent.result;
+  assert.equal(statusRes.overall_status, 'ready');
+  assert.equal(statusRes.order_valid, true);
+  assert.equal(statusRes.summary.total_visions, 2);
+  assert.equal(statusRes.summary.fleshed_visions, 2);
+  assert.equal(statusRes.summary.total_goals, 4);
+  assert.equal(statusRes.summary.total_workflows, 4);
+  assert.equal(statusRes.visions[0].vision_id, vCoreId, 'v_core must precede v_analytics in topological order');
+  assert.equal(statusRes.visions[1].vision_id, vAnalyticsId);
+  assert.equal(statusRes.visions[0].fleshing_mode, 'internal_llm');
+  assert.equal(statusRes.visions[0].model_used.provider_id, 'groq');
+  assert.ok(statusRes.visions[0].goals[0].workflow.workflowId, 'each Goal should have a materialized Techne Workflow ID');
+
+  // 5. Edit plan: rename Vision, add a 3rd Vision connected downstream, and re-flesh
+  const edited = await callTool(PUBLIC_MCP_PLAN_TOOL_NAME, {
+    action: 'edit',
+    working_brain_id: wbId,
+    update_visions: [
+      { vision_id: vAnalyticsId, title: 'Real-Time Revenue Analytics' },
+    ],
+    add_visions: [
+      { key: 'v_rollout', title: 'Production Rollout & Alerts', description: 'Verify SLAs and deploy.', domain_tags: ['rollout'] },
+    ],
+    add_connections: [
+      { from: vAnalyticsId, to: 'v_rollout', label: 'enables_rollout' },
+    ],
+    reflesh_edited: true,
+  });
+  assert.ok(!edited.isError, `atax_plan edit failed: ${JSON.stringify(edited)}`);
+  const editRes = edited.structuredContent.result;
+  assert.equal(editRes.plan_status.summary.total_visions, 3);
+  assert.equal(editRes.plan_status.order_valid, true);
+  assert.equal(editRes.plan_status.visions[1].title, 'Real-Time Revenue Analytics');
+  assert.equal(editRes.plan_status.visions[2].title, 'Production Rollout & Alerts');
+  assert.ok(editRes.plan_status.summary.total_goals >= 6);
+  assert.ok(editRes.plan_status.summary.total_workflows >= 6);
 });
