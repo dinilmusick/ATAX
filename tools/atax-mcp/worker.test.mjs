@@ -497,7 +497,7 @@ test('MCP exposes provider diagnostics and multi-account Neon, Vercel & Supabase
     SUPABASE_ORG_SLUG_WORK:'org-supa-work',
   };
   const fetched=(await(await post('tools/list',{}, {env:cfg})).json()).result.tools.map(t=>t.name);
-  assert.deepEqual(fetched,['atax_workflow']);
+  assert.deepEqual(fetched,[...PUBLIC_MCP_TOOL_NAMES]);
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_cloudflare_accounts_list'));
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_neon_projects_list'));
   assert.ok(!(await(await post('tools/list',{}, {env:gitEnv})).json()).result.tools.some(t=>t.name==='atax_vercel_projects_list'));
@@ -614,7 +614,7 @@ test('GitHub job step logs and browser rendering/testing tools work and strip AN
 test('MCP theme-pack capability guides agents, stores assets in Supabase Storage, and tracks completeness',async()=>{
   const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
   const listed=(await(await post('tools/list',{},{env:readOnly})).json()).result.tools.map(t=>t.name);
-  assert.deepEqual(listed,['atax_workflow']);
+  assert.deepEqual(listed,[...PUBLIC_MCP_TOOL_NAMES]);
 
   const guideOnly=await makeGitCall('atax_theme_pack_guide',{},{env});
   assert.equal(guideOnly.isError,undefined);
