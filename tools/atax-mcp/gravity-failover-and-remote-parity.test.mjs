@@ -16,7 +16,7 @@ import {
 import { dispatchRemoteCi } from './provider-adapters.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
-import { localWorkerTools } from './local-worker-tools.mjs';
+import { ataxRemoteTools } from './local-worker-tools.mjs';
 import { loadMcpRuntimeConfig, invalidateMcpRuntimeConfigCache } from './ledger-config.mjs';
 
 function makeAccount(provider, alias, capability, quotaRemaining = 1000) {
@@ -45,31 +45,31 @@ function makeAccount(provider, alias, capability, quotaRemaining = 1000) {
 }
 
 test('Area 1: classifyGravityFailure categorizes suspended, auth, rate-limit, missing_project, and client errors', () => {
-  const suspended = classifyGravityFailure({ statusCode: 402, error: 'Organization account is suspended' });
-  assert.equal(suspended.category, 'suspended');
-  assert.equal(suspended.shouldFailover, true);
+  const suspended = classifyGravityFailure({ status: 402, message: 'Organization account is suspended' });
+  assert.equal(suspended.kind, 'suspended');
+  assert.equal(suspended.failoverEligible, true);
   assert.ok(suspended.cooldownMs >= 60 * 60_000);
 
-  const auth = classifyGravityFailure({ statusCode: 401, error: 'Unauthorized token' });
-  assert.equal(auth.category, 'auth_failed');
-  assert.equal(auth.shouldFailover, true);
+  const auth = classifyGravityFailure({ status: 401, message: 'Unauthorized token' });
+  assert.equal(auth.kind, 'auth_failed');
+  assert.equal(auth.failoverEligible, true);
 
   const rl = classifyGravityFailure({
-    statusCode: 429,
-    error: 'Too many requests',
+    status: 429,
+    message: 'Too many requests',
     headers: { 'retry-after': '45' },
   });
-  assert.equal(rl.category, 'rate_limited');
-  assert.equal(rl.shouldFailover, true);
+  assert.equal(rl.kind, 'rate_limited');
+  assert.equal(rl.failoverEligible, true);
   assert.equal(rl.cooldownMs, 45_000);
 
-  const missing = classifyGravityFailure({ statusCode: 404, error: 'Project not found' });
-  assert.equal(missing.category, 'missing_project');
-  assert.equal(missing.shouldFailover, true);
+  const missing = classifyGravityFailure({ status: 404, message: 'Project not found' });
+  assert.equal(missing.kind, 'missing_project');
+  assert.equal(missing.failoverEligible, true);
 
-  const clientErr = classifyGravityFailure({ statusCode: 400, error: 'Invalid input parameter' });
-  assert.equal(clientErr.category, 'client_error');
-  assert.equal(clientErr.shouldFailover, false);
+  const clientErr = classifyGravityFailure({ status: 400, message: 'Invalid input parameter' });
+  assert.equal(clientErr.kind, 'client_error');
+  assert.equal(clientErr.failoverEligible, false);
 });
 
 test('Area 1: executeWithGravityFailover fails over from suspended CircleCI account and quarantines globally across routers', async () => {
@@ -99,8 +99,8 @@ test('Area 1: executeWithGravityFailover fails over from suspended CircleCI acco
   });
 
   assert.equal(res.ok, true);
-  assert.equal(res.failoverUsed, true);
-  assert.equal(res.selectedAccount.alias, 'TODADJP');
+  assert.equal(res.failover_used, true);
+  assert.equal(res.account, 'TODADJP');
   assert.deepEqual(seen, ['circleci:DEXTRO1N1LAEVO', 'circleci:TODADJP']);
 
   // Subsequent core Gravity selection skips suspended account automatically
@@ -171,7 +171,7 @@ test('Area 2: CircleCI 404 auto-follows project using provider Vault token and r
   };
 
   const res = await dispatchRemoteCi(
-    { provider: 'circleci', alias: 'TODADJP' },
+    { selected: { provider: 'circleci', alias: 'TODADJP' } },
     { token: 'synthetic-circleci-cred' },
     { repository: 'dinilmusick/ATAX', branch: 'main' },
     mockFetch,
@@ -222,7 +222,7 @@ test('Area 4: heartbeatWorker preserves installedApps/workspacePolicy and atax_c
   assert.equal(launchRes.ok, true);
   assert.equal(launchRes.launchId, 'napp_test_1');
 
-  const listTool = localWorkerTools.find((t) => t.name === 'atax_compute_remote_native_apps_list');
+  const listTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_native_apps_list');
   assert.ok(listTool, 'atax_compute_remote_native_apps_list tool must be registered');
 
   const out = await listTool.invoke(
@@ -239,43 +239,42 @@ test('Area 4: heartbeatWorker preserves installedApps/workspacePolicy and atax_c
   assert.equal(out.recentNativeLaunchResults[0].launchId, 'napp_test_1');
 });
 
-test('Area 5: loadMcpRuntimeConfig retries transient transport errors and serves stale-while-error cache on outage', async () => {
+test('Area 5: loadMcpRuntimeConfig retries transient transport errors and serves cached config on outage', async () => {
   invalidateMcpRuntimeConfigCache();
+  const origFetch = globalThis.fetch;
   let calls = 0;
   const env = {
     SUPABASE_URL: 'https://example.supabase.co',
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-service-key',
   };
 
-  // Attempt 1 fails with transient network error, attempt 2 succeeds
-  const retryingFetch = async () => {
-    calls += 1;
-    if (calls === 1) throw new Error('ECONNRESET transient socket hangup');
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        config: {
-          mcp_bearer_token: 'synthetic-bearer',
-          github_accounts: {},
-        },
-      }),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    );
-  };
+  try {
+    globalThis.fetch = async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('fetch failed: ECONNRESET');
+      return new Response(
+        JSON.stringify({
+          settings: { MCP_BEARER_TOKEN: 'synthetic-bearer' },
+          accounts: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
 
-  const first = await loadMcpRuntimeConfig(env, retryingFetch);
-  assert.equal(calls, 2);
-  assert.equal(first.mcp_bearer_token, 'synthetic-bearer');
+    const first = await loadMcpRuntimeConfig(env);
+    assert.equal(calls, 2);
+    assert.equal(first.MCP_BEARER_TOKEN, 'synthetic-bearer');
 
-  // Now simulate total outage with __bypassConfigCache: false after forcing expiry check:
-  // Cache hit returns immediately without calling failingFetch
-  let failCalls = 0;
-  const failingFetch = async () => {
-    failCalls += 1;
-    throw new Error('Upstream Supabase timeout');
-  };
-  const cached = await loadMcpRuntimeConfig(env, failingFetch);
-  assert.equal(failCalls, 0);
-  assert.equal(cached.mcp_bearer_token, 'synthetic-bearer');
-  invalidateMcpRuntimeConfigCache();
+    let failCalls = 0;
+    globalThis.fetch = async () => {
+      failCalls += 1;
+      throw new TypeError('Upstream Supabase timeout');
+    };
+    const cached = await loadMcpRuntimeConfig(env);
+    assert.equal(failCalls, 0);
+    assert.equal(cached.MCP_BEARER_TOKEN, 'synthetic-bearer');
+  } finally {
+    globalThis.fetch = origFetch;
+    invalidateMcpRuntimeConfigCache();
+  }
 });
