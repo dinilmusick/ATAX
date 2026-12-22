@@ -194,15 +194,6 @@ export function createWorkflowDispatchStore() {
     },
 
     async getDispatch(db, { dispatchId, ownerId = null }) {
-      const local = byDispatchId.get(dispatchId) || null;
-      if (local) {
-        if (ownerId && local.ownerId !== ownerId) {
-          const err = new Error('Dispatch owner authorization failed.');
-          err.code = 'UNAUTHORIZED';
-          throw err;
-        }
-        return cloneJson(local);
-      }
       if (db && typeof db.request === 'function') {
         try {
           const rows = await db.request(
@@ -216,11 +207,21 @@ export function createWorkflowDispatchStore() {
               err.code = 'UNAUTHORIZED';
               throw err;
             }
+            byDispatchId.set(norm.dispatchId, cloneJson(norm));
             return norm;
           }
         } catch (err) {
           if (err?.code === 'UNAUTHORIZED') throw err;
         }
+      }
+      const local = byDispatchId.get(dispatchId) || null;
+      if (local) {
+        if (ownerId && local.ownerId !== ownerId) {
+          const err = new Error('Dispatch owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        return cloneJson(local);
       }
       return null;
     },

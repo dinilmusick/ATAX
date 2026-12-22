@@ -199,9 +199,16 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_workflow_cleanup_expired_v1',
   'atax_mcp_workflow_runs_reconcile_stale_v1',
 
-  // Unified Gravity Event-Driven Workflow Admission, Dispatch & Outbox (4)
+  // Unified Gravity Event-Driven Workflow Admission, Dispatch & Outbox (11)
   'atax_mcp_workflow_admit_v1',
+  'atax_mcp_workflow_dispatch_create_v1',
+  'atax_mcp_workflow_dispatch_list_v1',
+  'atax_mcp_workflow_dispatch_claim_v1',
   'atax_mcp_workflow_dispatch_claim_for_consumer_v1',
+  'atax_mcp_workflow_dispatch_heartbeat_v1',
+  'atax_mcp_workflow_dispatch_complete_v1',
+  'atax_mcp_workflow_dispatch_cancel_v1',
+  'atax_mcp_workflow_dispatch_reconcile_expired_v1',
   'atax_mcp_workflow_outbox_poll_v1',
   'atax_mcp_workflow_outbox_ack_v1',
 ]));
