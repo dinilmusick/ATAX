@@ -55,7 +55,6 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [consolidateNotice, setConsolidateNotice] = useState<string | null>(null);
   const [activeBrain, setActiveBrain] = useState<BrainSummaryRecord | null>(null);
   const [selectedBrainId, setSelectedBrainId] = useState<string | null>(null);
-  const [selectedBrainId, setSelectedBrainId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
   const [promoteName, setPromoteName] = useState('');
