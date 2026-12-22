@@ -36,7 +36,7 @@ ALTER TABLE public.capability_workflow_runs
 
 ALTER TABLE public.capability_workflow_runs
   ADD CONSTRAINT capability_workflow_runs_status_check
-  CHECK (status IN ('queued', 'admitted', 'running', 'completed', 'failed', 'blocked', 'cancelled'));
+  CHECK (status IN ('queued', 'admitted', 'running', 'completed', 'failed', 'blocked', 'timed_out', 'cancelled'));
 
 CREATE INDEX IF NOT EXISTS idx_capability_workflow_runs_correlation
   ON public.capability_workflow_runs (owner_subject, correlation_id)

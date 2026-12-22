@@ -622,6 +622,7 @@ export async function runHydraCronTick(
   results: Array<{ ownerSubject: string; triggered: boolean; cycleCompleted: boolean; nextStage: string }>;
   b2Backup?: { ok: boolean; backedUp?: number; failed?: number; skipped?: string };
   gitlabMirror?: { ok: boolean; status?: string; runId?: string; secretsDeleted?: boolean; error?: string };
+  gravityJobs?: { ok: boolean; admitted: number; jobs: Array<{ job: string; runId?: string; selectedProvider?: string | null; targetClass?: string | null; idempotentReplay?: boolean; error?: string }> };
 }> {
   const supabaseUrl = String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -734,11 +735,158 @@ export async function runHydraCronTick(
     gitlabMirror = { ok: false, error: err instanceof Error ? err.message.slice(0, 120) : 'gitlab_mirror_tick_error' };
   }
 
+  // Enqueue heavy Hydra backup & mirror workloads as durable Gravity-routed jobs
+  // in Supabase (`capability_workflow_runs` + `workflow_node_dispatches` +
+  // `workflow_event_outbox`) under profile `hydra.sync.v1`, so the unified compute
+  // pool (ATAX Remote -> non-repo CI -> cloud sandbox) executes large repos like
+  // `dinilmusick/ATAX` without hitting Cloudflare Worker memory/size limits.
+  let gravityJobs:
+    | {
+        ok: boolean;
+        admitted: number;
+        jobs: Array<{
+          job: string;
+          runId?: string;
+          selectedProvider?: string | null;
+          targetClass?: string | null;
+          idempotentReplay?: boolean;
+          error?: string;
+        }>;
+      }
+    | undefined;
+  try {
+    const ghAccount = String(env.HYDRA_CRON_GITHUB_ACCOUNT || 'DINILMUSICK').trim().toUpperCase();
+    const b2Bucket = String(env.HYDRA_CRON_B2_BUCKET || 'atax-github-backups').trim();
+    const primaryRepo = String(env.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX').trim();
+    const primaryDrive = drives[0] || {};
+    const ownerSubject = String(primaryDrive.owner_subject || 'atax-operator').trim();
+    const driveId = String(primaryDrive.drive_id || 'primary').trim();
+    const dayKey = new Date().toISOString().slice(0, 10);
+
+    const supabaseRpcDb = {
+      async rpc(fnName: string, params: Record<string, unknown> = {}) {
+        const r = await fetch(`${supabaseUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(params),
+        });
+        if (!r.ok) {
+          throw new Error(`Supabase RPC ${fnName} failed (${r.status})`);
+        }
+        return r.json().catch(() => null);
+      },
+    };
+
+    const dispMod = (await import('../../../tools/atax-mcp/distributed-workflow-dispatcher.mjs')) as Record<string, any>;
+    const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env });
+    const jobSpecs = [
+      {
+        job: 'hydra_atax_b2_backup',
+        workflowId: 'wf_hydra_scheduled_b2_backup',
+        nodeId: 'hydra_b2_backup_atax',
+        endpointId: 'atax_hydra_sync_b2_backup',
+        idempotencyKey: `hydra_b2_backup:${primaryRepo}:${dayKey}`,
+        inputs: {
+          driveId,
+          repository: primaryRepo,
+          githubAccount: ghAccount,
+          b2Bucket,
+          artifactSlug: 'hydra-repo-b2-backup-circleci',
+        },
+      },
+      {
+        job: 'hydra_gitlab_mirror',
+        workflowId: 'wf_hydra_scheduled_gitlab_mirror',
+        nodeId: 'hydra_gitlab_mirror_sync',
+        endpointId: 'atax_hydra_sync_gitlab_mirror',
+        idempotencyKey: `hydra_gitlab_mirror:${ghAccount}:${dayKey}`,
+        inputs: {
+          driveId,
+          repository: primaryRepo,
+          githubAccount: ghAccount,
+          maxRepos: Math.max(1, Math.min(200, Number(env.HYDRA_CRON_GITLAB_MIRROR_MAX_REPOS || 50))),
+          artifactSlug: 'hydra-sync-mirror-circleci',
+        },
+      },
+    ];
+
+    const jobs: Array<{
+      job: string;
+      runId?: string;
+      selectedProvider?: string | null;
+      targetClass?: string | null;
+      idempotentReplay?: boolean;
+      error?: string;
+    }> = [];
+    let admitted = 0;
+
+    for (const spec of jobSpecs) {
+      try {
+        const ack = await dispatcher.admitAndDecomposeRun({
+          db: supabaseRpcDb,
+          principal: { id: ownerSubject },
+          run: { id: `r_${spec.job}_${dayKey.replace(/-/g, '')}` },
+          workflow: {
+            id: spec.workflowId,
+            revision: 1,
+            definition: {
+              nodes: [
+                {
+                  id: spec.nodeId,
+                  kind: 'capability_endpoint',
+                  capabilityId: 'module-hydra',
+                  endpointId: spec.endpointId,
+                  label: spec.job,
+                  placement: {
+                    mode: 'remote_preferred',
+                    gravityProfile: 'hydra_sync',
+                    heavyExecution: true,
+                  },
+                },
+              ],
+              edges: [],
+            },
+          },
+          inputs: spec.inputs,
+          idempotencyKey: spec.idempotencyKey,
+        });
+        const firstDispatch = Array.isArray(ack?.dispatches) ? ack.dispatches[0] : null;
+        const isAdmitted = Boolean(ack?.admission?.admitted ?? ack?.admitted);
+        if (isAdmitted) admitted += 1;
+        jobs.push({
+          job: spec.job,
+          runId: ack?.admission?.runId || ack?.runId || `r_${spec.job}_${dayKey.replace(/-/g, '')}`,
+          selectedProvider: firstDispatch?.selectedProvider ?? null,
+          targetClass: firstDispatch?.targetClass ?? null,
+          idempotentReplay: Boolean(ack?.admission?.idempotentReplay ?? ack?.idempotentReplay),
+        });
+      } catch (err) {
+        jobs.push({
+          job: spec.job,
+          error: err instanceof Error ? err.message.slice(0, 140) : 'gravity_admit_error',
+        });
+      }
+    }
+    gravityJobs = { ok: admitted > 0, admitted, jobs };
+  } catch (err) {
+    gravityJobs = {
+      ok: false,
+      admitted: 0,
+      jobs: [{ job: 'hydra_gravity_enqueue', error: err instanceof Error ? err.message.slice(0, 140) : 'gravity_init_error' }],
+    };
+  }
+
   return {
     checkedDrives: drives.length,
     triggeredDrives,
     results,
     ...(b2Backup ? { b2Backup } : {}),
     ...(gitlabMirror ? { gitlabMirror } : {}),
+    ...(gravityJobs ? { gravityJobs } : {}),
   };
 }

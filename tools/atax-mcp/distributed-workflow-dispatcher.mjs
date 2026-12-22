@@ -41,7 +41,8 @@ import {
   isGeneralCiComputeProvider,
 } from '../../shared/gravity-policy.mjs';
 import { routeUnifiedComputeViaGravity } from './gravity-resource-sources.mjs';
-import { dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
+import { NON_REPO_CI_PROVIDERS, dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
+import { buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accounts.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -1378,20 +1379,56 @@ export function createNonRepoCiTargetAdapter({
       const activeDispatch = claimed || dispatch;
       const startedAt = new Date(nowProvider()).toISOString();
 
+      const runtimeEnv = isObj(target?.env) ? target.env : env;
+      const profileId = String(envelope?.gravity?.profileId || 'techne.workflow.v1').trim().toLowerCase();
+      const rawCap = String(envelope?.nodeSpec?.capabilityId || '').trim().toLowerCase();
+      const resolvedCapability = rawCap.startsWith('module-')
+        ? rawCap
+        : profileId.startsWith('hydra')
+          ? 'module-hydra'
+          : profileId.startsWith('terra')
+            ? 'module-terra'
+            : profileId.startsWith('ferna')
+              ? 'module-ferna'
+              : 'module-techne';
+      const inputVal = isObj(envelope?.inputs?.value) ? envelope.inputs.value : {};
+      const accounts = Array.isArray(target?.accounts)
+        ? target.accounts
+        : buildUnifiedAccounts(runtimeEnv || {}, null, []);
+      const credentialLookup =
+        typeof target?.credentialLookup === 'function'
+          ? target.credentialLookup
+          : (prov, alias) => resolveUnifiedCredential(runtimeEnv || {}, null, prov, alias);
+      const preferredCiProviders = [provider, ...NON_REPO_CI_PROVIDERS.filter((p) => p !== provider)];
+
       const ciResult = await dispatchArtifact({
         db,
-        env,
+        env: runtimeEnv,
         fetcher,
-        capabilitySlug: envelope?.nodeSpec?.capabilityId || 'module-techne',
+        accounts,
+        credentialLookup,
+        capability: resolvedCapability,
+        capabilitySlug: resolvedCapability,
+        artifactSlug: typeof inputVal.artifactSlug === 'string' ? inputVal.artifactSlug : null,
+        repository: String(inputVal.repository || inputVal.TARGET_REPOSITORY || runtimeEnv?.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX'),
+        ref: String(inputVal.ref || 'main'),
+        preferredCiProviders,
         providerOrder: [provider],
+        forbidGitHubCi: true,
+        allowAutonomousFmrlLastResort: false,
         variables: {
           RUN_ID: envelope.runId,
           DISPATCH_ID: activeDispatch.dispatchId,
           NODE_ID: envelope.nodeId,
           WORKFLOW_ID: envelope.workflowId,
           GRAVITY_PROFILE_ID: envelope?.gravity?.profileId || 'techne.workflow.v1',
+          ...(inputVal.driveId ? { DRIVE_ID: String(inputVal.driveId) } : {}),
+          ...(inputVal.repository ? { TARGET_REPOSITORY: String(inputVal.repository) } : {}),
+          ...(inputVal.maxRepos ? { MAX_REPOS: String(inputVal.maxRepos) } : {}),
+          ...(inputVal.githubAccount ? { GITHUB_ACCOUNT: String(inputVal.githubAccount) } : {}),
+          ...(inputVal.b2Bucket ? { B2_BUCKET: String(inputVal.b2Bucket) } : {}),
         },
-        inputs: envelope?.inputs?.value || {},
+        inputs: inputVal,
       });
 
       const ok = Boolean(ciResult?.ok !== false && ciResult?.status !== 'failed');
@@ -2128,14 +2165,30 @@ export function createDistributedWorkflowDispatcher({
     });
   }
 
-  async function resolveGravityPool() {
+  async function resolveGravityPool(runtimeEnv = env) {
     if (typeof gravityPool === 'function') {
-      return (await gravityPool()) || {};
+      return (await gravityPool(runtimeEnv)) || {};
     }
     if (isObj(gravityPool)) {
       return gravityPool;
     }
-    return null;
+    const effectiveEnv = isObj(runtimeEnv) && Object.keys(runtimeEnv).length > 0 ? runtimeEnv : env;
+    const accounts = isObj(effectiveEnv) && Object.keys(effectiveEnv).length > 0
+      ? buildUnifiedAccounts(effectiveEnv, null, [])
+      : [];
+    let remoteWorkers = [];
+    if (localWorkerStore && typeof localWorkerStore.listWorkers === 'function') {
+      try {
+        const listed = await localWorkerStore.listWorkers({ limit: 50 });
+        remoteWorkers = Array.isArray(listed?.workers) ? listed.workers : Array.isArray(listed) ? listed : [];
+      } catch {
+        remoteWorkers = [];
+      }
+    }
+    if (accounts.length === 0 && remoteWorkers.length === 0) {
+      return null;
+    }
+    return { accounts, remoteWorkers, deployments: [] };
   }
 
   /**
@@ -2880,6 +2933,103 @@ export function createDistributedWorkflowDispatcher({
     };
   }
 
+  /**
+   * Event-driven outbox consumer for coordinator-dispatchable compute classes
+   * (non_repo_ci, cloud_sandbox, cloudflare_worker, persistent_hosting).
+   * Polls compact outbox wake-up references via `atax_mcp_workflow_outbox_poll_v1`,
+   * atomically claims and executes each pending dispatch on its Gravity-selected
+   * compute adapter, and acknowledges processed events via `atax_mcp_workflow_outbox_ack_v1`.
+   * Leaves `remote_device` events untouched for ATAX Remote daemons unless explicitly included.
+   */
+  async function drainPendingOutboxDispatches({
+    db,
+    consumerId = 'atax-coordinator-consumer',
+    targetClasses = ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    limit = 5,
+    leaseSeconds = 60,
+    env: runtimeEnv = env,
+    nowMs = nowProvider(),
+  } = {}) {
+    const events = await dispatchStore.pollOutboxEvents(db, {
+      consumerId,
+      targetClasses,
+      limit,
+      leaseSeconds,
+      nowMs,
+    });
+    const processed = [];
+    const skipped = [];
+    const failed = [];
+
+    for (const evt of Array.isArray(events) ? events : []) {
+      const eventId = evt?.eventId || evt?.event_id;
+      const eventType = evt?.eventType || evt?.event_type;
+      const dispatchId = evt?.dispatchId || evt?.dispatch_id;
+      if (!eventId) continue;
+
+      if (eventType !== 'dispatch.ready' || !dispatchId) {
+        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        skipped.push({ eventId, reason: 'non_dispatch_ready_event' });
+        continue;
+      }
+
+      const dispatch = await dispatchStore.getDispatch(db, { dispatchId });
+      if (!dispatch || dispatch.status !== 'pending') {
+        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        skipped.push({ eventId, dispatchId, reason: dispatch ? `status_${dispatch.status}` : 'dispatch_not_found' });
+        continue;
+      }
+
+      const adapter = adapterByClass.get(dispatch.targetClass);
+      if (!adapter || typeof adapter.execute !== 'function') {
+        skipped.push({ eventId, dispatchId, targetClass: dispatch.targetClass, reason: 'no_adapter_for_target_class' });
+        continue;
+      }
+
+      try {
+        const target = {
+          workerId: dispatch.targetWorkerId || `${dispatch.selectedProvider || dispatch.targetClass}:${consumerId}`,
+          targetClass: dispatch.targetClass,
+          provider: dispatch.selectedProvider || null,
+          env: runtimeEnv,
+        };
+        const result = await adapter.execute({
+          db,
+          target,
+          dispatch,
+          envelope: dispatch.envelope || {},
+          nowProvider,
+        });
+        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs: nowProvider() }).catch(() => undefined);
+        processed.push({
+          eventId,
+          dispatchId,
+          targetClass: dispatch.targetClass,
+          selectedProvider: dispatch.selectedProvider || null,
+          status: result?.status || result?.receipt?.status || 'completed',
+        });
+      } catch (err) {
+        failed.push({
+          eventId,
+          dispatchId,
+          targetClass: dispatch.targetClass,
+          selectedProvider: dispatch.selectedProvider || null,
+          error: err instanceof Error ? err.message.slice(0, 200) : 'outbox_dispatch_error',
+        });
+      }
+    }
+
+    return {
+      polled: Array.isArray(events) ? events.length : 0,
+      processedCount: processed.length,
+      skippedCount: skipped.length,
+      failedCount: failed.length,
+      processed,
+      skipped,
+      failed,
+    };
+  }
+
   return {
     dispatchStore,
     resolveTargets,
@@ -2887,6 +3037,7 @@ export function createDistributedWorkflowDispatcher({
     dispatchNode,
     admitAndDecomposeRun,
     claimAndExecuteNextDispatch,
+    drainPendingOutboxDispatches,
     reconcileDispatchReceipt,
     cancelRunDispatches,
   };

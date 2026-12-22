@@ -64,7 +64,7 @@ jobs:
           gl_ns = os.environ.get("GL_NAMESPACE", "").strip().strip("/")
           target_repo = os.environ.get("TARGET_REPO", "").strip()
           max_repos = max(1, min(200, int(os.environ.get("MAX_REPOS", "50") or "50")))
-          reserved = re.compile(r"^(?:FMRL(?:-|$)|ATAX$)", re.IGNORECASE)
+          reserved = re.compile(r"^FMRL(?:-|$)", re.IGNORECASE)
 
           def http_json(url, headers, method="GET", payload=None):
               data = json.dumps(payload).encode() if payload is not None else None
@@ -144,7 +144,10 @@ jobs:
                       dst = f"https://oauth2:{gl_token}@gitlab.com/{gl_http_path}.git"
                       env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
                       subprocess.run(["git", "clone", "--mirror", src, bare], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                      subprocess.run(["git", "-C", bare, "push", "--mirror", "--prune", dst], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                      push_res = subprocess.run(["git", "-C", bare, "push", "--mirror", "--prune", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      if push_res.returncode != 0:
+                          subprocess.run(["git", "-C", bare, "push", "--all", dst], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          subprocess.run(["git", "-C", bare, "push", "--tags", dst], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                   synced.append((full_name, gl_http_path))
               except Exception as err:
                   msg = str(err).replace(gh_token, "***").replace(gl_token, "***")

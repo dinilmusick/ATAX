@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""
+Hydra GitHub -> GitLab Mirror Runner (Provider-Neutral Compute Job).
+
+Designed to run on ANY eligible Gravity compute surface under profile `hydra.sync.v1`:
+  - ATAX Remote workers
+  - Non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor)
+  - Cloud sandboxes (Daytona, E2B, Modal)
+
+Mirrors all non-disposable owner repositories (INCLUDING `dinilmusick/ATAX`)
+from GitHub to GitLab. Only disposable FMRL-* bridge repos and explicitly
+excluded accounts (DEXTRO1N1LAEVO) are skipped.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DISPOSABLE_BRIDGE_RE = re.compile(r"^FMRL(?:-|$)", re.IGNORECASE)
+
+
+def http_json(url, headers, method="GET", payload=None, timeout=30):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def redact(text, secrets):
+    out = str(text or "")
+    for secret in secrets:
+        if secret:
+            out = out.replace(secret, "***")
+    return out
+
+
+def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers):
+    gl_path = f"{gl_owner}/{name}"
+    encoded_path = urllib.parse.quote(gl_path, safe="")
+    try:
+        proj = http_json(f"https://gitlab.com/api/v4/projects/{encoded_path}", gl_headers)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        proj = http_json(
+            "https://gitlab.com/api/v4/projects",
+            gl_headers,
+            method="POST",
+            payload={
+                "name": name,
+                "path": name,
+                "visibility": "private",
+                "initialize_with_readme": False,
+            },
+        )
+
+    gl_http_path = proj["path_with_namespace"]
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = os.path.join(tmp, f"{name}.git")
+        src = f"https://x-access-token:{gh_token}@github.com/{full_name}.git"
+        dst = f"https://oauth2:{gl_token}@gitlab.com/{gl_http_path}.git"
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        subprocess.run(
+            ["git", "clone", "--mirror", src, bare],
+            check=True,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        # Push branches and tags; fall back to non-prune push if GitLab protected
+        # branches reject --prune force deletion of default branch refs.
+        push = subprocess.run(
+            ["git", "-C", bare, "push", "--mirror", "--prune", dst],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if push.returncode != 0:
+            fallback = subprocess.run(
+                ["git", "-C", bare, "push", "--all", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            tags = subprocess.run(
+                ["git", "-C", bare, "push", "--tags", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if fallback.returncode != 0 or tags.returncode != 0:
+                detail = (fallback.stderr or push.stderr or tags.stderr or "").strip()
+                raise RuntimeError(f"git push failed: {detail[:240]}")
+
+    return gl_http_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Hydra GitHub -> GitLab Mirror Runner")
+    parser.add_argument("--drive-id", default=os.environ.get("HYDRA_DRIVE_ID", ""))
+    parser.add_argument("--repository", default=os.environ.get("HYDRA_TARGET_REPOSITORY", ""))
+    parser.add_argument("--max-repos", type=int, default=int(os.environ.get("HYDRA_MAX_REPOS", "50") or "50"))
+    parser.add_argument("--gitlab-namespace", default=os.environ.get("HYDRA_GITLAB_NAMESPACE", ""))
+    args = parser.parse_args()
+
+    gh_token = (os.environ.get("HYDRA_GITHUB_TOKEN") or os.environ.get("GH_MIRROR_TOKEN") or "").strip()
+    gl_token = (os.environ.get("HYDRA_GITLAB_TOKEN") or os.environ.get("GL_MIRROR_TOKEN") or "").strip()
+    if not gh_token or not gl_token:
+        print(json.dumps({"ok": False, "error": "Missing HYDRA_GITHUB_TOKEN or HYDRA_GITLAB_TOKEN"}))
+        sys.exit(1)
+
+    secrets = [gh_token, gl_token]
+    gh_headers = {
+        "Authorization": f"Bearer {gh_token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ATAX-Hydra-Mirror/2.0",
+    }
+    gl_headers = {
+        "PRIVATE-TOKEN": gl_token,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "ATAX-Hydra-Mirror/2.0",
+    }
+
+    gl_user = http_json("https://gitlab.com/api/v4/user", gl_headers)
+    gl_owner = (args.gitlab_namespace or "").strip().strip("/") or gl_user["username"]
+    max_repos = max(1, min(200, args.max_repos))
+
+    target_repo = (args.repository or "").strip()
+    if target_repo:
+        repos = [http_json(f"https://api.github.com/repos/{target_repo}", gh_headers)]
+    else:
+        repos = []
+        page = 1
+        while len(repos) < max_repos:
+            batch = http_json(
+                f"https://api.github.com/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner",
+                gh_headers,
+            )
+            if not batch:
+                break
+            repos.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+
+    synced, skipped, failed = [], [], []
+    for repo in repos[:max_repos]:
+        full_name = repo.get("full_name", "")
+        name = repo.get("name", "")
+        owner = (repo.get("owner") or {}).get("login", "")
+        if not full_name or not name:
+            continue
+        if DISPOSABLE_BRIDGE_RE.match(name) or owner.upper() == "DEXTRO1N1LAEVO":
+            skipped.append({"repository": full_name, "reason": "disposable_or_excluded"})
+            continue
+        if repo.get("size", 0) == 0:
+            skipped.append({"repository": full_name, "reason": "empty"})
+            continue
+
+        try:
+            gl_http_path = mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
+            synced.append({"repository": full_name, "gitlab_path": gl_http_path})
+        except Exception as exc:
+            failed.append({"repository": full_name, "error": redact(str(exc), secrets)[:240]})
+
+    result = {
+        "ok": len(failed) == 0,
+        "drive_id": args.drive_id or None,
+        "synced_count": len(synced),
+        "skipped_count": len(skipped),
+        "failed_count": len(failed),
+        "synced": synced,
+        "skipped": skipped,
+        "failed": failed,
+    }
+    print(json.dumps(result, indent=2))
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

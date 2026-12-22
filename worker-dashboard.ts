@@ -265,6 +265,45 @@ export function createDashboardWorker(
       const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
       const mergedEnv = { ...(env as Record<string, string | undefined>), ...hydratedEnv };
       await runHydraCronTick(mergedEnv, { maxDrives: 5, maxStagesPerDrive: 2, maxBatchSize: 25 }).catch(() => undefined);
+
+      // Event-driven Gravity outbox consumer: drain pending coordinator-dispatchable
+      // jobs (`non_repo_ci`, `cloud_sandbox`, `cloudflare_worker`) admitted to Supabase
+      // by Hydra, Ferna, Terra, or Techne workflows. Leaves `remote_device` dispatches
+      // for online ATAX Remote daemons polling `/api/local-workers/dispatches/outbox/poll`.
+      const sbUrl = String(mergedEnv.ATAX_SUPABASE_URL || mergedEnv.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+      const sbKey = String(mergedEnv.ATAX_SUPABASE_SECRET_KEY || mergedEnv.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      if (sbUrl && sbKey) {
+        try {
+          const dispMod = (await import('./tools/atax-mcp/distributed-workflow-dispatcher.mjs')) as Record<string, any>;
+          const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env: mergedEnv });
+          const rpcDb = {
+            async rpc(fnName: string, params: Record<string, unknown> = {}) {
+              const r = await fetch(`${sbUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`, {
+                method: 'POST',
+                headers: {
+                  apikey: sbKey,
+                  Authorization: `Bearer ${sbKey}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify(params),
+              });
+              if (!r.ok) throw new Error(`Supabase RPC ${fnName} failed (${r.status})`);
+              return r.json().catch(() => null);
+            },
+          };
+          await dispatcher.drainPendingOutboxDispatches({
+            db: rpcDb,
+            consumerId: workerState?.workerId || 'atax-worker-cron-consumer',
+            targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+            limit: 5,
+            leaseSeconds: 60,
+            env: mergedEnv,
+          });
+        } catch {
+          // Non-fatal: pending outbox events remain durable in Supabase for the next consumer tick.
+        }
+      }
     },
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);
