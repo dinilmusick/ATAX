@@ -155,6 +155,22 @@ export const WORKFLOW_STATUSES = Object.freeze([
   'blocked',
   'expired',
 ]);
+export const FAN_IN_COLLECTION_TARGET_FIELDS = Object.freeze([
+  'context',
+  'contextInputs',
+  'inputs',
+  'input',
+  'items',
+  'sources',
+  'results',
+  'outputs',
+  'messages',
+  'evidence',
+  'artifacts',
+  'workerOutputs',
+  'fanIn',
+]);
+
 export const WORKFLOW_NODE_KINDS = Object.freeze([
   'capability_endpoint',
   WORKFLOW_INVOKE_NODE_KIND,
@@ -833,6 +849,38 @@ export function validateWorkflowDefinition(definition, options = {}) {
   for (const [sourceId, targets] of adjacency.entries()) {
     if (targets.length > maxFanOut) {
       errors.push(`Node "${sourceId}" exceeds maximum fan-out limit (${maxFanOut}); found ${targets.length} outgoing edges.`);
+    }
+  }
+
+  // Validate fan-in targetField ambiguity: reject duplicate edges targeting the same scalar field
+  // unless the field is an explicit collection target or opts in via mergeStrategy/fanInMode.
+  const fanInTargetMap = new Map();
+  for (let i = 0; i < rawEdges.length; i += 1) {
+    const edge = rawEdges[i];
+    if (!edge || typeof edge !== 'object' || Array.isArray(edge)) continue;
+    const source = typeof edge.source === 'string' ? edge.source.trim() : '';
+    const target = typeof edge.target === 'string' ? edge.target.trim() : '';
+    const targetField = typeof edge.targetField === 'string' ? edge.targetField.trim() : '';
+    if (!source || !target || !targetField || !nodeMap.has(target)) continue;
+    const key = `${target}::${targetField}`;
+    if (!fanInTargetMap.has(key)) fanInTargetMap.set(key, []);
+    fanInTargetMap.get(key).push({ source, edge });
+  }
+  const collectionFieldSet = new Set(FAN_IN_COLLECTION_TARGET_FIELDS);
+  for (const [key, list] of fanInTargetMap.entries()) {
+    if (list.length <= 1) continue;
+    const [targetId, targetField] = key.split('::');
+    const targetNode = nodeMap.get(targetId);
+    const allowsCollect =
+      collectionFieldSet.has(targetField) ||
+      targetNode?.fanInMode === 'collect' ||
+      targetNode?.input?.fanInMode === 'collect' ||
+      list.some((item) => item.edge?.mergeStrategy === 'array');
+    if (!allowsCollect) {
+      const sources = list.map((item) => item.source).join(', ');
+      errors.push(
+        `Node "${targetId}" has ${list.length} incoming edges targeting scalar field "${targetField}" (${sources}). Use a collection targetField (e.g. contextInputs, context, items) or set mergeStrategy: "array" / fanInMode: "collect".`,
+      );
     }
   }
 
