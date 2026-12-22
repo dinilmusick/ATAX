@@ -20,9 +20,30 @@ const SETTINGS=new Set([
 ]);
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
-const RUNTIME_CONFIG_CACHE_TTL_MS = 20_000;
+const RUNTIME_CONFIG_CACHE_TTL_MS = 60_000;
+const RUNTIME_CONFIG_STALE_FALLBACK_TTL_MS = 10 * 60_000;
+const RUNTIME_CONFIG_RETRY_DELAYS_MS = [120, 300];
 let _runtimeConfigCache = null;
 let _runtimeConfigInFlight = null;
+
+function isTransientConfigTransportError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('network') ||
+    msg.includes('transport') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('fetch failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504')
+  );
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function invalidateMcpRuntimeConfigCache() {
   _runtimeConfigCache = null;
@@ -54,8 +75,37 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
     return { ...resolved };
   }
   const loader = (async () => {
-  const db=await open(bootstrapEnv);
-  const config=await db.rpc('atax_mcp_runtime_config_v1',{});
+  const maxAttempts = canUseCache ? RUNTIME_CONFIG_RETRY_DELAYS_MS.length + 1 : 1;
+  let db = null;
+  let config = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      db = await open(bootstrapEnv);
+      config = await db.rpc('atax_mcp_runtime_config_v1', {});
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt + 1 < maxAttempts && isTransientConfigTransportError(err)) {
+        await sleepMs(RUNTIME_CONFIG_RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      break;
+    }
+  }
+  if (lastErr) {
+    if (
+      cacheKey &&
+      _runtimeConfigCache &&
+      _runtimeConfigCache.key === cacheKey &&
+      (Date.now() - _runtimeConfigCache.ts) < RUNTIME_CONFIG_STALE_FALLBACK_TTL_MS
+    ) {
+      console.warn('[ledger-config] Serving stale cached MCP runtime config after transient refresh failure:', lastErr instanceof Error ? lastErr.message : String(lastErr));
+      return { ..._runtimeConfigCache.resolved };
+    }
+    throw lastErr;
+  }
   if(!obj(config)||!obj(config.settings)||!Array.isArray(config.accounts))
     throw Error('Canonical MCP policy unavailable');
   const resolved={__ledgerDb:db};

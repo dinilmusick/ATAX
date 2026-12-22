@@ -1791,6 +1791,9 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     }
 
+    let projectAutoBootstrapped = null;
+    let projectBootstrapNote = '';
+
     if (!res?.ok || !data?.id) {
       let diagnostic = checkoutKeyAttemptNote;
       if (res?.status === 403 || res?.status === 404) {
@@ -1800,19 +1803,60 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           { method: 'GET', headers }
         );
         if (projCheck.res?.status === 404) {
-          diagnostic += ` Project ${projectSlug} is not set up/followed in CircleCI for account ${selected.alias} (GET /api/v2/project/${projectSlug} returned HTTP 404).`;
+          // Auto-resolve missing/unfollowed CircleCI project using the account's Vault token
+          // (never writes static provider tokens into CircleCI project env vars; runtime jobs
+          // continue redeeming single-use Vault Credential Leases).
+          const slugParts = projectSlug.split('/');
+          const vcsMap = { gh: 'github', github: 'github', bb: 'bitbucket', bitbucket: 'bitbucket' };
+          const v1Vcs = vcsMap[String(slugParts[0] || '').toLowerCase()] || null;
+          if (request.autoBootstrapProject !== false && v1Vcs && slugParts.length === 3 && slugParts[1] && slugParts[2]) {
+            const followRes = await fetchJsonWithTimeout(
+              fetcher,
+              `https://circleci.com/api/v1.1/project/${v1Vcs}/${encodeURIComponent(slugParts[1])}/${encodeURIComponent(slugParts[2])}/follow`,
+              { method: 'POST', headers }
+            );
+            if (followRes.res?.ok) {
+              projectAutoBootstrapped = {
+                provider: 'circleci',
+                project_slug: projectSlug,
+                method: 'follow_api',
+                account: selected.alias,
+              };
+              ({ res, data, networkError, rateLimit } = await triggerPipeline());
+              if ((!res?.ok || !data?.id) && request.autoProvisionSshKey !== false && isCircleCiMissingSshKeyError(res, data)) {
+                const keyResult = await ensureCircleCiCheckoutKey(fetcher, projectSlug, headers, {
+                  keyType: request.checkoutKeyType || 'deploy-key',
+                });
+                if (keyResult.provisioned) {
+                  checkoutKeyProvisioned = {
+                    type: keyResult.key_type,
+                    fingerprint: keyResult.fingerprint,
+                    preferred: keyResult.preferred,
+                  };
+                  ({ res, data, networkError, rateLimit } = await triggerPipeline());
+                }
+              }
+            } else {
+              projectBootstrapNote = ` Automatic CircleCI project follow failed (HTTP ${followRes.res?.status || 502}).`;
+            }
+          }
+          if (!res?.ok || !data?.id) {
+            diagnostic += ` Project ${projectSlug} is not set up/followed in CircleCI for account ${selected.alias} (GET /api/v2/project/${projectSlug} returned HTTP 404).${projectBootstrapNote}`;
+          }
         } else if (projCheck.res?.ok) {
           diagnostic += ` Project ${projectSlug} is readable (HTTP 200), but POST /pipeline was rejected (check CircleCI GitHub App vs OAuth integration or API pipeline trigger permissions).`;
         } else if (projCheck.res?.status) {
           diagnostic += ` GET /api/v2/project/${projectSlug} also returned HTTP ${projCheck.res.status}.`;
         }
       }
-      throw makeHttpError(
-        `CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).${diagnostic}`,
-        res,
-        networkError,
-        data
-      );
+      if (!res?.ok || !data?.id) {
+        throw makeHttpError(
+          `CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).${diagnostic}`,
+          res,
+          networkError,
+          data
+        );
+      }
     }
     return {
       execution_id: String(data.id),
@@ -1826,6 +1870,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       external_run_id: String(data.id),
       external_number: data.number ?? null,
       ...(checkoutKeyProvisioned ? { checkout_key_provisioned: checkoutKeyProvisioned } : {}),
+      ...(projectAutoBootstrapped ? { project_auto_bootstrapped: projectAutoBootstrapped } : {}),
       rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
       rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
       rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
@@ -1879,7 +1924,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
     if (!orgSlug || !pipelineSlug) {
       throw new Error('Buildkite build dispatch requires orgSlug and pipelineSlug.');
     }
-    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+    let { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/pipelines/${encodeURIComponent(pipelineSlug)}/builds`,
       {
@@ -1893,6 +1938,43 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
         }),
       }
     );
+    let projectAutoBootstrapped = null;
+    if ((!res?.ok || !data?.id) && res?.status === 404 && request.autoBootstrapProject !== false && request.repository) {
+      const repoUrl = /^https?:\/\//i.test(String(request.repository))
+        ? String(request.repository)
+        : `https://github.com/${String(request.repository).replace(/^\/+/, '')}.git`;
+      const createRes = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/pipelines`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            name: pipelineSlug,
+            repository: repoUrl,
+            configuration: 'steps:\n  - label: "ATAX Gravity CI"\n    command: "buildkite-agent pipeline upload || true"\n',
+          }),
+        }
+      );
+      if (createRes.res?.ok) {
+        const createdSlug = String(createRes.data?.slug || pipelineSlug);
+        projectAutoBootstrapped = { provider: 'buildkite', org_slug: orgSlug, pipeline_slug: createdSlug, method: 'create_pipeline_api', account: selected.alias };
+        ({ res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
+          fetcher,
+          `https://api.buildkite.com/v2/organizations/${encodeURIComponent(orgSlug)}/pipelines/${encodeURIComponent(createdSlug)}/builds`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              commit: String(request.commit || 'HEAD'),
+              branch,
+              message: String(request.message || 'ATAX Ferna Gravity CI build'),
+              env: request.parameters || request.env || {},
+            }),
+          }
+        ));
+      }
+    }
     if (!res?.ok || !data?.id) {
       throw makeHttpError(`Buildkite build dispatch failed (HTTP ${res?.status || 502}).`, res, networkError, data);
     }
@@ -1910,6 +1992,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       external_url: data.web_url || null,
       orgSlug,
       pipelineSlug,
+      ...(projectAutoBootstrapped ? { project_auto_bootstrapped: projectAutoBootstrapped } : {}),
       rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
       rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
       rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,

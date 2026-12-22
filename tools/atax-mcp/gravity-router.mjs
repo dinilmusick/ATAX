@@ -181,9 +181,11 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
     reasons.push(contract?.reason ? `capability_unsupported:${contract.reason}` : `capability_unsupported:${capability}`);
   }
 
-  // Health, rate-limit, and probe state checks
+  // Health, rate-limit, suspension, and probe state checks
   const health = account.health || {};
-  if (health.authVerified === false || health.state === 'auth_failed') {
+  if (health.state === 'suspended' || (typeof health.suspendedUntil === 'number' && health.suspendedUntil > nowMs)) {
+    reasons.push('account_suspended');
+  } else if (health.authVerified === false || health.state === 'auth_failed') {
     reasons.push('auth_verification_failed');
   } else if (health.state === 'unhealthy' || health.ok === false) {
     reasons.push('account_unhealthy');
@@ -563,7 +565,15 @@ export function computeGrossProviderPools(candidates = [], capability = null) {
 }
 
 export function selectBestAccountForCapability(accounts = [], capability, request = {}, nowMs = Date.now()) {
-  const baseCandidates = (Array.isArray(accounts) ? accounts : [])
+  const effectiveAccounts =
+    request?.ignoreGravityFailoverState === true
+      ? (Array.isArray(accounts) ? accounts : [])
+      : applyGravityFailoverState(
+          Array.isArray(accounts) ? accounts : [],
+          request?.gravityFailoverState || defaultGravityFailoverState,
+          nowMs
+        );
+  const baseCandidates = effectiveAccounts
     .filter((account) => account && account.provider && account.alias)
     .map((account) => {
       const eligibility = evaluateCapabilityEligibility(account, capability, request, nowMs);
@@ -2078,5 +2088,501 @@ export function routeStorageOperation(input = {}) {
     ...baseMeta,
     allowed: false,
     blockedReason: `UNSUPPORTED_STORAGE_OPERATION:${operation}`,
+  };
+}
+
+// ============================================================================
+// Core Unified Gravity Router Failover & Account Health Engine
+// ============================================================================
+// Shared by ALL Gravity routers (CI/CD, GitHub/Repo, Hydra/Storage, Terra/Deploy,
+// Neura/Inference, Account Rotator) so failing, suspended, rate-limited, or
+// auth-broken accounts are automatically degraded and failed over to the next
+// healthy candidate in the unified pool.
+
+const GRAVITY_SUSPENDED_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+const GRAVITY_AUTH_FAILED_COOLDOWN_MS = 30 * 60 * 1000;   // 30 minutes
+const GRAVITY_RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;    // 15 minutes
+const GRAVITY_FORBIDDEN_COOLDOWN_MS = 10 * 60 * 1000;     // 10 minutes
+const GRAVITY_TRANSIENT_COOLDOWN_MS = 2 * 60 * 1000;      // 2 minutes
+
+function gravityAccountKey(provider, alias) {
+  return `${String(provider || '').trim().toLowerCase()}:${String(alias || '').trim().toUpperCase()}`;
+}
+
+export function createGravityFailoverState() {
+  return {
+    accounts: new Map(),
+  };
+}
+
+export const defaultGravityFailoverState = createGravityFailoverState();
+
+export function resetGravityFailoverState(state = defaultGravityFailoverState) {
+  if (state?.accounts instanceof Map) {
+    state.accounts.clear();
+  }
+}
+
+export function getGravityAccountHealthRecord(state = defaultGravityFailoverState, provider, alias) {
+  if (!(state?.accounts instanceof Map)) return null;
+  const key = gravityAccountKey(provider, alias);
+  let rec = state.accounts.get(key);
+  if (!rec) {
+    rec = {
+      provider: String(provider || '').trim().toLowerCase(),
+      alias: String(alias || '').trim().toUpperCase(),
+      state: 'healthy',
+      consecutiveFailures: 0,
+      suspendedUntil: null,
+      rateLimitedUntil: null,
+      cooldownUntil: null,
+      unhealthyUntil: null,
+      lastFailureKind: null,
+      lastStatusCode: null,
+      lastError: null,
+      lastFailureAt: null,
+      lastSuccessAt: null,
+    };
+    state.accounts.set(key, rec);
+  }
+  return rec;
+}
+
+export function classifyGravityFailure(errOrResponse, { nowMs = Date.now() } = {}) {
+  const statusCode =
+    typeof errOrResponse?.status === 'number'
+      ? errOrResponse.status
+      : typeof errOrResponse?.statusCode === 'number'
+        ? errOrResponse.statusCode
+        : null;
+  const rawMessage =
+    errOrResponse instanceof Error
+      ? errOrResponse.message
+      : typeof errOrResponse?.error === 'string'
+        ? errOrResponse.error
+        : typeof errOrResponse?.message === 'string'
+          ? errOrResponse.message
+          : String(errOrResponse || 'Provider operation failed');
+  const lower = rawMessage.toLowerCase();
+
+  const retryAfterSec =
+    typeof errOrResponse?.retryAfterSeconds === 'number' && Number.isFinite(errOrResponse.retryAfterSeconds)
+      ? errOrResponse.retryAfterSeconds
+      : null;
+  const rateLimitResetAt =
+    typeof errOrResponse?.rateLimitResetAt === 'number' && Number.isFinite(errOrResponse.rateLimitResetAt)
+      ? errOrResponse.rateLimitResetAt
+      : null;
+
+  const isSuspended =
+    statusCode === 402 ||
+    /suspend|account.*disabled|org.*disabled|organization.*disabled|banned|account.*locked|billing.*locked|payment required|account is not active|deactivated|plan.*exceeded|abuse detection/i.test(
+      lower
+    );
+
+  if (isSuspended) {
+    return {
+      ok: false,
+      kind: 'suspended',
+      statusCode: statusCode ?? 403,
+      retryable: true,
+      failoverEligible: true,
+      suspended: true,
+      authFailed: false,
+      rateLimited: false,
+      missingProject: false,
+      cooldownMs: GRAVITY_SUSPENDED_COOLDOWN_MS,
+      error: rawMessage,
+    };
+  }
+
+  const isRateLimited =
+    statusCode === 429 ||
+    (statusCode === 403 && /rate limit|quota|too many requests|secondary rate/i.test(lower)) ||
+    /rate.?limit|quota.?exhaust|too many requests/i.test(lower);
+
+  if (isRateLimited) {
+    let cooldownMs = GRAVITY_RATE_LIMIT_COOLDOWN_MS;
+    if (retryAfterSec !== null && retryAfterSec > 0) {
+      cooldownMs = Math.min(60 * 60 * 1000, Math.max(30_000, retryAfterSec * 1000));
+    } else if (rateLimitResetAt !== null && rateLimitResetAt > nowMs) {
+      cooldownMs = Math.min(60 * 60 * 1000, Math.max(30_000, rateLimitResetAt - nowMs));
+    }
+    return {
+      ok: false,
+      kind: 'rate_limited',
+      statusCode: statusCode ?? 429,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: false,
+      rateLimited: true,
+      missingProject: false,
+      cooldownMs,
+      error: rawMessage,
+    };
+  }
+
+  const isAuthFailed =
+    statusCode === 401 ||
+    /bad credentials|invalid token|unauthorized|authentication failed|token expired|requires authentication|no vault credential/i.test(
+      lower
+    );
+
+  if (isAuthFailed) {
+    return {
+      ok: false,
+      kind: 'auth_failed',
+      statusCode: statusCode ?? 401,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: true,
+      rateLimited: false,
+      missingProject: false,
+      cooldownMs: GRAVITY_AUTH_FAILED_COOLDOWN_MS,
+      error: rawMessage,
+    };
+  }
+
+  const isMissingProject =
+    statusCode === 404 ||
+    /project.*not found|pipeline.*not found|not set up\/followed|repository.*not found/i.test(lower);
+
+  if (isMissingProject) {
+    return {
+      ok: false,
+      kind: 'missing_project',
+      statusCode: statusCode ?? 404,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: false,
+      rateLimited: false,
+      missingProject: true,
+      cooldownMs: 0,
+      error: rawMessage,
+    };
+  }
+
+  if (statusCode === 403) {
+    return {
+      ok: false,
+      kind: 'forbidden',
+      statusCode: 403,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: false,
+      rateLimited: false,
+      missingProject: false,
+      cooldownMs: GRAVITY_FORBIDDEN_COOLDOWN_MS,
+      error: rawMessage,
+    };
+  }
+
+  const isTransient =
+    (statusCode !== null && statusCode >= 500) ||
+    /network|timeout|timed out|econnreset|fetch failed|service unavailable|bad gateway|gateway timeout/i.test(lower);
+
+  if (isTransient) {
+    return {
+      ok: false,
+      kind: 'transient_outage',
+      statusCode: statusCode ?? 503,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: false,
+      rateLimited: false,
+      missingProject: false,
+      cooldownMs: GRAVITY_TRANSIENT_COOLDOWN_MS,
+      error: rawMessage,
+    };
+  }
+
+  const isClientValidation = statusCode !== null && statusCode >= 400 && statusCode < 500;
+  return {
+    ok: false,
+    kind: isClientValidation ? 'client_error' : 'provider_error',
+    statusCode,
+    retryable: !isClientValidation,
+    failoverEligible: !isClientValidation,
+    suspended: false,
+    authFailed: false,
+    rateLimited: false,
+    missingProject: false,
+    cooldownMs: isClientValidation ? 0 : GRAVITY_TRANSIENT_COOLDOWN_MS,
+    error: rawMessage,
+  };
+}
+
+export function recordGravityAccountOutcome(
+  state = defaultGravityFailoverState,
+  provider,
+  alias,
+  outcome = {},
+  nowMs = Date.now()
+) {
+  const rec = getGravityAccountHealthRecord(state, provider, alias);
+  if (!rec) return null;
+
+  if (outcome.ok === true) {
+    rec.state = 'healthy';
+    rec.consecutiveFailures = 0;
+    rec.suspendedUntil = null;
+    rec.rateLimitedUntil = null;
+    rec.cooldownUntil = null;
+    rec.unhealthyUntil = null;
+    rec.lastFailureKind = null;
+    rec.lastError = null;
+    rec.lastStatusCode = outcome.statusCode ?? 200;
+    rec.lastSuccessAt = nowMs;
+    return rec;
+  }
+
+  const classified =
+    outcome && typeof outcome.kind === 'string' && typeof outcome.failoverEligible === 'boolean'
+      ? outcome
+      : classifyGravityFailure(outcome, { nowMs });
+
+  rec.lastFailureKind = classified.kind;
+  rec.lastStatusCode = classified.statusCode ?? null;
+  rec.lastError = classified.error ? String(classified.error).slice(0, 400) : null;
+  rec.lastFailureAt = nowMs;
+
+  if (classified.kind === 'missing_project' || classified.kind === 'client_error') {
+    // Repo-specific 404 or client validation error: do not quarantine the account globally.
+    return rec;
+  }
+
+  rec.consecutiveFailures += 1;
+  const cooldownMs =
+    typeof outcome.cooldownMs === 'number' && outcome.cooldownMs >= 0
+      ? outcome.cooldownMs
+      : classified.cooldownMs || GRAVITY_TRANSIENT_COOLDOWN_MS;
+
+  if (classified.suspended) {
+    rec.state = 'suspended';
+    rec.suspendedUntil = nowMs + Math.max(cooldownMs, GRAVITY_SUSPENDED_COOLDOWN_MS);
+  } else if (classified.authFailed) {
+    rec.state = 'auth_failed';
+    rec.unhealthyUntil = nowMs + Math.max(cooldownMs, GRAVITY_AUTH_FAILED_COOLDOWN_MS);
+  } else if (classified.rateLimited) {
+    rec.state = 'rate_limited';
+    rec.rateLimitedUntil = nowMs + Math.max(cooldownMs, 30_000);
+  } else if (cooldownMs > 0) {
+    const backoffFactor = Math.min(4, Math.pow(2, Math.max(0, rec.consecutiveFailures - 1)));
+    rec.state = rec.consecutiveFailures >= 3 ? 'unhealthy' : 'cooldown';
+    rec.cooldownUntil = nowMs + cooldownMs * backoffFactor;
+    if (rec.consecutiveFailures >= 3) {
+      rec.unhealthyUntil = rec.cooldownUntil;
+    }
+  }
+
+  return rec;
+}
+
+export function applyGravityFailoverState(
+  accounts = [],
+  state = defaultGravityFailoverState,
+  nowMs = Date.now()
+) {
+  if (!Array.isArray(accounts) || !(state?.accounts instanceof Map) || state.accounts.size === 0) {
+    return Array.isArray(accounts) ? accounts : [];
+  }
+
+  return accounts.map((account) => {
+    if (!account || !account.provider || !account.alias) return account;
+    const rec = state.accounts.get(gravityAccountKey(account.provider, account.alias));
+    if (!rec) return account;
+
+    const existingHealth = account.health || {};
+    const nextHealth = { ...existingHealth };
+
+    if (typeof rec.suspendedUntil === 'number' && rec.suspendedUntil > nowMs) {
+      nextHealth.state = 'suspended';
+      nextHealth.suspendedUntil = Math.max(existingHealth.suspendedUntil || 0, rec.suspendedUntil);
+      nextHealth.reason = rec.lastError || 'Account suspended (Gravity failover quarantine)';
+    } else if (rec.state === 'auth_failed' && typeof rec.unhealthyUntil === 'number' && rec.unhealthyUntil > nowMs) {
+      nextHealth.state = 'auth_failed';
+      nextHealth.authVerified = false;
+      nextHealth.unhealthyUntil = Math.max(existingHealth.unhealthyUntil || 0, rec.unhealthyUntil);
+      nextHealth.reason = rec.lastError || 'Account auth failed (Gravity failover cooldown)';
+    } else if (typeof rec.rateLimitedUntil === 'number' && rec.rateLimitedUntil > nowMs) {
+      nextHealth.rateLimitedUntil = Math.max(existingHealth.rateLimitedUntil || 0, rec.rateLimitedUntil);
+    } else if (typeof rec.cooldownUntil === 'number' && rec.cooldownUntil > nowMs) {
+      nextHealth.cooldownUntil = Math.max(existingHealth.cooldownUntil || 0, rec.cooldownUntil);
+      if (typeof rec.unhealthyUntil === 'number' && rec.unhealthyUntil > nowMs) {
+        nextHealth.unhealthyUntil = Math.max(existingHealth.unhealthyUntil || 0, rec.unhealthyUntil);
+      }
+    }
+
+    return {
+      ...account,
+      health: nextHealth,
+    };
+  });
+}
+
+/**
+ * Core Unified Gravity Router execution primitive with automatic account failover.
+ * Used across all routing flows (CI/CD, GitHub/Repo, Hydra/Storage, Terra/Deploy, Neura/Inference)
+ * so any failing, suspended, rate-limited, or auth-broken account automatically degrades
+ * and fails over to the next healthy candidate in the unified pool.
+ */
+export async function executeWithGravityFailover({
+  accounts = [],
+  capability,
+  request = {},
+  resolveCredential,
+  invokeFn,
+  selectPlanFn = null,
+  failoverState = defaultGravityFailoverState,
+  nowMs = Date.now(),
+  maxAttempts = 5,
+  allowExplicitFailover = false,
+} = {}) {
+  if (typeof invokeFn !== 'function') {
+    throw new Error('executeWithGravityFailover requires invokeFn');
+  }
+
+  const effectiveAccounts = applyGravityFailoverState(accounts, failoverState, nowMs);
+  const plan =
+    typeof selectPlanFn === 'function'
+      ? selectPlanFn(effectiveAccounts, capability, request, nowMs)
+      : selectBestAccountForCapability(
+          effectiveAccounts,
+          capability,
+          { ...request, gravityFailoverState: failoverState, ignoreGravityFailoverState: true },
+          nowMs
+        );
+
+  const ranked = Array.isArray(plan?.ranked_candidates)
+    ? plan.ranked_candidates.filter((c) => c && c.tier !== 'D_FMRL_LAST_RESORT')
+    : Array.isArray(plan?.candidates)
+      ? plan.candidates.filter((c) => c && c.eligible && c.weight > 0)
+      : plan?.selected
+        ? [plan.selected]
+        : [];
+
+  if (ranked.length === 0) {
+    return {
+      ok: false,
+      error: 'NO_ELIGIBLE_ACCOUNT_IN_POOL',
+      capability,
+      provider: null,
+      account: null,
+      selected: null,
+      failover_used: false,
+      attempts: [],
+      plan,
+    };
+  }
+
+  const queue =
+    request?.explicitAccount && !allowExplicitFailover
+      ? ranked.slice(0, 1)
+      : ranked.slice(0, Math.max(1, Number(maxAttempts) || 5));
+
+  const attempts = [];
+  let lastClassified = null;
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const candidate = queue[i];
+    let cred = null;
+    if (typeof resolveCredential === 'function') {
+      try {
+        cred = await resolveCredential(candidate.provider, candidate.alias, candidate);
+      } catch (credErr) {
+        const classified = classifyGravityFailure(
+          { status: 401, message: credErr instanceof Error ? credErr.message : 'Credential unavailable' },
+          { nowMs }
+        );
+        recordGravityAccountOutcome(failoverState, candidate.provider, candidate.alias, classified, nowMs);
+        attempts.push({
+          provider: candidate.provider,
+          alias: candidate.alias,
+          ok: false,
+          kind: classified.kind,
+          status_code: classified.statusCode,
+          error: classified.error,
+        });
+        lastClassified = classified;
+        continue;
+      }
+    }
+
+    try {
+      const result = await invokeFn(candidate, cred, { attemptIndex: i, plan, attempts });
+      const statusCode = typeof result?.statusCode === 'number' ? result.statusCode : 200;
+      if (result && result.ok === false) {
+        const classified = classifyGravityFailure(result, { nowMs });
+        recordGravityAccountOutcome(failoverState, candidate.provider, candidate.alias, classified, nowMs);
+        attempts.push({
+          provider: candidate.provider,
+          alias: candidate.alias,
+          ok: false,
+          kind: classified.kind,
+          status_code: classified.statusCode,
+          error: classified.error,
+        });
+        lastClassified = classified;
+        if (!classified.failoverEligible) {
+          break;
+        }
+        continue;
+      }
+
+      recordGravityAccountOutcome(failoverState, candidate.provider, candidate.alias, { ok: true, statusCode }, nowMs);
+      attempts.push({
+        provider: candidate.provider,
+        alias: candidate.alias,
+        ok: true,
+        status_code: statusCode,
+      });
+      return {
+        ok: true,
+        capability,
+        provider: candidate.provider,
+        account: candidate.alias,
+        selected: candidate,
+        failover_used: attempts.length > 1,
+        attempts,
+        result,
+        plan,
+      };
+    } catch (err) {
+      const classified = classifyGravityFailure(err, { nowMs });
+      recordGravityAccountOutcome(failoverState, candidate.provider, candidate.alias, classified, nowMs);
+      attempts.push({
+        provider: candidate.provider,
+        alias: candidate.alias,
+        ok: false,
+        kind: classified.kind,
+        status_code: classified.statusCode,
+        error: classified.error,
+      });
+      lastClassified = classified;
+      if (!classified.failoverEligible) {
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    error: lastClassified?.kind === 'suspended'
+      ? 'GRAVITY_ACCOUNT_SUSPENDED_ALL_CANDIDATES_FAILED'
+      : lastClassified?.error || 'GRAVITY_FAILOVER_EXHAUSTED',
+    failure_kind: lastClassified?.kind || 'provider_error',
+    status_code: lastClassified?.statusCode ?? null,
+    capability,
+    provider: null,
+    account: null,
+    selected: null,
+    failover_used: attempts.length > 1,
+    attempts,
+    plan,
   };
 }
