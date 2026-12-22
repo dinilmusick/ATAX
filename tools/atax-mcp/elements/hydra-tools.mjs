@@ -20,7 +20,7 @@ import {
   validateProviderIndependence,
 } from '../../../shared/elements/hydra/contract.mjs';
 import nacl from '../vendor/sealed-box.mjs';
-import { resolveUnifiedCredential } from '../provider-accounts.mjs';
+import { buildUnifiedAccounts, resolveUnifiedCredential } from '../provider-accounts.mjs';
 import {
   dispatchCapabilityArtifactToCi,
   NON_REPO_CI_PROVIDERS,
@@ -1931,9 +1931,17 @@ async function hydraSync(args, db, principal, rawCtx) {
   // so the Cloudflare Worker never loops over repositories or hits the 50-subrequest limit.
   const executionMode = String(args?.execution_mode || '').trim().toLowerCase();
   if (executionMode === 'external_ci' || executionMode === 'gravity' || args?.dispatch_external_ci === true) {
+    const resolvedCiAccounts = Array.isArray(ctx?.ciAccounts) && ctx.ciAccounts.length > 0
+      ? ctx.ciAccounts
+      : (ctx?.env && ctx?.principal ? buildUnifiedAccounts(ctx.env, ctx.principal, []) : []);
+    const resolvedCredentialLookup = typeof ctx?.credentialLookup === 'function'
+      ? ctx.credentialLookup
+      : (ctx?.env && ctx?.principal
+          ? (prov, alias) => resolveUnifiedCredential(ctx.env, ctx.principal, prov, alias)
+          : null);
     const gravitySyncDecision = await routeHydraSyncViaGravity(
       {
-        accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
+        accounts: resolvedCiAccounts,
         remoteWorkers: Array.isArray(ctx?.remoteWorkers) ? ctx.remoteWorkers : [],
       },
       {
@@ -1948,8 +1956,8 @@ async function hydraSync(args, db, principal, rawCtx) {
       : (Array.isArray(args?.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS);
     const ciDispatch = await dispatchCapabilityArtifactToCi({
       db: ctx?.db || null,
-      accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
-      credentialLookup: ctx?.credentialLookup || null,
+      accounts: resolvedCiAccounts,
+      credentialLookup: resolvedCredentialLookup,
       capability: 'module-hydra',
       artifactSlug: args?.ci_artifact_slug || null,
       repository: args?.mirror_repository || 'dinilmusick/ATAX',
