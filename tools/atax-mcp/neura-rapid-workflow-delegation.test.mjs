@@ -779,3 +779,201 @@ test('Phase 8 failure matrix: 401/403, 410, 429, timeout, empty completion, fail
   assert.ok(step1?.status === 'failed' || failedRun.failure?.nodeId === 'step_1', 'Expected step_1 failure recorded');
   assert.notEqual(step2?.status, 'completed');
 });
+
+
+test('delegated_prompt forwards upstream typed workflow context into the delegated inference boundary', async () => {
+  const wb = createWorkingBrain({
+    name: 'Delegated Context Regression WB',
+    description: 'Deterministic fixture for delegated context injection',
+  }).workingBrain;
+  const marker = 'UPSTREAM_DELEGATED_CONTEXT_SENTINEL_6Q9P';
+  let delegatedArgs = null;
+
+  const result = await executeNeuraIntelligenceNode(
+    {
+      id: 'delegated_context_regression',
+      operation: 'delegated_prompt',
+      workingBrainId: wb.id,
+      providerId: 'groq',
+      model: 'qwen/qwen3.8-27b',
+      prompt: 'Summarize the supplied upstream context in one sentence.',
+    },
+    {
+      env: {
+        MCP_ATAX_OWNER_JWT_SUBJECT: OWNER_PRINCIPAL.subject,
+        __forceEnvContextStore: true,
+      },
+      principal: OWNER_PRINCIPAL,
+      input: { context: marker },
+      deps: {
+        executeDelegatedPrompt: async (args) => {
+          delegatedArgs = args;
+          return {
+            ok: true,
+            response: 'DELEGATED_CONTEXT_REGRESSION_OK',
+            prompt_boundary_enforced: true,
+            prompt_envelope: { working_brain_id: wb.id },
+            routing: {
+              provider_id: 'groq',
+              model: 'qwen/qwen3.8-27b',
+              account_alias: 'GROQ_FIXTURE',
+              selection_source: 'explicit_override',
+              failover_chain: [],
+            },
+          };
+        },
+      },
+    },
+  );
+
+  assert.equal(result.text, 'DELEGATED_CONTEXT_REGRESSION_OK');
+  assert.ok(
+    JSON.stringify(delegatedArgs).includes(marker),
+    'delegated_prompt must pass the upstream context to the delegated inference boundary',
+  );
+});
+
+test('Techne fan-in preserves every upstream payload mapped to the same context field', async () => {
+  const env = {
+    MCP_ATAX_OWNER_JWT_SUBJECT: OWNER_PRINCIPAL.subject,
+    __forceEnvContextStore: true,
+    AI_KEY_groq__GROQ_FANIN_FIXTURE: ['gsk', 'fanin', 'fixture', 'key', '123456789'].join('_'),
+  };
+  const fetcher = async (_url, init = {}) => {
+    const requestText = JSON.stringify(JSON.parse(init.body || '{}'));
+    if (requestText.includes('ROLE:PLANNER')) {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'PLAN_FOR_TWO_WORKERS' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (requestText.includes('ROLE:WORKER_A')) {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'WORKER_A_RESULT_SENTINEL' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (requestText.includes('ROLE:WORKER_B')) {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'WORKER_B_RESULT_SENTINEL' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (requestText.includes('ROLE:AGGREGATOR')) {
+      const hasA = requestText.includes('WORKER_A_RESULT_SENTINEL');
+      const hasB = requestText.includes('WORKER_B_RESULT_SENTINEL');
+      const content = hasA && hasB
+        ? 'FANIN_BOTH_WORKERS_PRESENT'
+        : `FANIN_MISSING_WORKER_${hasA ? 'B' : 'A'}`;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+          usage: { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Unexpected regression-test request' } }), {
+      status: 500,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const adapterRegistry = createDefaultModuleAdapterRegistry({
+    getTools: () => [],
+    invokeTool: async () => {
+      throw new Error('Unexpected tool call');
+    },
+    canUseScope: () => true,
+  });
+  const service = createCapabilityWorkflowService({
+    store: createWorkflowPersistenceStore(),
+    moduleAdapterRegistry: adapterRegistry,
+  });
+  const workflow = await service.composeWorkflow({
+    db: null,
+    principal: OWNER_PRINCIPAL,
+    name: 'Fan-In Context Preservation Regression',
+    kind: 'temporary',
+    definition: {
+      nodes: [
+        {
+          id: 'planner',
+          kind: 'neura_llm_inference',
+          input: {
+            operation: 'infer',
+            providerId: 'groq',
+            model: 'qwen/qwen3.8-27b',
+            prompt: 'ROLE:PLANNER Produce a plan for two independent workers.',
+          },
+        },
+        {
+          id: 'worker_a',
+          kind: 'neura_llm_inference',
+          input: {
+            operation: 'infer',
+            providerId: 'groq',
+            model: 'qwen/qwen3.8-27b',
+            prompt: 'ROLE:WORKER_A Use the planner output and produce result A.',
+          },
+        },
+        {
+          id: 'worker_b',
+          kind: 'neura_llm_inference',
+          input: {
+            operation: 'infer',
+            providerId: 'groq',
+            model: 'qwen/qwen3.8-27b',
+            prompt: 'ROLE:WORKER_B Use the planner output and produce result B.',
+          },
+        },
+        {
+          id: 'aggregator',
+          kind: 'neura_llm_inference',
+          input: {
+            operation: 'infer',
+            providerId: 'groq',
+            model: 'qwen/qwen3.8-27b',
+            prompt: 'ROLE:AGGREGATOR Summarize both worker outputs. Both sentinels must be present.',
+          },
+        },
+      ],
+      edges: [
+        { id: 'plan_a', source: 'planner', target: 'worker_a', sourceField: 'text', targetField: 'contextInputs' },
+        { id: 'plan_b', source: 'planner', target: 'worker_b', sourceField: 'text', targetField: 'contextInputs' },
+        { id: 'a_aggregate', source: 'worker_a', target: 'aggregator', sourceField: 'text', targetField: 'contextInputs' },
+        { id: 'b_aggregate', source: 'worker_b', target: 'aggregator', sourceField: 'text', targetField: 'contextInputs' },
+      ],
+    },
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetcher;
+  let execution;
+  try {
+    execution = await service.executeWorkflow({
+      db: null,
+      principal: OWNER_PRINCIPAL,
+      workflowId: workflow.workflowId,
+      env,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.equal(execution.status || execution.run?.status, 'completed');
+  const finalText = JSON.stringify(execution.finalOutputSummary || execution.result || execution);
+  assert.ok(
+    finalText.includes('FANIN_BOTH_WORKERS_PRESENT'),
+    `fan-in must preserve both upstream worker results; got: ${finalText.slice(0, 2000)}`,
+  );
+});
