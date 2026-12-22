@@ -27,7 +27,9 @@ import {
 import {
   createDistributedWorkflowDispatcher,
   defaultWorkflowDispatchStore,
+  decomposeWorkflowGraph,
 } from './distributed-workflow-dispatcher.mjs';
+import { tryExecuteFullRemoteChunk } from './remote-workflow-chunks.mjs';
 import {
   DEFAULT_NODE_TIMEOUT_MS,
   DEFAULT_RUN_TIMEOUT_MS,
@@ -1727,6 +1729,14 @@ export function createCapabilityWorkflowService({
       const err = new Error('Workflow execution was cancelled before start.');
       err.code = 'RUN_CANCELLED';
       throw err;
+    }
+
+    if (_depth === 0 && !resumeRunId && executionMode !== 'sync') {
+      const chunkRes = await tryExecuteFullRemoteChunk({
+        workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
+        awaitCompletion, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
+      });
+      if (chunkRes) return chunkRes;
     }
 
     const effectiveMaxDepth = Math.min(
