@@ -1,3 +1,11 @@
+import {
+  coalesceRemoteWorkflowChunks,
+  extractNodeTargetWorkerId,
+  isRemoteChunkEligibleNode,
+  mapEndpointToRemoteOp,
+  buildChunkDispatchArtifacts,
+} from './remote-workflow-chunks.mjs';
+export { coalesceRemoteWorkflowChunks, extractNodeTargetWorkerId, isRemoteChunkEligibleNode };
 /**
  * tools/atax-mcp/distributed-workflow-dispatcher.mjs
  *
@@ -764,7 +772,7 @@ export function createWorkflowDispatchStore() {
       const createdDispatches = [];
       for (const d of dispatches) {
         const created = await this.createDispatch(
-          null,
+          db,
           { ...d, ownerId, workflowId, runId },
           { nowMs }
         );
@@ -1212,21 +1220,35 @@ export function decomposeWorkflowGraph({
     }
   }
 
-  // Index existing durable dispatches per node
+  // Index existing durable dispatches per node (including workflow_chunk)
   const dispatchesByNode = new Map();
-  for (const d of Array.isArray(existingDispatches) ? existingDispatches : []) {
-    if (!d?.nodeId) continue;
-    if (!dispatchesByNode.has(d.nodeId)) dispatchesByNode.set(d.nodeId, []);
-    dispatchesByNode.get(d.nodeId).push(d);
-  }
-
   const completedMap = completedOutputs instanceof Map
     ? completedOutputs
     : new Map(Object.entries(isObj(completedOutputs) ? completedOutputs : {}));
 
+  for (const d of Array.isArray(existingDispatches) ? existingDispatches : []) {
+    if (!d?.nodeId) continue;
+    if (!dispatchesByNode.has(d.nodeId)) dispatchesByNode.set(d.nodeId, []);
+    dispatchesByNode.get(d.nodeId).push(d);
+    const chunkNodeOrder = Array.isArray(d.envelope?.inputs?.value?.nodeOrder) ? d.envelope.inputs.value.nodeOrder : null;
+    if (d.envelope?.executionKind === 'workflow_chunk' && chunkNodeOrder) {
+      const chunkOut = isObj(d.receipt?.output) && Object.prototype.hasOwnProperty.call(d.receipt.output, 'value') ? d.receipt.output.value : d.receipt?.output;
+      const nodeResults = isObj(chunkOut?.nodeResults) ? chunkOut.nodeResults : null;
+      for (const memberId of chunkNodeOrder) {
+        if (!dispatchesByNode.has(memberId)) dispatchesByNode.set(memberId, []);
+        dispatchesByNode.get(memberId).push(d);
+        const mr = nodeResults && isObj(nodeResults[memberId]) ? nodeResults[memberId] : null;
+        const memberDone = mr ? (mr.status === 'completed' || mr.status === 'succeeded') : (d.status === 'succeeded');
+        if (memberDone && !completedMap.has(memberId)) {
+          completedMap.set(memberId, mr ? (mr.output ?? null) : (chunkOut?.finalOutput ?? chunkOut ?? null));
+        }
+      }
+    }
+  }
+
   // Also treat any node with a durably succeeded dispatch receipt as completed
   for (const [nId, list] of dispatchesByNode.entries()) {
-    const okDispatch = list.find((d) => d.status === 'succeeded' && isObj(d.receipt));
+    const okDispatch = list.find((d) => d.status === 'succeeded' && isObj(d.receipt) && d.envelope?.executionKind !== 'workflow_chunk');
     if (okDispatch && !completedMap.has(nId)) {
       const val =
         isObj(okDispatch.receipt.output) && Object.prototype.hasOwnProperty.call(okDispatch.receipt.output, 'value')
@@ -2369,28 +2391,34 @@ export function createDistributedWorkflowDispatcher({
       }),
     ];
 
-    for (const planNode of decomposition.readyNodes) {
-      const node = nodeById.get(planNode.nodeId);
+    const { chunks: coalescedChunks, unchunkedReadyNodes } = coalesceRemoteWorkflowChunks({
+      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile,
+    });
+    for (const chunk of coalescedChunks) {
+      const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
       const gravityDecision = await selectComputeViaGravity({
-        node,
-        workflow,
-        policy,
-        estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
+        node: { ...anchor, placement: { ...(anchor.placement || {}), targetClass: 'remote_device', workerId: chunk.workerId } },
+        workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
-
+      const built = buildChunkDispatchArtifacts({
+        chunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, nowMs,
+        helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
+      });
+      dispatches.push(built.dispatch);
+      outboxEvents.push(built.outboxEvent);
+    }
+    for (const planNode of unchunkedReadyNodes) {
+      const node = nodeById.get(planNode.nodeId);
+      const explicitWid = extractNodeTargetWorkerId(node);
+      const gravityDecision = await selectComputeViaGravity({
+        node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
+      });
       const selectedRes = gravityDecision?.selected || null;
-      const targetClass = selectedRes
-        ? mapGravityResourceToTargetClass(selectedRes)
-        : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass)
-            ? node.placement.targetClass
-            : 'remote_device');
-      const targetWorkerId =
-        selectedRes?.workerId ||
-        selectedRes?.metadata?.workerId ||
-        selectedRes?.resourceId ||
-        selectedRes?.id ||
-        node?.placement?.workerId ||
-        null;
+      const targetClass = explicitWid && isRemoteChunkEligibleNode(node) ? 'remote_device'
+        : selectedRes ? mapGravityResourceToTargetClass(selectedRes)
+        : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass) ? node.placement.targetClass : 'remote_device');
+      const targetWorkerId = (explicitWid && isRemoteChunkEligibleNode(node) ? explicitWid : null) ||
+        selectedRes?.workerId || selectedRes?.metadata?.workerId || selectedRes?.resourceId || selectedRes?.id || node?.placement?.workerId || null;
 
       const dispatchId = createDispatchId();
       const attempt = 1;
@@ -2431,7 +2459,7 @@ export function createDistributedWorkflowDispatcher({
         attempt,
         fenceToken: 1,
         timeoutMs: planNode.budgets.timeoutMs,
-        inputs: isObj(inputs) ? inputs : {},
+        inputs: { ...(isObj(inputs) ? inputs : {}), ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})), ...(mapEndpointToRemoteOp(node) ? { operation: mapEndpointToRemoteOp(node) } : {}) },
         nodeSpec: {
           kind: node.kind || 'capability_endpoint',
           capabilityCategory: node.capabilityCategory || node.category || 'stock',
@@ -2526,6 +2554,7 @@ export function createDistributedWorkflowDispatcher({
     return {
       admission,
       decomposition,
+      chunks: coalescedChunks,
       dispatches,
       outboxEvents,
     };
@@ -2822,10 +2851,28 @@ export function createDistributedWorkflowDispatcher({
       nowMs,
     });
 
-    for (const readyNode of decomposition.readyNodes) {
+    const { chunks: nextChunks, unchunkedReadyNodes: nextUnchunked } = coalesceRemoteWorkflowChunks({
+      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile,
+    });
+    for (const chunk of nextChunks) {
+      if (refreshedDispatches.some((d) => d.nodeId === chunk.chunkId && (d.status === 'pending' || d.status === 'accepted' || d.status === 'running' || d.status === 'succeeded'))) continue;
+      const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
+      const gravityDecision = await selectComputeViaGravity({
+        node: { ...anchor, placement: { ...(anchor.placement || {}), targetClass: 'remote_device', workerId: chunk.workerId } },
+        workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
+      });
+      const built = buildChunkDispatchArtifacts({
+        chunk, workflow, run, principal, inputs, rootFmrl: null, gravityDecision, nowMs,
+        helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
+      });
+      const created = await dispatchStore.createDispatch(db, built.dispatch, { nowMs });
+      const evtRes = await dispatchStore.enqueueOutboxEvent(db, built.outboxEvent, { nowMs });
+      unlockedDispatches.push(created);
+      emittedOutbox.push(evtRes.event);
+    }
+    for (const readyNode of nextUnchunked) {
       const node = nodeById.get(readyNode.nodeId);
       if (!node) continue;
-      // Avoid creating duplicate dispatch if already created above
       if (refreshedDispatches.some((d) => d.nodeId === node.id && (d.status === 'pending' || d.status === 'accepted' || d.status === 'running' || d.status === 'succeeded'))) {
         continue;
       }

@@ -48,6 +48,7 @@ export const PLACEMENT_MODES = Object.freeze([
 export const EXECUTION_KINDS = Object.freeze([
   'workflow_node',
   'sub_workflow',
+  'workflow_chunk',
 ]);
 
 export const PAYLOAD_MODES = Object.freeze([

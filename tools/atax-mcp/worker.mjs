@@ -1393,7 +1393,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
       }catch{return json({error:'Authorization server discovery failed'},502);}
     }
     if(url.pathname==='/api/remote'||url.pathname.startsWith('/api/remote/')||url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
-      return handleLocalWorkerRequest(req,env,fetcher,authenticate,jwksCache);
+      return handleLocalWorkerRequest(req,{...env,__workflowService:capabilityWorkflowService},fetcher,authenticate,jwksCache);
     }
     if(url.pathname==='/socket'){
       if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...safeHeaders,allow:'POST, OPTIONS'}});
