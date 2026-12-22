@@ -20,8 +20,9 @@
  * - Database-backed edge function compute (Supabase Edge Functions, Neon serverless
  *   edge compute, Firebase Functions, Turso Edge) is included in BOTH Ferna and
  *   Terra profiles for lightweight/trivial tasks and low-resource fallback.
- * - Preserves 3-day (72h / 4,320 min) Codespace deletion retention protection and
- *   7-day (168h) AND 2,000-PR-run FMRL pool retention lock.
+ * - GitHub Codespaces are categorically forbidden for deployment and general compute.
+ * - CircleCI, Semaphore, Buildkite, and AppVeyor are non-repository CI compute.
+ * - Database edge functions are lightweight-only fallback, never default workflow compute.
  * - Preserves weighted multi-account distribution and strict account isolation.
  *
  * Runtime-agnostic (Cloudflare Workers + Node + Browser).
@@ -62,17 +63,8 @@ export const GRAVITY_REPO_HOST_CI_PROVIDERS = Object.freeze([
   'gitea',
   'gitea_actions',
   'gitea_ci',
-  'circleci',
-  'buildkite',
-  'buildkite_cloud',
-  'buildkite_remote_agent',
-  'semaphore',
-  'semaphore_ci',
-  'appveyor',
-  'appveyor_ci',
   'azure_devops',
   'bitbucket_pipelines',
-  'external_ci',
   'fmrl_bridge',
   'fmrl_disposable_public_bridge',
 ]);
@@ -86,8 +78,13 @@ export const GRAVITY_CLOUD_SANDBOX_PROVIDERS = Object.freeze([
   'e2b',
   'snapdeploy',
   'modal',
-  'codespaces',
   'docker',
+]);
+
+export const GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS = Object.freeze(['codespaces', 'github_codespaces']);
+export const GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS = Object.freeze([
+  'circleci', 'buildkite', 'buildkite_cloud', 'buildkite_remote_agent',
+  'semaphore', 'semaphore_ci', 'appveyor', 'appveyor_ci',
 ]);
 
 /**
@@ -112,6 +109,7 @@ export const GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY = Object.freeze({
 
 export const GRAVITY_HARD_EXCLUSIONS = Object.freeze({
   forbidRepoHostCiForGeneralTechneCompute: true,
+  forbidCodespacesForAllComputeAndHosting: true,
   forbidFmrlAsGeneralRouter: true,
   requireExplicitUserApprovalForFmrlFallback: true,
   fenceFmrlToFurnaceLastResortOnly: true,
@@ -122,10 +120,6 @@ export const GRAVITY_HARD_EXCLUSIONS = Object.freeze({
 });
 
 export const GRAVITY_RETENTION_PROTECTIONS = Object.freeze({
-  codespaceMinDeleteAgeDays: 3,
-  codespaceMinDeleteAgeHours: 72,
-  codespaceMinDeleteAgeMinutes: 4320,
-  codespaceLifecycleStrategy: 'stop_after_work_delete_after_72h',
   fmrlPoolMinRetentionDays: 7,
   fmrlPoolMinRetentionHours: 168,
   fmrlPoolMinPrRunsBeforeDelete: 2000,
@@ -157,7 +151,6 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'e2b',
       'snapdeploy',
       'modal',
-      'codespaces',
       'docker',
       'supabase_edge_functions',
       'neon_edge_compute',
@@ -307,6 +300,16 @@ export function evaluateGravityHardExclusions({
   const approvedFmrl = userApprovedFmrlFallback === true || explicitUserApproval === true;
   const isAtaxRepo = String(repository || '').trim().toLowerCase() === 'dinilmusick/atax';
 
+  if (GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS.includes(normalizedProvider)) {
+    return {
+      allowed: false,
+      code: 'GRAVITY_HARD_EXCLUSION_CODESPACES',
+      reason: 'GitHub Codespaces is categorically forbidden for ATAX compute, deployment, Burrow runtime, and general application endpoint hosting.',
+      requiresExplicitUserApproval: false,
+      retentionPolicy: null,
+    };
+  }
+
   if (isGeneralTechneCompute && isRepoHostCiProvider(normalizedProvider)) {
     return {
       allowed: false,
@@ -409,7 +412,7 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Ferna Furnace profile loaded on Gravity Engine: CI/CD, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Codespaces, Docker), and low-resource database edge functions (Supabase, Neon, Firebase, Turso), with fenced last-resort FMRL.',
+      'Ferna Furnace profile loaded on Gravity Engine: eligible non-repository CI, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Docker), and explicitly lightweight database edge functions, with fenced last-resort FMRL.',
     hardExclusions: {
       customRules: [
         {
