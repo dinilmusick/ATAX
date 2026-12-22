@@ -1415,6 +1415,126 @@ export interface RemoteVolumeClient {
   delete(workerId: string, rootDir: string, relativePath: string): Promise<boolean>;
 }
 
+/**
+ * Bridges Hydra `LiveRemoteVolumeHydraAdapter` directly to online ATAX Remote
+ * workers over the existing `atax_local_worker_jobs` + Supabase Realtime channel.
+ * Requires zero new tables, zero inbound ports, and zero duplicate protocols.
+ */
+export function createLocalWorkerJobRemoteVolumeClient(options: {
+  workerStore: {
+    listWorkers(opts?: { includeDuplicates?: boolean }): Promise<Array<Record<string, any>>>;
+    submitJob(input: Record<string, any>): Promise<Record<string, any>>;
+    getJob(jobId: string, opts?: { reconcile?: boolean }): Promise<Record<string, any> | null>;
+  };
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}): RemoteVolumeClient {
+  const timeoutMs = Math.max(2_000, Number(options.timeoutMs ?? 20_000));
+  const pollIntervalMs = Math.max(100, Number(options.pollIntervalMs ?? 350));
+
+  async function runVolumeJob(workerId: string, payload: Record<string, unknown>): Promise<Record<string, any>> {
+    const queued = await options.workerStore.submitJob({
+      workerId,
+      repoName: '__atax_hydra_volume__',
+      repoUrl: 'https://atax.local/hydra-volume',
+      ref: 'main',
+      steps: [{ name: 'hydra-volume', cmd: 'true' }],
+      env: {
+        ATAX_HYDRA_VOLUME_OP: String(payload.operation || 'probe'),
+        ATAX_HYDRA_VOLUME_REQ: JSON.stringify(payload),
+      },
+    });
+    const jobId = String(queued.job_id || queued.jobId || '');
+    if (!jobId) {
+      throw new HydraAdapterError('Failed to enqueue Hydra remote volume job.', 'VOLUME_ENQUEUE_FAILED', { retryable: true, statusCode: 503 });
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      const job = await options.workerStore.getJob(jobId, { reconcile: true });
+      if (!job) continue;
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        throw new HydraAdapterError(
+          String(job.error || `Hydra remote volume job ${jobId} ${job.status}.`),
+          'REMOTE_VOLUME_ERROR',
+          { retryable: false, statusCode: 502 }
+        );
+      }
+      if (job.status === 'succeeded') {
+        const logs = Array.isArray(job.logs) ? job.logs : [];
+        const stdoutText = logs
+          .filter((l: any) => l?.stream === 'stdout' && typeof l?.text === 'string')
+          .map((l: any) => l.text)
+          .join('')
+          .trim();
+        const lastLine = stdoutText.split(/\r?\n/).filter(Boolean).pop() || '{}';
+        return JSON.parse(lastLine);
+      }
+    }
+    throw new HydraAdapterError(
+      `Timed out waiting for ATAX Remote worker "${workerId}" Hydra volume job ${jobId}.`,
+      'WORKER_TIMEOUT',
+      { retryable: true, statusCode: 504 }
+    );
+  }
+
+  return {
+    async listWorkers() {
+      const workers = await options.workerStore.listWorkers();
+      return workers
+        .filter((w) => Array.isArray(w.capabilities) && (w.capabilities.includes('hydra_volume') || w.capabilities.includes('storage_volume')))
+        .map((w) => ({
+          workerId: String(w.worker_id || ''),
+          displayName: String(w.hostname || w.worker_id || ''),
+          online: Boolean(w.online),
+          rootDir: String(w.workspace_root || w.metadata?.workspaceRoot || ''),
+          quotaTotalBytes: typeof w.metadata?.diskTotalBytes === 'number' ? w.metadata.diskTotalBytes : null,
+          quotaAvailableBytes: typeof w.metadata?.diskAvailableBytes === 'number' ? w.metadata.diskAvailableBytes : null,
+        }));
+    },
+    async probe(workerId, rootDir) {
+      const res = await runVolumeJob(workerId, { operation: 'probe', requestedRoot: rootDir });
+      return {
+        online: Boolean(res.online),
+        writable: Boolean(res.writable),
+        quotaTotalBytes: typeof res.quotaTotalBytes === 'number' ? res.quotaTotalBytes : null,
+        quotaAvailableBytes: typeof res.quotaAvailableBytes === 'number' ? res.quotaAvailableBytes : null,
+      };
+    },
+    async write(workerId, rootDir, relativePath, content) {
+      const checksum = await sha256Hex(content);
+      const res = await runVolumeJob(workerId, {
+        operation: 'write',
+        requestedRoot: rootDir,
+        relativePath,
+        contentBase64: bytesToBase64(content),
+        expectedSha256: checksum,
+      });
+      return {
+        sha256: String(res.sha256 || checksum),
+        sizeBytes: Number(res.sizeBytes ?? content.byteLength),
+      };
+    },
+    async read(workerId, rootDir, relativePath) {
+      const res = await runVolumeJob(workerId, {
+        operation: 'read',
+        requestedRoot: rootDir,
+        relativePath,
+      });
+      if (!res.found || typeof res.contentBase64 !== 'string') return null;
+      return { content: base64ToBytes(res.contentBase64) };
+    },
+    async delete(workerId, rootDir, relativePath) {
+      const res = await runVolumeJob(workerId, {
+        operation: 'delete',
+        requestedRoot: rootDir,
+        relativePath,
+      });
+      return Boolean(res.deleted);
+    },
+  };
+}
+
 export class LiveRemoteVolumeHydraAdapter implements HydraDiscoverableAdapter {
   readonly category: HydraCategory = 'physical';
   private readonly client?: RemoteVolumeClient;
