@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CAMERA_LAYER_DEPTHS,
+  MAX_CAMERA_ZOOM,
+  MIN_CAMERA_ZOOM,
+  accumulateScrollPan,
+  clampZoom,
+  computeBackdropOverscan,
+  computeNavigationState,
+  computePaginatedConstellationLayout,
+  computeParallaxLayerTransform,
+  computeZoomedNodeViewportPoint,
+  stepZoom,
+} from './constellationCamera';
+
+test('clampZoom and stepZoom stay within safe zoom bounds', () => {
+  assert.equal(clampZoom(0.1), MIN_CAMERA_ZOOM);
+  assert.equal(clampZoom(99), MAX_CAMERA_ZOOM);
+  assert.equal(clampZoom(Number.NaN), 1.0);
+  assert.ok(stepZoom(1.0, 1) > 1.0);
+  assert.ok(stepZoom(1.0, -1) < 1.0);
+  assert.equal(stepZoom(MAX_CAMERA_ZOOM, 1), MAX_CAMERA_ZOOM);
+  assert.equal(stepZoom(MIN_CAMERA_ZOOM, -1), MIN_CAMERA_ZOOM);
+});
+
+test('computeNavigationState shows arrows strictly based on available left/right constellations', () => {
+  const empty = computeNavigationState(0, 0);
+  assert.equal(empty.hasPrev, false);
+  assert.equal(empty.hasNext, false);
+
+  const single = computeNavigationState(0, 1);
+  assert.equal(single.hasPrev, false);
+  assert.equal(single.hasNext, false);
+
+  const first = computeNavigationState(0, 3);
+  assert.equal(first.hasPrev, false);
+  assert.equal(first.hasNext, true);
+  assert.equal(first.nextIndex, 1);
+
+  const middle = computeNavigationState(1, 3);
+  assert.equal(middle.hasPrev, true);
+  assert.equal(middle.hasNext, true);
+  assert.equal(middle.prevIndex, 0);
+  assert.equal(middle.nextIndex, 2);
+
+  const last = computeNavigationState(2, 3);
+  assert.equal(last.hasPrev, true);
+  assert.equal(last.hasNext, false);
+  assert.equal(last.prevIndex, 1);
+});
+
+test('parallax transforms increase displacement and zoom scale for nearer layers', () => {
+  const backdrop = computeParallaxLayerTransform(1, 1.4, 1200, CAMERA_LAYER_DEPTHS.backdrop);
+  const far = computeParallaxLayerTransform(1, 1.4, 1200, CAMERA_LAYER_DEPTHS.farStars);
+  const mid = computeParallaxLayerTransform(1, 1.4, 1200, CAMERA_LAYER_DEPTHS.midStars);
+  const near = computeParallaxLayerTransform(1, 1.4, 1200, CAMERA_LAYER_DEPTHS.nearStars);
+  const stage = computeParallaxLayerTransform(1, 1.4, 1200, CAMERA_LAYER_DEPTHS.stage);
+
+  assert.ok(Math.abs(backdrop.translateX) < Math.abs(far.translateX));
+  assert.ok(Math.abs(far.translateX) < Math.abs(mid.translateX));
+  assert.ok(Math.abs(mid.translateX) < Math.abs(near.translateX));
+  assert.ok(Math.abs(near.translateX) < Math.abs(stage.translateX));
+
+  assert.ok(backdrop.scale < far.scale);
+  assert.ok(far.scale < mid.scale);
+  assert.ok(mid.scale < near.scale);
+  assert.ok(near.scale < stage.scale);
+});
+
+test('computeBackdropOverscan covers full pan range and zoom-out margins', () => {
+  const overscan = computeBackdropOverscan(4, 1200, CAMERA_LAYER_DEPTHS.backdrop.pan);
+  assert.ok(overscan.leftPx < 0);
+  assert.ok(overscan.topPx < 0);
+  assert.ok(overscan.widthPx > 1200 + 3 * 1200 * CAMERA_LAYER_DEPTHS.backdrop.pan);
+});
+
+test('accumulateScrollPan triggers single-step paging cleanly on wheel deltas', () => {
+  const partial = accumulateScrollPan(0, 0, 20, 44);
+  assert.equal(partial.step, 0);
+  assert.equal(partial.remainder, 20);
+
+  const next = accumulateScrollPan(partial.remainder, 0, 30, 44);
+  assert.equal(next.step, 1);
+  assert.equal(next.remainder, 0);
+
+  const prev = accumulateScrollPan(0, -60, 0, 44);
+  assert.equal(prev.step, -1);
+  assert.equal(prev.remainder, 0);
+});
+
+test('paginated layout isolates Working Brains and Long-Term Brains onto separate pages', () => {
+  const layout = computePaginatedConstellationLayout(
+    [
+      {
+        id: 'working-brains',
+        label: 'Working Brains (5)',
+        motif: 'brain',
+        tone: 'primary',
+        hasAddSlot: true,
+        items: Array.from({ length: 5 }, (_, i) => ({ id: `wb-${i}`, label: `WB ${i}` })),
+      },
+      {
+        id: 'system-brains',
+        label: 'Long-Term Brains',
+        motif: 'system-brain',
+        tone: 'secondary',
+        hasAddSlot: true,
+        items: [{ id: 'primary', label: 'Primary Brain' }],
+      },
+    ],
+    { width: 1200 },
+  );
+
+  assert.equal(layout.totalPages, 2);
+  assert.equal(layout.pages.length, 2);
+  assert.equal(layout.pages[0].id, 'working-brains');
+  assert.equal(layout.pages[1].id, 'system-brains');
+  assert.equal(layout.pages[0].nodes.length, 5);
+  assert.equal(layout.pages[1].nodes.length, 1);
+
+  for (const page of layout.pages) {
+    assert.ok(page.orbitalRings.length >= 2);
+    for (const node of page.nodes) {
+      assert.ok(node.x >= 80 && node.x <= layout.pageWidth - 80);
+      assert.ok(node.y >= 70 && node.y <= layout.pageHeight - 100);
+      assert.ok(node.ringDurationSec > 0);
+      assert.ok(node.glowDurationSec > 0);
+      assert.ok(node.spinDurationSec >= 15 && node.spinDurationSec <= 30);
+      assert.ok(node.spinDirection === 'cw' || node.spinDirection === 'ccw');
+    }
+  }
+
+  assert.ok(layout.farStars.length >= 40);
+  assert.ok(layout.midStars.length >= 30);
+  assert.ok(layout.nearStars.length >= 16);
+  const starVariants = new Set(layout.farStars.map((s) => s.animVariant));
+  assert.ok(starVariants.size >= 2, 'stars should use varied random-seeded animation variants');
+  const uniqueDurations = new Set(layout.farStars.map((s) => s.twinkleDurationSec));
+  assert.ok(uniqueDurations.size >= 8, 'stars should have individual twinkle durations');
+  assert.ok(layout.nebulaClouds.length >= 4);
+  assert.ok(layout.shootingStars.length >= 4);
+
+  const fsLayout = computePaginatedConstellationLayout(
+    [{ id: 'working', label: 'Working Brains', items: [{ id: 'a', label: 'A' }] }],
+    { width: 1440, height: 900, fullScreen: true },
+  );
+  assert.equal(fsLayout.pageWidth, 1440);
+  assert.equal(fsLayout.pageHeight, 900);
+});
+
+test('computeZoomedNodeViewportPoint scales around the page center', () => {
+  const unzoomed = computeZoomedNodeViewportPoint(700, 260, 1200, 500, 1.0, 0.46);
+  assert.equal(unzoomed.x, 700);
+  assert.equal(unzoomed.y, 260);
+
+  const zoomed = computeZoomedNodeViewportPoint(700, 260, 1200, 500, 1.5, 0.46);
+  assert.equal(zoomed.x, 750);
+  assert.equal(zoomed.y, 275);
+});

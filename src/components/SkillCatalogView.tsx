@@ -32,6 +32,8 @@ import { SpriteIcon } from './SpriteIcon';
 import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
 import { Button } from './ui/Button';
 import { TextInput } from './ui/Surface';
+import { ConstellationTileGrid, type ConstellationMenuGroup } from './ConstellationTileGrid';
+import { shortConstellationLabel } from '../utils/constellationLayout';
 
 function defaultPackForCapabilityKind(kind: CapabilityVisualKind): string {
   switch (kind) {
@@ -120,11 +122,12 @@ function CapabilityTileGlyph({
 interface SkillCatalogViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
 }
 
 type CatalogFilter = 'all' | 'with-endpoints' | 'definition-only';
 
-export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCatalogViewProps) {
+export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 114 }: SkillCatalogViewProps) {
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -219,74 +222,130 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
     { key: 'definition-only', label: 'Definition Only', count: filterCounts['definition-only'] },
   ];
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--atax-theme-grid)] pb-4">
-        <h2 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
-          Capabilities
-        </h2>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search className="w-4 h-4 text-[var(--atax-theme-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <TextInput
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search capabilities & endpoints..."
-              aria-label="Search capabilities"
-              className="w-64 sm:w-72 bg-[var(--atax-theme-canvas-panel)] atax-text-body pl-9 pr-8"
-            />
-            {query && (
-              <div className="absolute right-1 top-1/2 -translate-y-1/2">
-                <IconButton
-                  label="Clear Capability Search"
-                  variant="ghost"
-                  size="iconSm"
-                  themeSurface={false}
-                  onClick={() => setQuery('')}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </IconButton>
-              </div>
-            )}
+  const headerOverlayControls = (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {filterChips.map((chip) => (
+        <Button
+          key={chip.key}
+          variant="tab"
+          size="sm"
+          role="tab"
+          active={catalogFilter === chip.key}
+          aria-selected={catalogFilter === chip.key}
+          onClick={() => setCatalogFilter(chip.key)}
+          className="gap-1 atax-text-mono backdrop-blur-md bg-[#070d1d]/55"
+        >
+          <span>{chip.label}</span>
+          <span className="text-[10px] opacity-80">({chip.count})</span>
+        </Button>
+      ))}
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <TextInput
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search capabilities..."
+          aria-label="Search capabilities"
+          className="h-7 w-48 sm:w-56 bg-[#070d1d]/60 backdrop-blur-md text-xs pl-8 pr-7 border-white/15"
+        />
+        {query && (
+          <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
+            <IconButton
+              label="Clear Capability Search"
+              variant="ghost"
+              size="iconSm"
+              themeSurface={false}
+              onClick={() => setQuery('')}
+            >
+              <X className="w-3 h-3" />
+            </IconButton>
           </div>
-
-          <Button
-            variant="softAccent"
-            size="icon"
-            aria-label="Add Capability"
-            title="Add Capability"
-            onClick={() => setCreating(true)}
-          >
-            <Plus className="w-4 h-4" />
-          </Button>
-        </div>
+        )}
       </div>
+    </div>
+  );
 
-      {/* Endpoint-First Filter Strip */}
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Capability filters">
-        {filterChips.map((chip) => (
-          <Button
-            key={chip.key}
-            variant="tab"
-            size="md"
-            role="tab"
-            active={catalogFilter === chip.key}
-            aria-selected={catalogFilter === chip.key}
-            onClick={() => setCatalogFilter(chip.key)}
-            className="gap-1.5 atax-text-mono"
-          >
-            <span>{chip.label}</span>
-            <span className="text-[10px] opacity-80">({chip.count})</span>
-          </Button>
-        ))}
-      </div>
+  return (
+    <div className="relative h-full w-full">
+      <ConstellationTileGrid
+        fullScreen
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        ariaLabel="Capabilities Constellation Menu"
+        canvasTitle="Capabilities"
+        canvasSubtitle="Hover any star or leaf for endpoint counts · Double-click empty sky to add"
+        canvasTestId="capabilities-constellation-canvas"
+        headerActions={headerOverlayControls}
+        emptyText={
+          loading && capabilities.length === 0
+            ? 'Loading capabilities...'
+            : 'No capabilities match the active filter.'
+        }
+        onAdd={() => setCreating(true)}
+        addLabel="New Capability"
+        groups={(() => {
+            const kindLabels: Record<CapabilityVisualKind, string> = {
+              mcp: 'MCP Servers',
+              api: 'APIs & Services',
+              scripts: 'Scripts & Automation',
+              repo: 'Repositories',
+              skills: 'Skills & Guides',
+              workflow: 'Workflows',
+              general: 'General Capabilities',
+            };
+            const map = new Map<string, ConstellationMenuGroup>();
+            for (const cap of filteredCapabilities) {
+              const kind = inferCapabilityVisualKind(cap);
+              const actionCount = getActionEndpoints(cap).length;
+              let group = map.get(kind);
+              if (!group) {
+                group = {
+                  id: `cap-${kind}`,
+                  label: kindLabels[kind] || kind.toUpperCase(),
+                  motif: kind === 'mcp' ? 'orbit' : kind === 'scripts' ? 'flow' : 'cluster',
+                  tone:
+                    kind === 'mcp'
+                      ? 'primary'
+                      : kind === 'api'
+                        ? 'secondary'
+                        : 'accent',
+                  items: [],
+                };
+                map.set(kind, group);
+              }
+              group.items.push({
+                id: cap.id,
+                title: cap.name,
+                shortLabel: shortConstellationLabel(cap.name, 14),
+                subtitle: kindLabels[kind] || kind.toUpperCase(),
+                description: cap.description || `${actionCount} action ${actionCount === 1 ? 'endpoint' : 'endpoints'} registered.`,
+                statusLabel: cap.status === 'disabled' ? 'Disabled' : cap.status === 'deprecated' ? 'Deprecated' : undefined,
+                meta: `${actionCount} ${actionCount === 1 ? 'endpoint' : 'endpoints'} · ${cap.slug}`,
+                icon: (
+                  <div className="w-7 h-7 flex items-center justify-center overflow-hidden">
+                    <CapabilityTileGlyph cap={cap} iconPrefs={iconPrefs} />
+                  </div>
+                ),
+                ariaLabel: `${cap.name}, ${actionCount} endpoints`,
+                dataAttributes: { 'data-capability-tile': cap.slug },
+                onDoubleClick: () => setEditingCapability(cap),
+              });
+            }
+            const result = [...map.values()];
+            if (result.length > 0) {
+              result[0].onAdd = () => setCreating(true);
+              result[0].addLabel = 'New Capability';
+            }
+            return result;
+          })()}
+        />
 
       {error && (
         <div
+          data-constellation-overlay="true"
           role="alert"
-          className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-4 py-3 rounded-sm flex items-center justify-between gap-3 text-xs text-[var(--atax-theme-text)]"
+          className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(780px,calc(100vw-32px))] border border-[var(--atax-theme-accent)] bg-[#091224]/88 backdrop-blur-md px-4 py-2.5 rounded-md flex items-center justify-between gap-3 text-xs text-[var(--atax-theme-text)]"
+          style={{ top: `${overlayTopOffsetPx + 50}px` }}
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0 mt-0.5" />
@@ -306,87 +365,32 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         </div>
       )}
 
-      {loading && capabilities.length === 0 ? (
-        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-12 flex items-center justify-center gap-3 text-xs font-mono text-[var(--atax-theme-text)] rounded-sm">
+      {loading && capabilities.length === 0 && (
+        <div
+          data-constellation-overlay="true"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex items-center gap-2.5 rounded-md border border-white/15 bg-[#091224]/80 backdrop-blur-md px-5 py-3 text-xs font-mono text-[var(--atax-theme-text)]"
+        >
           <Loader2 className="w-4 h-4 animate-spin text-[var(--atax-theme-accent)]" />
           <span>Loading capabilities...</span>
         </div>
-      ) : filteredCapabilities.length === 0 ? (
-        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-10 flex items-center justify-center gap-2 rounded-sm">
-          {(query || catalogFilter !== 'all') && (
-            <Button
-              variant="secondary"
-              size="icon"
-              themeSurface={false}
-              aria-label="Reset filters"
-              title="Reset Filters"
-              onClick={() => {
-                setQuery('');
-                setCatalogFilter('all');
-              }}
-            >
-              <RotateCcw className="w-4 h-4" />
-            </Button>
-          )}
-          <Button
-            variant="softAccent"
-            size="icon"
-            themeSurface={false}
-            aria-label="Add Capability"
-            title="Add Capability"
-            onClick={() => setCreating(true)}
-          >
-            <Plus className="w-4 h-4" />
-          </Button>
-        </div>
-      ) : (
-        <div
-          role="grid"
-          aria-label="Capability tiles"
-          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5"
-        >
-          {filteredCapabilities.map((cap) => {
-            const actionCount = getActionEndpoints(cap).length;
-            const titleLayout = computeNodeTitleLayout({
-              title: cap.name,
-              widthPx: 86,
-              heightPx: 92,
-              compact: true,
-            });
-            return (
-              <Button
-                key={cap.id}
-                variant="tile"
-                size="none"
-                data-capability-tile={cap.slug}
-                title={`${cap.name} (${actionCount} ${actionCount === 1 ? 'endpoint' : 'endpoints'}) — Double-click to inspect & edit`}
-                onDoubleClick={() => setEditingCapability(cap)}
-                className="h-[108px] px-2.5 py-2 flex-row items-center justify-start"
-              >
-                <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
-                  <CapabilityTileGlyph cap={cap} iconPrefs={iconPrefs} />
-                </div>
-                <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
-                  <span
-                    className="atax-text-node-title w-full text-center"
-                    style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', titleLayout)}
-                  >
-                    {cap.name}
-                  </span>
-                </div>
-              </Button>
-            );
-          })}
+      )}
 
+      {!loading && filteredCapabilities.length === 0 && (query || catalogFilter !== 'all') && (
+        <div
+          data-constellation-overlay="true"
+          className="fixed left-1/2 top-[56%] -translate-x-1/2 z-30 flex items-center gap-2"
+        >
           <Button
-            variant="tile"
-            size="none"
-            onClick={() => setCreating(true)}
-            aria-label="New Capability"
-            title="New Capability"
-            className="h-[108px] px-3 py-2.5 border-dashed items-center justify-center text-[var(--atax-theme-accent)]"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setQuery('');
+              setCatalogFilter('all');
+            }}
+            className="gap-1.5 backdrop-blur-md bg-[#070d1d]/70 border-white/15 font-mono text-xs uppercase"
           >
-            <Plus className="w-7 h-7" />
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Filters
           </Button>
         </div>
       )}

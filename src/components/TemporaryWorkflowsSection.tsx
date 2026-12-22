@@ -5,6 +5,8 @@ import { Button } from './ui/Button';
 import { Surface } from './ui/Surface';
 import { StatusLed } from './StatusLed';
 import type { TemporaryWorkflowSummary } from '../types/substrate';
+import { ConstellationTileGrid } from './ConstellationTileGrid';
+import { shortConstellationLabel } from '../utils/constellationLayout';
 
 interface TemporaryWorkflowsSectionProps {
   refreshTick?: number;
@@ -55,43 +57,42 @@ export function TemporaryWorkflowsSection({
           </div>
         </Surface>
       ) : (
-        <Surface variant="section" className="border-[var(--atax-theme-grid)] p-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-            {temporaryWorkflows.map((twf) => (
-              <button
-                key={twf.id}
-                type="button"
-                onClick={() => {
+        <ConstellationTileGrid
+          compact
+          showThemeSwitcher={false}
+          ariaLabel="Temporary Workflows Constellation Menu"
+          selectedItemId={selectedTempWorkflow?.id ?? null}
+          hoverHint="Hover for status · Click to inspect runs"
+          groups={[
+            {
+              id: 'temporary-workflows',
+              label: `Temporary Workflows (${temporaryWorkflows.length})`,
+              subtitle: '24h execution ledger',
+              motif: 'flow',
+              tone: 'accent',
+              items: temporaryWorkflows.map((twf) => ({
+                id: twf.id,
+                title: twf.name || twf.id,
+                shortLabel: shortConstellationLabel(twf.name || twf.id, 14),
+                subtitle: `Revision ${twf.revision}`,
+                description: `Status: ${twf.status} · Updated ${new Date(twf.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+                statusLabel: twf.status,
+                meta: `${twf.runs?.length ?? 0} run${(twf.runs?.length ?? 0) === 1 ? '' : 's'}`,
+                icon: <Clock className="w-5 h-5" aria-hidden="true" />,
+                selected: selectedTempWorkflow?.id === twf.id,
+                ariaLabel: `Inspect temporary workflow ${twf.name || twf.id}`,
+                onClick: () => {
                   setSelectedTempWorkflow(twf);
                   setInspectedCheckpoint(null);
-                }}
-                aria-label={`Inspect temporary workflow ${twf.name || twf.id}`}
-                className={`relative h-[108px] rounded-xs border p-2.5 text-left flex flex-col justify-between transition-colors cursor-pointer bg-[var(--atax-theme-canvas-panel-strong)] ${
-                  selectedTempWorkflow?.id === twf.id
-                    ? 'border-[var(--atax-theme-accent)]'
-                    : 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] truncate">
-                    {twf.id}
-                  </span>
-                  <StatusLed status={twf.status} size="sm" testId={`temp-wf-led-${twf.id}`} />
-                </div>
-                <div className="atax-text-node-title font-semibold text-xs text-[var(--atax-theme-node-text)] line-clamp-2">
-                  {twf.name || twf.id}
-                </div>
-                <div className="flex items-center justify-between text-[10px] text-[var(--atax-theme-text-muted)]">
-                  <span>rev {twf.revision}</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="w-2.5 h-2.5" aria-hidden="true" />
-                    {new Date(twf.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
-              </button>
-            ))}
-          </div>
-        </Surface>
+                },
+                onDoubleClick: () => {
+                  setSelectedTempWorkflow(twf);
+                  setInspectedCheckpoint(null);
+                },
+              })),
+            },
+          ]}
+        />
       )}
 
       {selectedTempWorkflow && (

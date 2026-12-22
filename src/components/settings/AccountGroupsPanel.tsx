@@ -10,6 +10,9 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { SelectInput, Surface, TextInput } from '../ui/Surface';
+import { ConstellationTileGrid, type ConstellationMenuGroup } from '../ConstellationTileGrid';
+import { ServiceBrandIcon } from '../ServiceBrandIcon';
+import { shortConstellationLabel } from '../../utils/constellationLayout';
 
 interface ServiceConnectionItem {
   connectionId: string;
@@ -258,35 +261,46 @@ export function AccountGroupsPanel() {
         </Button>
       </form>
 
-      {/* Group-First Tiles Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 mb-4">
-        {groups.map((g) => (
-          <div
-            key={g.groupId}
-            onClick={() => setSelectedGroupId(g.groupId)}
-            className={`p-3 rounded-xs border cursor-pointer transition-colors ${
-              selectedGroupId === g.groupId
-                ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/10'
-                : 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]/50'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-xs font-bold truncate">{g.displayName}</span>
-              <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs bg-black/30">
-                {g.primaryProvider}
-              </span>
-            </div>
-            <div className="text-[11px] text-[var(--atax-theme-text-muted)] mt-1 flex items-center justify-between">
-              <span>{g.services.length} connected service{g.services.length === 1 ? '' : 's'}</span>
-              <span>{g.identityVerified ? 'Verified subject' : 'Manual group'}</span>
-            </div>
-          </div>
-        ))}
-        {groups.length === 0 && (
-          <div className="col-span-full text-xs text-[var(--atax-theme-text-muted)] py-2">
-            No account groups yet. Create a group above or onboard a Google/Meta service below.
-          </div>
-        )}
+      {/* Group-First Constellation Menu */}
+      <div className="mb-4">
+        <ConstellationTileGrid
+          compact
+          showThemeSwitcher={false}
+          ariaLabel="Account Groups Constellation Menu"
+          emptyText="No account groups yet. Create a group above or onboard a Google/Meta service below."
+          selectedItemId={selectedGroupId}
+          hoverHint="Hover for details · Click to inspect services"
+          groups={(() => {
+            const byProvider = new Map<string, ConstellationMenuGroup>();
+            for (const g of groups) {
+              const key = g.primaryProvider;
+              let cluster = byProvider.get(key);
+              if (!cluster) {
+                cluster = {
+                  id: `acct-group-${key}`,
+                  label: `${key.toUpperCase()} Groups`,
+                  motif: 'cluster',
+                  tone: key === 'meta' ? 'accent' : key === 'github' ? 'secondary' : 'primary',
+                  items: [],
+                };
+                byProvider.set(key, cluster);
+              }
+              cluster.items.push({
+                id: g.groupId,
+                title: g.displayName,
+                shortLabel: shortConstellationLabel(g.displayName, 14),
+                subtitle: `${g.primaryProvider.toUpperCase()} Group`,
+                description: `${g.services.length} connected service${g.services.length === 1 ? '' : 's'} · ${g.identityVerified ? 'Verified subject' : 'Manual group'}`,
+                statusLabel: g.identityVerified ? 'Verified' : 'Manual',
+                icon: <ServiceBrandIcon providerId={g.primaryProvider} className="w-5 h-5" />,
+                selected: selectedGroupId === g.groupId,
+                onClick: () => setSelectedGroupId(g.groupId),
+                onDoubleClick: () => setSelectedGroupId(g.groupId),
+              });
+            }
+            return [...byProvider.values()];
+          })()}
+        />
       </div>
 
       {/* Selected Group Details & Service Tiles */}

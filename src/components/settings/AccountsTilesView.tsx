@@ -18,11 +18,12 @@ import {
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../../utils/nodeTypography';
-import { ConstellationTile, ConstellationTileGrid } from '../ConstellationTileGrid';
+import { ConstellationTileGrid, type ConstellationMenuGroup } from '../ConstellationTileGrid';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
 import { Button } from '../ui/Button';
 import { SelectInput, Surface, TextInput } from '../ui/Surface';
 import { AccountGroupsPanel } from './AccountGroupsPanel';
+import { shortConstellationLabel } from '../../utils/constellationLayout';
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -200,24 +201,21 @@ export function AccountsTilesView({
         </div>
       )}
 
-      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
-        <ConstellationTileGrid
-          items={orderedAccounts}
-          onReorder={setTileOrder}
-          ariaLabel="Created account tiles"
-          constellationForItem={(item) => {
-            const provider = PROVIDER_CATALOG.find((entry) => entry.id === item.accountRecord.provider);
-            return { id: item.accountRecord.provider, label: provider?.label || item.accountRecord.provider };
-          }}
-          gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
-          renderTile={(item) => {
+      <ConstellationTileGrid
+        ariaLabel="Accounts Constellation Menu"
+        canvasTitle="Connected Accounts"
+        canvasSubtitle="Hover any node for status & metadata · Double-click to inspect or edit credentials"
+        canvasTestId="accounts-constellation-canvas"
+        selectedItemId={selectedAccountId}
+        emptyText="No accounts connected yet. Use the + node to add your first provider credential."
+        onReorder={setTileOrder}
+        groups={(() => {
+          const map = new Map<string, ConstellationMenuGroup>();
+          orderedAccounts.forEach((item, idx) => {
             const acct = item.accountRecord;
             const entry = PROVIDER_CATALOG.find((p) => p.id === acct.provider);
             const testRes = testResults[item.id];
             const probeOk = testRes ? testRes.ok : acct.lastProbeOk;
-
-            const tileTone = 'text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]';
-
             const statusText = !acct.enabled
               ? 'Disabled'
               : probeOk === true
@@ -225,90 +223,76 @@ export function AccountsTilesView({
                 : probeOk === false
                   ? 'Check Failed'
                   : 'Active';
-
-            const statusColor = !acct.enabled
-              ? 'text-[var(--atax-theme-text-muted)]'
+            const statusTone = !acct.enabled
+              ? 'muted'
               : probeOk === true
-                ? 'text-[#3E8E64]'
+                ? 'ok'
                 : probeOk === false
-                  ? 'text-[#B55454]'
-                  : 'text-[var(--atax-theme-accent)]';
-
-            const StatusIcon = !acct.enabled
-              ? ShieldOff
-              : probeOk === true
-                ? ShieldCheck
-                : probeOk === false
-                  ? AlertCircle
-                  : KeyRound;
-
-            const aliasLayout = computeNodeTitleLayout({
-              title: acct.alias,
-              widthPx: 88,
-              heightPx: 68,
-              compact: true,
+                  ? 'error'
+                  : 'warn';
+            const providerLabel = entry?.label || acct.provider;
+            let group = map.get(acct.provider);
+            if (!group) {
+              group = {
+                id: acct.provider,
+                label: providerLabel,
+                subtitle: `${entry?.category || 'Provider'} Constellation`,
+                motif: idx % 2 === 0 ? 'cluster' : 'orbit',
+                tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
+                items: [],
+              };
+              map.set(acct.provider, group);
+            }
+            group.items.push({
+              id: item.id,
+              title: `${providerLabel} (${acct.alias})`,
+              shortLabel: shortConstellationLabel(acct.alias, 14),
+              subtitle: providerLabel,
+              description: acct.accountId
+                ? `Account ID: ${acct.accountId}`
+                : `${providerLabel} credential bound under alias ${acct.alias}.`,
+              statusLabel: statusText,
+              statusTone,
+              meta: acct.enabled ? 'Enabled in router' : 'Disabled',
+              icon: (
+                <ServiceBrandIcon
+                  providerId={acct.provider}
+                  className="w-6 h-6 shrink-0"
+                />
+              ),
+              selected: selectedAccountId === item.id,
+              ariaLabel: `${providerLabel} account ${acct.alias}, ${statusText}`,
+              dataAttributes: {
+                'data-account-tile': item.id,
+                'data-account-provider': acct.provider,
+              },
+              onClick: () => setSelectedAccountId(item.id),
+              onDoubleClick: () => {
+                if (entry) onInspectAccount(entry, acct);
+              },
             });
-
-            return (
-              <ConstellationTile
-                key={item.id}
-                id={item.id}
-                dataAttributes={{
-                  'data-account-tile': item.id,
-                  'data-account-provider': acct.provider,
-                }}
-                selected={selectedAccountId === item.id}
-                onClick={() => setSelectedAccountId(item.id)}
-                onDoubleClick={() => {
-                  if (entry) onInspectAccount(entry, acct);
-                }}
-                title={`${entry?.label || acct.provider} (${acct.alias}) — ${statusText}`}
-                ariaLabel={`${entry?.label || acct.provider} account ${acct.alias}, ${statusText}`}
-                className={tileTone}
-                header={
-                  <>
-                    <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
-                      {entry?.label || acct.provider}
-                    </span>
-                    <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${statusColor}`} aria-hidden="true" />
-                  </>
-                }
-                body={
-                  <div className="w-full h-full flex flex-row items-center">
-                    <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
-                      <ServiceBrandIcon
-                        providerId={acct.provider}
-                        className="w-9 h-9 text-[var(--atax-theme-node-text)] shrink-0"
-                      />
-                    </div>
-                    <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
-                      <span
-                        className="font-mono w-full text-center"
-                        style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', aliasLayout)}
-                      >
-                        {acct.alias}
-                      </span>
-                    </div>
-                  </div>
-                }
-              />
-            );
-          }}
-          trailingSlot={
-            <Button
-              variant="tile"
-              size="tile"
-              data-add-account-tile="true"
-              onClick={openCreateDialog}
-              aria-label="Add Account"
-              title="Add Account"
-              className="p-3 border-dashed text-[var(--atax-theme-accent)] items-center justify-center"
-            >
-              <Plus className="w-7 h-7" />
-            </Button>
+          });
+          const result = [...map.values()];
+          if (result.length > 0) {
+            result[0].onAdd = openCreateDialog;
+            result[0].addLabel = 'Add Account';
+            result[0].addDataAttributes = { 'data-add-account-tile': 'true' };
+          } else {
+            result.push({
+              id: 'accounts-root',
+              label: 'Accounts',
+              subtitle: 'Add a provider account to begin',
+              motif: 'cluster',
+              tone: 'primary',
+              items: [],
+              onAdd: openCreateDialog,
+              addLabel: 'Add Account',
+              addDataAttributes: { 'data-add-account-tile': 'true' },
+            });
           }
-        />
-      </section>
+          return result;
+        })()}
+      />
 
       {dialogOpen && (
         <div

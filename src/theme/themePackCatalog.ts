@@ -484,7 +484,7 @@ export const CURATED_THEME_PACKS: Record<string, CuratedThemePackDefinition> = {
   aurelkeep: {
     id: 'aurelkeep',
     label: 'AURELKEEP',
-    description: 'Pastel fortress stone, muted cool slate ink and desaturated warm sand',
+    description: 'Cosmic starfield constellation menus, deep nebula stone, and luminous star badges',
     fontPack: CANONICAL_FONT_PACKS.aurelkeep,
     tokens: {
       dark: AURELKEEP_DARK,
@@ -494,7 +494,7 @@ export const CURATED_THEME_PACKS: Record<string, CuratedThemePackDefinition> = {
   hexcraft: {
     id: 'hexcraft',
     label: 'HEXCRAFT',
-    description: 'Pastel slate-charcoal, muted copper mist and complementary cool ink',
+    description: 'Obsidian ember copper-nebula menus with beveled hexagonal runestones and cool ink',
     fontPack: CANONICAL_FONT_PACKS.hexcraft,
     tokens: {
       dark: HEXCRAFT_DARK,
@@ -504,7 +504,7 @@ export const CURATED_THEME_PACKS: Record<string, CuratedThemePackDefinition> = {
   'verdant-grove': {
     id: 'verdant-grove',
     label: 'Verdant Grove',
-    description: 'Botanical obsidian & muted sage moss with Fraunces, Inter, JetBrains Mono and Lucide icons',
+    description: 'Forest floor menus rendered as fallen maple, oak, ginkgo, and birch leaves over moss',
     fontPack: CANONICAL_FONT_PACKS['verdant-grove'],
     tokens: {
       dark: VERDANT_GROVE_DARK,
@@ -514,7 +514,7 @@ export const CURATED_THEME_PACKS: Record<string, CuratedThemePackDefinition> = {
   'nordic-fjord': {
     id: 'nordic-fjord',
     label: 'Nordic Fjord',
-    description: 'Glacial slate & aurora mist with Space Grotesk, IBM Plex Sans, Fira Code and Tabler icons',
+    description: 'Arctic aurora night-sky menus with faceted crystalline star nodes',
     fontPack: CANONICAL_FONT_PACKS['nordic-fjord'],
     tokens: {
       dark: NORDIC_FJORD_DARK,

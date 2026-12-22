@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Gauge, RefreshCw, Save, X } from 'lucide-react';
 import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
-import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
+import { ConstellationTileGrid, type ConstellationMenuGroup } from './ConstellationTileGrid';
 import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
 import { Button } from './ui/Button';
 import { Surface } from './ui/Surface';
+import { shortConstellationLabel } from '../utils/constellationLayout';
 
 type IntelligenceDimension = 'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution';
 const DIMENSIONS: Array<{ key:IntelligenceDimension; label:string; short:string }> = [
@@ -18,6 +19,7 @@ const DIMENSIONS: Array<{ key:IntelligenceDimension; label:string; short:string 
 interface IntelligenceRouterViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
 }
 
 function modelTileId(model: IntelligenceRouterModelRecord) {
@@ -91,7 +93,7 @@ function fingerprint(model: IntelligenceRouterModelRecord) {
   return DIMENSIONS.map(d => `${d.short} ${Math.round(Number(model.dimensions?.[d.key] ?? 0))}`).join(' · ');
 }
 
-export function IntelligenceRouterView({ refreshTick, onLoadingChange }: IntelligenceRouterViewProps) {
+export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTopOffsetPx = 114 }: IntelligenceRouterViewProps) {
   const [data,setData] = useState<IntelligenceModelsSubstrateResponse|null>(null);
   const [error,setError] = useState<string|null>(null);
   const [selected,setSelected] = useState<IntelligenceRouterModelRecord|null>(null);
@@ -215,113 +217,142 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
   };
 
   return (
-    <div className="space-y-5 pb-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="atax-text-h1 text-[var(--atax-theme-node-text)]">Intelligence Router</h1>
-          <p className="mt-1 max-w-3xl text-xs text-[var(--atax-theme-text-muted)]">
-            Live model catalog with five numeric work-routing dimensions. Domain is categorical and matched by tags.
-            Double-click a model tile to edit its profile.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="md" onClick={()=>void runReadinessTest()} disabled={testingReadiness || refreshing}>
-            <Check className={`w-3.5 h-3.5 ${testingReadiness ? 'animate-pulse' : ''}`} />
-            {testingReadiness ? 'Testing models…' : 'Test readiness'}
-          </Button>
-          <Button variant="secondary" size="md" onClick={()=>void refreshCatalog()} disabled={refreshing || testingReadiness}>
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Probing providers…' : 'Probe providers'}
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-        {(['all','ready','unavailable'] as const).map(tab=>(
-          <Button
-            key={tab}
-            variant="tab"
-            size="sm"
-            active={readinessFilter===tab}
-            onClick={()=>setReadinessFilter(tab)}
-          >
-            {tab === 'all' ? `All (${models.length})` : tab === 'ready' ? `Ready (${readyCount})` : `Unavailable (${unavailableCount})`}
-          </Button>
-        ))}
-      </div>
-
-      {notWorkingAccounts.length > 0 && (
-        <div role="alert" className="border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              <strong>{notWorkingAccounts.length} key(s) tagged not_working</strong>:{' '}
-              {notWorkingAccounts.map(a=>`${a.provider}:${a.alias}`).join(', ')}
-            </span>
+    <div className="relative h-full w-full">
+      <ConstellationTileGrid
+        fullScreen
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        ariaLabel="Intelligence Router Constellation Menu"
+        canvasTitle="Intelligence Router Models"
+        canvasSubtitle="Hover any model for 5D routing scores & tags · Double-click to tune dials"
+        canvasTestId="intelligence-constellation-canvas"
+        selectedItemId={selectedTileId}
+        onReorder={setTileOrder}
+        emptyText="No models match the active readiness filter."
+        headerActions={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['all','ready','unavailable'] as const).map(tab=>(
+              <Button
+                key={tab}
+                variant="tab"
+                size="sm"
+                active={readinessFilter===tab}
+                onClick={()=>setReadinessFilter(tab)}
+                className="backdrop-blur-md bg-[#070d1d]/55"
+              >
+                {tab === 'all' ? `All (${models.length})` : tab === 'ready' ? `Ready (${readyCount})` : `Unavailable (${unavailableCount})`}
+              </Button>
+            ))}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={()=>void runReadinessTest()}
+              disabled={testingReadiness || refreshing}
+              className="backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+            >
+              <Check className={`w-3.5 h-3.5 ${testingReadiness ? 'animate-pulse' : ''}`} />
+              {testingReadiness ? 'Testing…' : 'Test readiness'}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={()=>void refreshCatalog()}
+              disabled={refreshing || testingReadiness}
+              className="backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? 'Probing…' : 'Probe'}
+            </Button>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={()=>void runReadinessTest({ retestOnlyNotWorking: true })}
-            disabled={testingReadiness}
-          >
-            {testingReadiness ? 'Retesting…' : 'Retest failed keys'}
-          </Button>
+        }
+        groups={(() => {
+          const map = new Map<string, ConstellationMenuGroup>();
+          orderedModels.forEach((model) => {
+            const id = modelTileId(model);
+            const providerKey = model.providerId || 'other';
+            let group = map.get(providerKey);
+            if (!group) {
+              group = {
+                id: providerKey,
+                label: model.providerId || 'Other models',
+                subtitle: 'Provider Model Orbit',
+                motif: 'orbit',
+                tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
+                items: [],
+              };
+              map.set(providerKey, group);
+            }
+            const statusText =
+              model.readinessStatus === 'ready'
+                ? 'Ready'
+                : model.readinessStatus === 'unavailable'
+                  ? 'Down'
+                  : 'Unknown';
+            group.items.push({
+              id,
+              title: model.displayName,
+              shortLabel: shortConstellationLabel(model.displayName, 18),
+              subtitle: model.providerId || 'Model',
+              description: model.domainTags?.length
+                ? `Tags: ${model.domainTags.join(', ')}`
+                : fingerprint(model),
+              statusLabel: statusText,
+              statusTone:
+                model.readinessStatus === 'ready'
+                  ? 'ok'
+                  : model.readinessStatus === 'unavailable'
+                    ? 'error'
+                    : 'muted',
+              meta: `${model.accountCount ?? 1} account${(model.accountCount ?? 1) === 1 ? '' : 's'}`,
+              icon: <IntelligenceTileIcon model={model} />,
+              selected: selectedTileId === id,
+              ariaLabel: `${model.displayName}, ${fingerprint(model)}`,
+              detailBody: (
+                <div className="grid grid-cols-5 gap-1.5 rounded border border-white/10 bg-black/25 px-2 py-1.5 text-center font-mono text-[10px]">
+                  {DIMENSIONS.map((d) => (
+                    <div key={d.key} className="flex flex-col">
+                      <span className="opacity-65">{d.short}</span>
+                      <span className="font-semibold">{Math.round(Number(model.dimensions?.[d.key] ?? 0))}</span>
+                    </div>
+                  ))}
+                </div>
+              ),
+              onClick: () => setSelectedTileId(id),
+              onDoubleClick: () => openModel(model),
+            });
+          });
+          return [...map.values()];
+        })()}
+      />
+
+      {(notWorkingAccounts.length > 0 || error || notice) && (
+        <div
+          data-constellation-overlay="true"
+          className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(860px,calc(100vw-32px))] flex flex-col gap-2"
+          style={{ top: `${overlayTopOffsetPx + 50}px` }}
+        >
+          {notWorkingAccounts.length > 0 && (
+            <div role="alert" className="rounded-md border border-amber-500/40 bg-amber-950/75 backdrop-blur-md px-4 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>{notWorkingAccounts.length} key(s) tagged not_working</strong>:{' '}
+                  {notWorkingAccounts.map(a=>`${a.provider}:${a.alias}`).join(', ')}
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={()=>void runReadinessTest({ retestOnlyNotWorking: true })}
+                disabled={testingReadiness}
+              >
+                {testingReadiness ? 'Retesting…' : 'Retest failed keys'}
+              </Button>
+            </div>
+          )}
+          {error && <div role="alert" className="rounded-md border border-rose-500/40 bg-rose-950/75 backdrop-blur-md px-4 py-2 text-xs text-rose-200 flex items-center gap-2"><AlertTriangle className="w-4 h-4"/>{error}</div>}
+          {notice && <div role="status" className="rounded-md border border-emerald-500/40 bg-emerald-950/70 backdrop-blur-md px-4 py-2 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
         </div>
       )}
-
-      {error && <div role="alert" className="border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2"><AlertTriangle className="w-4 h-4"/>{error}</div>}
-      {notice && <div role="status" className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
-
-      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
-        <ConstellationTileGrid
-          items={orderedModels.map(model=>({id:modelTileId(model),model}))}
-          onReorder={setTileOrder}
-          ariaLabel="Inference model tiles"
-          constellationForItem={(item) => ({ id: item.model.providerId || "other", label: item.model.providerId || "Other models" })}
-          gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
-          renderTile={(item)=>{
-            const model=item.model;
-            return (
-              <ConstellationTile
-                key={item.id}
-                id={item.id}
-                selected={selectedTileId === item.id}
-                onClick={()=>setSelectedTileId(item.id)}
-                onDoubleClick={()=>openModel(model)}
-                title={`${model.displayName} — double-click to edit intelligence profile`}
-                ariaLabel={`${model.displayName}, ${fingerprint(model)}`}
-                className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
-                body={
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-2">
-                    <div className="flex w-full items-center gap-2 min-w-0">
-                      <IntelligenceTileIcon model={model} />
-                      <div className="truncate text-xs font-semibold leading-tight flex-1">{model.displayName}</div>
-                      {model.readinessStatus === 'ready' && (
-                        <span className="shrink-0 rounded-sm border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-emerald-300">
-                          Ready
-                        </span>
-                      )}
-                      {model.readinessStatus === 'unavailable' && (
-                        <span className="shrink-0 rounded-sm border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-rose-300">
-                          Down
-                        </span>
-                      )}
-                    </div>
-                    <div className="w-full grid grid-cols-5 gap-1 text-[9px] font-mono text-[var(--atax-theme-text-muted)]">
-                      {DIMENSIONS.map(d=>(
-                        <span key={d.key} className="text-center">
-                          {d.short} {Math.round(Number(model.dimensions?.[d.key] ?? 0))}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                }
-              />
-            );
-          }}
-        />
-      </section>
 
       {selected && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" onClick={()=>setSelected(null)}>

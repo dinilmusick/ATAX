@@ -37,6 +37,12 @@ import {
   type HydraSchedulerStateData,
   type HydraTwoPlaneHealthData,
 } from './HydraMultiLanePanel';
+import {
+  ConstellationTileGrid,
+  type ConstellationMenuGroup,
+  type ConstellationMenuItem,
+} from '../../ConstellationTileGrid';
+import { shortConstellationLabel } from '../../../utils/constellationLayout';
 
 interface HydraOverviewPayload {
   drive: {
@@ -740,121 +746,157 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
         </section>
       )}
 
-      {overview && (
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {(['primary', 'mirror'] as const).map((role) => {
-            const layout = overview.layouts[role];
-            const shards = overview.shards[role];
-            const summary = overview.capacity[role];
-            const isPrimary = role === 'primary';
-            const families = isPrimary
-              ? overview.independence.primaryProviderFamilies
-              : overview.independence.mirrorProviderFamilies;
+      {overview && (() => {
+        const layoutItems: ConstellationMenuItem[] = (['primary', 'mirror'] as const).map((role) => {
+          const layoutMeta = overview.layouts[role];
+          const shards = overview.shards[role];
+          const summary = overview.capacity[role];
+          const isPrimary = role === 'primary';
+          const families = isPrimary
+            ? overview.independence.primaryProviderFamilies
+            : overview.independence.mirrorProviderFamilies;
 
-            return (
-              <div
-                key={role}
-                data-testid={`hydra-tile-${role}`}
-                onClick={() => setEditingRole(role)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setEditingRole(role);
-                  }
-                }}
-                className="text-left border border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] transition-colors bg-[var(--atax-theme-canvas-panel)] rounded-sm p-5 cursor-pointer flex flex-col gap-4"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-[10px] font-mono uppercase tracking-widest text-[var(--atax-theme-text-muted)]">
-                      {isPrimary ? 'Primary Storage Layout' : 'Independent Mirror Layout'}
-                    </p>
-                    <h2 className="font-display text-lg font-bold text-[var(--atax-theme-node-text)] mt-0.5">
-                      {layout.label}
-                    </h2>
-                  </div>
-                  <span className="px-2 py-1 text-[10px] font-mono uppercase border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-accent)] rounded-xs">
-                    Configure Shards
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-3 border-y border-[var(--atax-theme-node-border)] py-3">
-                  <div>
-                    <p className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">Available</p>
-                    <p className="text-sm font-mono font-bold text-[var(--atax-theme-node-text)] mt-0.5">
-                      {formatBytes(summary.verifiedAvailableBytes)}
-                    </p>
-                    {summary.unknownCapacityShards > 0 && (
-                      <p className="text-[10px] font-mono text-amber-300">
-                        +{summary.unknownCapacityShards} unverified
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">Usable Parity</p>
-                    <p className="text-sm font-mono font-bold text-[var(--atax-theme-node-text)] mt-0.5">
-                      {formatBytes(overview.capacity.usableAvailableBytes)}
-                    </p>
-                    <p className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                      {overview.capacity.parityStatus}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">Accounts / Shards</p>
-                    <p className="text-sm font-mono font-bold text-[var(--atax-theme-node-text)] mt-0.5">
-                      {summary.connectedAccountCount} / {summary.totalShards}
-                    </p>
-                    <p className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                      {summary.healthyWritableShards} healthy
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          return {
+            id: `hydra-layout-${role}`,
+            title: layoutMeta.label,
+            shortLabel: isPrimary ? 'Primary' : 'Mirror',
+            subtitle: isPrimary ? 'Primary Storage Layout' : 'Independent Mirror Layout',
+            description: `${formatBytes(summary.verifiedAvailableBytes)} available · Usable parity ${formatBytes(overview.capacity.usableAvailableBytes)} (${overview.capacity.parityStatus}).`,
+            statusLabel: `${summary.healthyWritableShards}/${summary.totalShards} healthy`,
+            meta: families.length > 0 ? `Providers: ${families.join(', ')}` : 'No providers configured',
+            icon: isPrimary ? (
+              <HardDrive className="w-6 h-6" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+            ),
+            selected: editingRole === role,
+            ariaLabel: `${layoutMeta.label} storage layout`,
+            dataAttributes: {
+              'data-testid': `hydra-tile-${role}`,
+            },
+            detailBody: (
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
                   {(['git', 'bucket', 'database', 'physical'] as const).map((cat) => {
                     const catShards = shards.filter((s) => s.category === cat);
-                    const MetaIcon = CATEGORY_META[cat].icon;
                     return (
                       <div
                         key={cat}
-                        className="p-2.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]"
+                        className="flex items-center justify-between rounded border border-white/10 bg-black/25 px-2 py-1"
                       >
-                        <div className="flex items-center gap-1.5 text-xs font-mono font-semibold text-[var(--atax-theme-node-text)]">
-                          <MetaIcon className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                          {CATEGORY_META[cat].label}
-                        </div>
-                        <p className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] mt-1">
-                          {catShards.length} shard{catShards.length === 1 ? '' : 's'}
-                        </p>
+                        <span>{CATEGORY_META[cat].label}</span>
+                        <span>{catShards.length}</span>
                       </div>
                     );
                   })}
                 </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mr-1">
-                    Providers:
-                  </span>
-                  {families.length === 0 ? (
-                    <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">None configured</span>
-                  ) : (
-                    families.map((fam) => (
-                      <span
-                        key={fam}
-                        className="px-2 py-0.5 text-[10px] font-mono uppercase rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)]"
-                      >
-                        {fam}
-                      </span>
-                    ))
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingRole(role);
+                  }}
+                  className="w-full rounded border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[10px] font-mono uppercase text-sky-100 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  Configure Shards
+                </button>
               </div>
-            );
-          })}
-        </section>
-      )}
+            ),
+            onClick: () => setEditingRole(role),
+            onDoubleClick: () => setEditingRole(role),
+          };
+        });
+
+        const accountItems: ConstellationMenuItem[] = vaultAccounts.map((acct) => {
+          const defaultHydra = acct.hydraProviders[0];
+          const primaryCategory = acct.categories[0];
+          const CategoryIcon =
+            primaryCategory === 'git'
+              ? GitBranch
+              : primaryCategory === 'database'
+                ? Database
+                : primaryCategory === 'physical'
+                  ? Server
+                  : HardDrive;
+          const assignAccount = (role: HydraLayoutRole) => {
+            if (defaultHydra) {
+              setFormCategory(defaultHydra.category);
+              setFormProvider(defaultHydra.provider);
+            }
+            setFormAccountAlias(acct.accountAlias);
+            setEditingRole(role);
+          };
+          return {
+            id: acct.accountId || `${acct.vaultProvider}-${acct.accountAlias}`,
+            title: acct.label,
+            shortLabel: shortConstellationLabel(acct.label, 14),
+            subtitle: `${acct.vaultProvider} · ${acct.categories.join(' / ')}`,
+            description: `Vault alias: ${acct.accountAlias}. Unified for Hydrive shard assignment.`,
+            meta: acct.categories.join(' · '),
+            icon: <CategoryIcon className="w-5 h-5" aria-hidden="true" />,
+            ariaLabel: `Hydra storage account ${acct.label}`,
+            detailBody: (
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    assignAccount('primary');
+                  }}
+                  className="flex-1 rounded border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[10px] font-mono uppercase text-amber-100 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  + Primary
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    assignAccount('mirror');
+                  }}
+                  className="flex-1 rounded border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[10px] font-mono uppercase text-sky-100 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  + Mirror
+                </button>
+              </div>
+            ),
+            onClick: () => assignAccount('primary'),
+            onDoubleClick: () => assignAccount('primary'),
+          };
+        });
+
+        const hydraGroups: ConstellationMenuGroup[] = [
+          {
+            id: 'hydra-layouts',
+            label: 'Storage Layouts',
+            subtitle: 'Primary & Independent Mirror',
+            motif: 'orbit',
+            tone: 'primary',
+            items: layoutItems,
+          },
+          {
+            id: 'hydra-vault-accounts',
+            label: `Storage & DB Accounts (${accountItems.length})`,
+            subtitle: 'Consolidated Vault accounts for Hydrive shards',
+            motif: 'cluster',
+            tone: 'secondary',
+            items: accountItems,
+          },
+        ];
+
+        return (
+          <section data-testid="hydra-consolidated-accounts">
+            <ConstellationTileGrid
+              groups={hydraGroups}
+              ariaLabel="Hydra Constellation Menu"
+              canvasTitle="Hydra Storage Constellation"
+              canvasSubtitle="Hover any layout or Vault account for parity & assignment controls; click to configure shards."
+              canvasTestId="hydra-constellation-canvas"
+              hoverHint="Click to configure"
+              emptyText="Connect Git, Bucket, or Database accounts in Settings Vault to assign them directly as Primary or Mirror shards."
+            />
+          </section>
+        );
+      })()}
 
       {overview && (
         <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4">
@@ -890,83 +932,6 @@ export function HydraView({ refreshTick = 0, onLoadingChange }: HydraViewProps) 
               );
             })}
           </div>
-        </section>
-      )}
-
-      {/* Consolidated Vault Storage & Database Accounts */}
-      {overview && (
-        <section
-          data-testid="hydra-consolidated-accounts"
-          className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
-                Consolidated Storage &amp; Database Accounts
-              </h3>
-              <p className="text-[11px] text-[var(--atax-theme-text-muted)]">
-                All Vault-connected Git, Bucket, Database (Supabase, Neon, Turso, SQL/NoSQL), and Physical accounts unified for Hydrive shard assignment.
-              </p>
-            </div>
-            <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
-              {vaultAccounts.length} Vault account{vaultAccounts.length === 1 ? '' : 's'}
-            </span>
-          </div>
-          {vaultAccounts.length === 0 ? (
-            <div className="text-xs text-[var(--atax-theme-text-muted)] border border-dashed border-[var(--atax-theme-node-border)] rounded-sm p-3">
-              Connect Git, Bucket, or Database accounts (Supabase, Neon, Turso, Backblaze B2, Cloudflare R2, Tigris, GitHub, GitLab) in Settings Vault to assign them directly as Primary or Mirror shards.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {vaultAccounts.map((acct) => {
-                const defaultHydra = acct.hydraProviders[0];
-                const assignAccount = (role: HydraLayoutRole) => {
-                  if (defaultHydra) {
-                    setFormCategory(defaultHydra.category);
-                    setFormProvider(defaultHydra.provider);
-                  }
-                  setFormAccountAlias(acct.accountAlias);
-                  setEditingRole(role);
-                };
-                return (
-                  <div
-                    key={acct.accountId || `${acct.vaultProvider}-${acct.accountAlias}`}
-                    className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-sm p-3 flex flex-col justify-between gap-2"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
-                          {acct.label}
-                        </span>
-                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]">
-                          {acct.categories.join(' · ')}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] truncate mt-0.5">
-                        {acct.vaultProvider} · alias: {acct.accountAlias}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => assignAccount('primary')}
-                        className="flex-1 text-[10px] font-mono uppercase px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] hover:border-amber-400 text-[var(--atax-theme-node-text)]"
-                      >
-                        + Primary
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => assignAccount('mirror')}
-                        className="flex-1 text-[10px] font-mono uppercase px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] hover:border-sky-400 text-[var(--atax-theme-node-text)]"
-                      >
-                        + Mirror
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </section>
       )}
 

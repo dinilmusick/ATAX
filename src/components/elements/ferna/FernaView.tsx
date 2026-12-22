@@ -22,6 +22,11 @@ import {
   type FernaFurnaceRecord,
   type FernaShardCategory,
 } from '../../../../shared/elements/ferna/contract.mjs';
+import {
+  ConstellationTileGrid,
+  type ConstellationMenuGroup,
+} from '../../ConstellationTileGrid';
+import { shortConstellationLabel } from '../../../utils/constellationLayout';
 
 interface FernaAccountCandidate {
   id: string;
@@ -494,75 +499,111 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
         </div>
       </div>
 
-      {/* Furnace Tiles + Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Furnace Tiles */}
-        <div className="lg:col-span-5 flex flex-col gap-3">
-          <h2 className="text-xs font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
-            Furnaces ({overview?.furnaces.length ?? 0})
-          </h2>
-          {!overview?.furnaces.length && !loading ? (
-            <div className="border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-6 rounded-sm text-center">
-              <Flame className="w-6 h-6 mx-auto mb-2 text-amber-400/70" />
-              <p className="text-xs text-[var(--atax-theme-text-muted)]">
-                No Furnaces configured yet. Create a Furnace for your framework/language stack and attach CI, container, or worker shards.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5">
-              {(overview?.furnaces || []).map((furnace) => {
+      {/* Unified Ferna Constellation Menu: Furnaces + Dev & Compute Accounts */}
+      <ConstellationTileGrid
+        groups={
+          [
+            {
+              id: 'ferna-furnaces',
+              label: `Furnaces (${overview?.furnaces.length ?? 0})`,
+              subtitle: 'Swappable build & runtime environments',
+              motif: 'cluster',
+              tone: 'primary',
+              onAdd: () => setShowCreateModal(true),
+              addLabel: 'New Furnace',
+              items: (overview?.furnaces || []).map((furnace) => {
                 const active = furnace.id === selectedFurnaceId;
-                return (
+                return {
+                  id: furnace.id,
+                  title: furnace.name,
+                  shortLabel: shortConstellationLabel(furnace.name, 14),
+                  subtitle: furnace.language || furnace.stackProfile,
+                  description:
+                    furnace.attachedRepoUrl
+                      ? `${furnace.attachedRepoUrl} (${furnace.attachedRepoBranch || 'main'})`
+                      : furnace.framework || 'Any repo (swappable)',
+                  statusLabel:
+                    furnace.usage.usagePercent !== null
+                      ? `${furnace.usage.usagePercent}% used`
+                      : furnace.status,
+                  meta: `${furnace.usage.activeShards} shards · ${furnace.usage.connectedAccounts} accounts`,
+                  selected: active,
+                  icon: <Flame className="w-5 h-5" aria-hidden="true" />,
+                  ariaLabel: `Ferna Furnace ${furnace.name}`,
+                  dataAttributes: {
+                    'data-testid': `ferna-furnace-tile-${furnace.slug}`,
+                  },
+                  onClick: () => setSelectedFurnaceId(furnace.id),
+                  onDoubleClick: () => setSelectedFurnaceId(furnace.id),
+                };
+              }),
+            },
+            {
+              id: 'ferna-accounts',
+              label: `Dev & Compute Accounts (${overview?.accounts.length ?? 0})`,
+              subtitle: 'Vault CI/Container accounts & paired ATAX Remote workers',
+              motif: 'orbit',
+              tone: 'secondary',
+              items: (overview?.accounts || []).map((acc) => ({
+                id: `ferna-acc-${acc.id}`,
+                title: acc.alias,
+                shortLabel: shortConstellationLabel(acc.alias, 14),
+                subtitle: `${acc.providerLabel} · ${CATEGORY_LABELS[acc.category]}`,
+                description: acc.supportsDualUse
+                  ? 'Dual-use dev & compute account.'
+                  : `${acc.providerLabel} ${CATEGORY_LABELS[acc.category]} compute target.`,
+                meta: acc.source === 'remote_worker' ? 'ATAX Remote' : 'Vault account',
+                icon:
+                  acc.category === 'worker' ? (
+                    <Server className="w-5 h-5" aria-hidden="true" />
+                  ) : acc.category === 'container' ? (
+                    <Box className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Wrench className="w-5 h-5" aria-hidden="true" />
+                  ),
+                ariaLabel: `Ferna compute account ${acc.alias}`,
+                detailBody: selectedFurnace ? (
                   <button
-                    key={furnace.id}
                     type="button"
-                    onClick={() => setSelectedFurnaceId(furnace.id)}
-                    data-testid={`ferna-furnace-tile-${furnace.slug}`}
-                    className={`text-left border p-3.5 rounded-sm transition-colors cursor-pointer ${
-                      active
-                        ? 'border-amber-400 bg-amber-500/10'
-                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] hover:border-amber-400/50'
-                    }`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleAttachShard({
+                        furnaceId: selectedFurnace.id,
+                        category: acc.category,
+                        provider: acc.fernaProvider,
+                        providerAccountId: acc.source === 'vault' ? acc.id.split(':')[0] : null,
+                        remoteWorkerId: acc.remoteWorkerId || null,
+                        label: `${acc.providerLabel} (${acc.alias})`,
+                        quotaUsed: acc.quotaUsed ?? null,
+                        quotaTotal: acc.quotaTotal ?? null,
+                        quotaUnit: acc.quotaUnit ?? null,
+                      });
+                    }}
+                    className="w-full rounded border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[10px] font-mono uppercase text-amber-100 hover:bg-amber-500/25 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-sm font-bold text-[var(--atax-theme-node-text)]">
-                        {furnace.name}
-                      </span>
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-amber-400/30 text-amber-300">
-                        {furnace.language || furnace.stackProfile}
-                      </span>
-                    </div>
-                    {furnace.framework && (
-                      <div className="text-[11px] text-[var(--atax-theme-text-muted)] mt-0.5">
-                        {furnace.framework}
-                      </div>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                      <span>{furnace.usage.activeShards} shards</span>
-                      <span>·</span>
-                      <span>{furnace.usage.connectedAccounts} accounts</span>
-                      {furnace.usage.usagePercent !== null && (
-                        <>
-                          <span>·</span>
-                          <span className="text-amber-300">{furnace.usage.usagePercent}% used</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="mt-2 flex items-center gap-1.5 text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
-                      <GitBranch className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {furnace.attachedRepoUrl ? `${furnace.attachedRepoUrl} (${furnace.attachedRepoBranch || 'main'})` : 'Any repo (swappable)'}
-                      </span>
-                    </div>
+                    + Attach to {selectedFurnace.name}
                   </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                ) : (
+                  <span className="text-[10px] font-mono opacity-75">
+                    Select a Furnace to attach this account.
+                  </span>
+                ),
+              })),
+            },
+          ] as ConstellationMenuGroup[]
+        }
+        ariaLabel="Ferna Constellation Menu"
+        canvasTitle="Ferna Constellation"
+        canvasSubtitle="Select a Furnace to inspect its loaded repository, shards, activity, and CLI."
+        canvasTestId="ferna-constellation-canvas"
+        selectedItemId={selectedFurnaceId}
+        hoverHint="Click to inspect"
+        emptyText="No Furnaces or compute accounts detected yet. Use + to create a Furnace or connect accounts in Settings."
+      />
 
-        {/* Selected Furnace Inspector */}
-        <div className="lg:col-span-7 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 flex flex-col gap-4">
+      {/* Selected Furnace Inspector */}
+      <div className="w-full">
+        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 flex flex-col gap-4">
           {selectedFurnace ? (
             <>
               <div className="flex items-start justify-between gap-3 border-b border-[var(--atax-theme-node-border)] pb-3">
@@ -891,75 +932,6 @@ export function FernaView({ refreshTick = 0, onLoadingChange }: FernaViewProps) 
           )}
         </div>
       </div>
-
-      {/* Consolidated Dev & Compute Accounts */}
-      <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-amber-400" />
-            <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
-              Consolidated Dev &amp; Compute Accounts
-            </h2>
-          </div>
-          <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-            Vault CI/Container accounts &amp; paired ATAX Remote workers
-          </span>
-        </div>
-        {(overview?.accounts || []).length === 0 ? (
-          <p className="text-xs text-[var(--atax-theme-text-muted)]">
-            No Ferna-compatible provider accounts or ATAX Remote workers detected yet. Connect GitHub, CircleCI, Docker, or enroll an ATAX Remote worker in Settings.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {(overview?.accounts || []).map((acc) => (
-              <div
-                key={acc.id}
-                className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3 rounded-xs flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    {acc.category === 'worker' ? (
-                      <Server className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    ) : acc.category === 'container' ? (
-                      <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    ) : (
-                      <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    )}
-                    <span className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
-                      {acc.alias}
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
-                    {acc.providerLabel} · {CATEGORY_LABELS[acc.category]}
-                    {acc.supportsDualUse ? ' · Dual-use' : ''}
-                  </div>
-                </div>
-                {selectedFurnace && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleAttachShard({
-                        furnaceId: selectedFurnace.id,
-                        category: acc.category,
-                        provider: acc.fernaProvider,
-                        providerAccountId: acc.source === 'vault' ? acc.id.split(':')[0] : null,
-                        remoteWorkerId: acc.remoteWorkerId || null,
-                        label: `${acc.providerLabel} (${acc.alias})`,
-                        quotaUsed: acc.quotaUsed ?? null,
-                        quotaTotal: acc.quotaTotal ?? null,
-                        quotaUnit: acc.quotaUnit ?? null,
-                      })
-                    }
-                    className="px-2 py-1 text-[10px] font-mono uppercase border border-amber-400/40 text-amber-300 hover:bg-amber-500/15 rounded-xs shrink-0 cursor-pointer"
-                  >
-                    + Furnace
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
       {/* Create Furnace Modal */}
       {showCreateModal && (

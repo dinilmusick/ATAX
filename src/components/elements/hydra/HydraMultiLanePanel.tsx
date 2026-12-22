@@ -8,6 +8,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { HydraCategory, HydraShardRecord } from '../../../../shared/elements/hydra/contract.mjs';
+import {
+  ConstellationTileGrid,
+  type ConstellationMenuGroup,
+} from '../../ConstellationTileGrid';
+import { shortConstellationLabel } from '../../../utils/constellationLayout';
 
 export interface HydraLaneTileData {
   laneId: string;
@@ -268,91 +273,85 @@ export const HydraMultiLanePanel: React.FC<HydraMultiLanePanelProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {laneTiles.map((lane) => (
-          <div
-            key={lane.laneKey}
-            data-testid={`hydra-lane-tile-${lane.laneKey}`}
-            className="border border-[var(--atax-theme-node-border)] rounded-sm p-3 flex flex-col gap-2 bg-[var(--atax-theme-canvas-bg)]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-display font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
-                  {lane.label}
-                </div>
-                <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                  {lane.laneKey} · {lane.required ? 'Mandatory' : 'Optional'}
-                </div>
-              </div>
-              <span
-                className={`px-1.5 py-0.5 text-[10px] font-mono uppercase rounded-xs border ${
-                  lane.protectionStatus === 'protected'
-                    ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
-                    : lane.protectionStatus === 'degraded'
-                      ? 'border-rose-500/40 text-rose-300 bg-rose-500/10'
-                      : 'border-amber-500/40 text-amber-300 bg-amber-500/10'
-                }`}
-              >
-                {lane.protectionStatus}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
-              <span>Connectivity:</span>
-              <span className="text-[var(--atax-theme-node-text)]">{lane.healthStatus} ({lane.healthyShardCount}/{lane.shardCount})</span>
-              <span>Adapter Support:</span>
-              <span className="text-[var(--atax-theme-node-text)]">
-                {lane.shardCount === 0 ? 'None' : `${lane.adapterSupportedCount}/${lane.shardCount} Live`}
-              </span>
-              <span>Capacity:</span>
-              <span className="text-[var(--atax-theme-node-text)]">
-                {formatBytesShort(lane.capacityAvailableBytes)} / {formatBytesShort(lane.capacityTotalBytes)}
-                {lane.utilizationPercent !== null ? ` (${lane.utilizationPercent}%)` : ''}
-              </span>
-              <span>Last Verified:</span>
-              <span className="text-[var(--atax-theme-node-text)]">{formatTimeShort(lane.lastVerifiedAt)}</span>
-              <span>Pending / Failed:</span>
-              <span className="text-[var(--atax-theme-node-text)]">
-                {lane.pendingReplicationCount} pending · {lane.failedOperationsCount} failed
-              </span>
-              <span>Failure Domains:</span>
-              <span className="text-[var(--atax-theme-node-text)] truncate">
-                {lane.failureDomains.length > 0 ? lane.failureDomains.join(', ') : 'None'}
-              </span>
-            </div>
-
-            {lane.shards.length > 0 ? (
-              <div className="flex flex-col gap-1 pt-1 border-t border-[var(--atax-theme-node-border)]">
-                {lane.shards.map((s) => (
-                  <div key={s.shardId} className="text-[10px] font-mono flex items-center justify-between gap-2">
-                    <span className="truncate text-[var(--atax-theme-node-text)]">
-                      {s.provider} ({s.accountAlias || s.workerId || 'local'}) · {s.targetNamespace}
-                    </span>
-                    <span className="uppercase text-[var(--atax-theme-text-muted)]">{s.category}</span>
+      <ConstellationTileGrid
+        groups={
+          [
+            {
+              id: 'hydra-lanes',
+              label: `Protection Lanes (${laneTiles.length})`,
+              subtitle: 'Primary & Mirror lane health',
+              motif: 'orbit',
+              tone: 'primary',
+              items: laneTiles.map((lane) => ({
+                id: lane.laneKey,
+                title: lane.label,
+                shortLabel: shortConstellationLabel(lane.label, 14),
+                subtitle: `${lane.laneKey} · ${lane.required ? 'Mandatory' : 'Optional'}`,
+                description: `${lane.healthStatus} (${lane.healthyShardCount}/${lane.shardCount} shards) · Capacity ${formatBytesShort(lane.capacityAvailableBytes)} / ${formatBytesShort(lane.capacityTotalBytes)}${lane.utilizationPercent !== null ? ` (${lane.utilizationPercent}%)` : ''}`,
+                statusLabel: lane.protectionStatus,
+                meta:
+                  lane.failureDomains.length > 0
+                    ? `Domains: ${lane.failureDomains.join(', ')}`
+                    : `Last verified: ${formatTimeShort(lane.lastVerifiedAt)}`,
+                icon:
+                  lane.laneRole === 'primary' ? (
+                    <HardDrive className="w-5 h-5" aria-hidden="true" />
+                  ) : lane.protectionStatus === 'protected' ? (
+                    <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <ShieldAlert className="w-5 h-5" aria-hidden="true" />
+                  ),
+                ariaLabel: `${lane.label} protection lane`,
+                dataAttributes: {
+                  'data-testid': `hydra-lane-tile-${lane.laneKey}`,
+                },
+                detailBody: (
+                  <div className="flex flex-col gap-1.5 text-[10px] font-mono pt-1">
+                    <div className="flex justify-between">
+                      <span className="opacity-70">Adapter support:</span>
+                      <span>
+                        {lane.shardCount === 0 ? 'None' : `${lane.adapterSupportedCount}/${lane.shardCount} Live`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="opacity-70">Pending / Failed:</span>
+                      <span>
+                        {lane.pendingReplicationCount} pending · {lane.failedOperationsCount} failed
+                      </span>
+                    </div>
+                    {lane.shards.length > 0 && (
+                      <div className="border-t border-white/10 pt-1 flex flex-col gap-0.5">
+                        {lane.shards.map((s) => (
+                          <div key={s.shardId} className="truncate opacity-85">
+                            {s.provider} ({s.accountAlias || s.workerId || 'local'}) · {s.targetNamespace}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {lane.laneRole === 'mirror' && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || lane.shardCount === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          runAction(`Backfill ${lane.label}`, '/api/hydra/backfill', { laneKey: lane.laneKey });
+                        }}
+                        className="mt-1 w-full rounded border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[10px] font-mono uppercase text-sky-100 hover:bg-sky-500/25 disabled:opacity-40 cursor-pointer"
+                      >
+                        Backfill {lane.label}
+                      </button>
+                    )}
                   </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] pt-1 border-t border-[var(--atax-theme-node-border)]">
-                No shards assigned to this lane yet.
-              </div>
-            )}
-
-            {lane.laneRole === 'mirror' && (
-              <div className="pt-1 flex justify-end">
-                <button
-                  type="button"
-                  disabled={busyAction !== null || lane.shardCount === 0}
-                  onClick={() => runAction(`Backfill ${lane.label}`, '/api/hydra/backfill', { laneKey: lane.laneKey })}
-                  className="px-2 py-0.5 text-[10px] font-mono border border-[var(--atax-theme-node-border)] rounded-xs hover:border-[var(--atax-theme-accent)] disabled:opacity-40"
-                >
-                  Backfill {lane.label}
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+                ),
+              })),
+            },
+          ] as ConstellationMenuGroup[]
+        }
+        ariaLabel="Hydra Multi-Lane Constellation Menu"
+        showThemeSwitcher={false}
+        compact
+        hoverHint="Hover for lane metrics"
+      />
 
       {unusableAccounts.length > 0 && (
         <div

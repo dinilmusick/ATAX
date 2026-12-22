@@ -471,3 +471,454 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
 .atax-agent-bound-ring {
   animation: atax-agent-work-ring 1.5s ease-in-out infinite;
 }
+
+/* Lightweight GPU-only Constellation Menu ambient animations (2014-hardware friendly) */
+@keyframes atax-node-wobble {
+  0% {
+    transform: translate3d(0px, 0px, 0) rotate(-3.2deg) scale(1);
+  }
+  20% {
+    transform: translate3d(3.5px, -5px, 0) rotate(2.6deg) scale(1.03);
+  }
+  42% {
+    transform: translate3d(1.5px, -7.5px, 0) rotate(4deg) scale(1.015);
+  }
+  65% {
+    transform: translate3d(-3.8px, -3.5px, 0) rotate(-2.4deg) scale(1.035);
+  }
+  84% {
+    transform: translate3d(-2px, 1.5px, 0) rotate(-3.6deg) scale(0.99);
+  }
+  100% {
+    transform: translate3d(0px, 0px, 0) rotate(-3.2deg) scale(1);
+  }
+}
+
+@keyframes atax-node-orbit {
+  0% {
+    transform: translate3d(calc(var(--orbit-r, 4px) * -0.6), calc(var(--orbit-r, 4px) * 0.4), 0);
+  }
+  25% {
+    transform: translate3d(calc(var(--orbit-r, 4px) * 0.8), calc(var(--orbit-r, 4px) * -0.7), 0);
+  }
+  50% {
+    transform: translate3d(calc(var(--orbit-r, 4px) * 0.5), calc(var(--orbit-r, 4px) * 0.85), 0);
+  }
+  75% {
+    transform: translate3d(calc(var(--orbit-r, 4px) * -0.85), calc(var(--orbit-r, 4px) * -0.35), 0);
+  }
+  100% {
+    transform: translate3d(calc(var(--orbit-r, 4px) * -0.6), calc(var(--orbit-r, 4px) * 0.4), 0);
+  }
+}
+
+@keyframes atax-node-glow-throb {
+  0%, 100% {
+    opacity: 0.34;
+    transform: scale(0.84);
+  }
+  45% {
+    opacity: 0.98;
+    transform: scale(1.34);
+  }
+  72% {
+    opacity: 0.58;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes atax-node-core-throb {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes atax-node-slow-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atax-node-slow-spin-ccw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes atax-node-ring-pulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+  20% {
+    opacity: 0.78;
+  }
+  72% {
+    opacity: 0.18;
+    transform: scale(1.56);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+/* Three distinct random-seeded GPU-composited star animations */
+@keyframes atax-star-twinkle-soft {
+  0%, 100% {
+    opacity: var(--star-min-opacity, 0.10);
+    transform: scale(0.62);
+  }
+  46% {
+    opacity: var(--star-max-opacity, 1);
+    transform: scale(1.42);
+  }
+  76% {
+    opacity: calc(var(--star-min-opacity, 0.10) + 0.18);
+    transform: scale(0.86);
+  }
+}
+
+@keyframes atax-star-twinkle-sparkle {
+  0%, 100% {
+    opacity: var(--star-min-opacity, 0.08);
+    transform: scale(0.55) rotate(0deg);
+  }
+  38% {
+    opacity: calc(var(--star-min-opacity, 0.08) + 0.25);
+    transform: scale(0.92) rotate(8deg);
+  }
+  52% {
+    opacity: var(--star-max-opacity, 1);
+    transform: scale(1.62) rotate(22deg);
+  }
+  68% {
+    opacity: 0.34;
+    transform: scale(0.95) rotate(12deg);
+  }
+}
+
+@keyframes atax-star-twinkle-pulse {
+  0%, 100% {
+    opacity: var(--star-min-opacity, 0.14);
+    transform: scale(0.72);
+  }
+  28% {
+    opacity: var(--star-max-opacity, 0.96);
+    transform: scale(1.38);
+  }
+  52% {
+    opacity: 0.28;
+    transform: scale(0.82);
+  }
+  74% {
+    opacity: var(--star-max-opacity, 1);
+    transform: scale(1.52);
+  }
+}
+
+@keyframes atax-star-twinkle {
+  0%, 100% {
+    opacity: var(--star-min-opacity, 0.12);
+    transform: scale(0.65);
+  }
+  48% {
+    opacity: var(--star-max-opacity, 1);
+    transform: scale(1.48);
+  }
+}
+
+@keyframes atax-star-glint {
+  0%, 100% {
+    opacity: 0.18;
+    transform: scale(0.6) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.58) rotate(20deg);
+  }
+}
+
+@keyframes atax-spore-drift {
+  0%, 100% {
+    opacity: var(--star-min-opacity, 0.16);
+    transform: translate3d(0px, 0px, 0) scale(0.8);
+  }
+  50% {
+    opacity: var(--star-max-opacity, 0.92);
+    transform: translate3d(var(--drift-x, 10px), calc(var(--drift-x, 10px) * -1.4), 0) scale(1.38);
+  }
+}
+
+@keyframes atax-nebula-drift {
+  0%, 100% {
+    transform: translate3d(-16px, -8px, 0) scale(0.96);
+  }
+  50% {
+    transform: translate3d(18px, 12px, 0) scale(1.08);
+  }
+}
+
+@keyframes atax-nebula-breathe {
+  0%, 100% {
+    opacity: calc(var(--nebula-base-opacity, 0.18) * 0.65);
+  }
+  50% {
+    opacity: calc(var(--nebula-base-opacity, 0.18) * 1.45);
+  }
+}
+
+@keyframes atax-halo-orbit-cw {
+  from {
+    transform: rotate(var(--ring-tilt, 0deg));
+  }
+  to {
+    transform: rotate(calc(var(--ring-tilt, 0deg) + 360deg));
+  }
+}
+
+@keyframes atax-halo-orbit-ccw {
+  from {
+    transform: rotate(var(--ring-tilt, 0deg));
+  }
+  to {
+    transform: rotate(calc(var(--ring-tilt, 0deg) - 360deg));
+  }
+}
+
+@keyframes atax-halo-breathe {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes atax-arrow-beacon {
+  0%, 100% {
+    opacity: 0.82;
+    transform: translateY(-50%) translateX(0px);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-50%) translateX(var(--arrow-nudge, 4px));
+  }
+}
+
+@keyframes atax-shooting-star {
+  0%, 70% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0) rotate(var(--shoot-angle, 26deg)) scaleX(0.2);
+  }
+  74% {
+    opacity: 1;
+    transform: translate3d(52px, 28px, 0) rotate(var(--shoot-angle, 26deg)) scaleX(1.05);
+  }
+  86% {
+    opacity: 0;
+    transform: translate3d(380px, 200px, 0) rotate(var(--shoot-angle, 26deg)) scaleX(0.75);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(380px, 200px, 0) rotate(var(--shoot-angle, 26deg)) scaleX(0.2);
+  }
+}
+
+@keyframes atax-title-glow-breathe {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.atax-constellation-no-scrollbar {
+  overflow: hidden !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  overscroll-behavior: contain;
+}
+
+.atax-constellation-no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.atax-camera-pan {
+  transition: transform 760ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.atax-camera-pan--dragging {
+  transition: none !important;
+}
+
+.atax-node-orbit {
+  will-change: transform;
+  animation: atax-node-orbit var(--orbit-dur, 12s) ease-in-out var(--orbit-delay, 0s) infinite;
+}
+
+.atax-node-orbit--paused {
+  animation-play-state: paused;
+}
+
+.atax-node-wobble {
+  will-change: transform;
+  animation: atax-node-wobble var(--wobble-dur, 9.5s) ease-in-out var(--wobble-delay, 0s) infinite;
+}
+
+.atax-node-wobble:hover,
+.atax-node-wobble:focus-within,
+.atax-node-wobble--paused {
+  animation-play-state: paused;
+}
+
+.atax-node-slow-spin-cw {
+  will-change: transform;
+  animation: atax-node-slow-spin-cw var(--spin-dur, 22s) linear var(--spin-delay, 0s) infinite;
+}
+
+.atax-node-slow-spin-ccw {
+  will-change: transform;
+  animation: atax-node-slow-spin-ccw var(--spin-dur, 26s) linear var(--spin-delay, 0s) infinite;
+}
+
+.atax-node-glow-throb {
+  will-change: opacity, transform;
+  animation: atax-node-glow-throb var(--glow-dur, 3.6s) ease-in-out var(--glow-delay, 0s) infinite;
+}
+
+.atax-node-core-throb {
+  will-change: opacity, transform;
+  animation: atax-node-core-throb var(--core-dur, 2.8s) ease-in-out var(--glow-delay, 0s) infinite;
+}
+
+.atax-node-ring-pulse {
+  will-change: opacity, transform;
+  animation: atax-node-ring-pulse var(--ring-dur, 4.6s) cubic-bezier(0.16, 1, 0.3, 1) var(--ring-delay, 0s) infinite;
+}
+
+.atax-star-twinkle-soft {
+  will-change: opacity, transform;
+  animation: atax-star-twinkle-soft var(--star-dur, 3.2s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+.atax-star-twinkle-sparkle {
+  will-change: opacity, transform;
+  animation: atax-star-twinkle-sparkle var(--star-dur, 3.6s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+.atax-star-twinkle-pulse {
+  will-change: opacity, transform;
+  animation: atax-star-twinkle-pulse var(--star-dur, 4.1s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+.atax-star-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: atax-star-twinkle var(--star-dur, 3.2s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+.atax-star-glint {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: atax-star-glint var(--star-dur, 2.8s) ease-in-out var(--star-delay, 0s) infinite;
+}
+
+.atax-spore-drift {
+  will-change: opacity, transform;
+  animation: atax-spore-drift var(--drift-dur, 8.5s) ease-in-out var(--drift-delay, 0s) infinite;
+}
+
+.atax-nebula-cloud {
+  will-change: transform, opacity;
+  animation:
+    atax-nebula-drift var(--nebula-drift-dur, 18s) ease-in-out var(--nebula-drift-delay, 0s) infinite,
+    atax-nebula-breathe var(--nebula-pulse-dur, 7.5s) ease-in-out var(--nebula-pulse-delay, 0s) infinite;
+}
+
+.atax-halo-orbit-cw {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: atax-halo-orbit-cw var(--ring-dur, 56s) linear infinite;
+}
+
+.atax-halo-orbit-ccw {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: atax-halo-orbit-ccw var(--ring-dur, 78s) linear infinite;
+}
+
+.atax-halo-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: atax-halo-breathe 6.8s ease-in-out infinite;
+}
+
+.atax-arrow-beacon {
+  animation: atax-arrow-beacon 2.8s ease-in-out infinite;
+}
+
+.atax-shooting-star {
+  will-change: transform, opacity;
+  animation: atax-shooting-star var(--shoot-dur, 10s) linear var(--shoot-delay, 0s) infinite;
+}
+
+.atax-section-title-fade {
+  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: atax-title-glow-breathe 5.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atax-node-orbit,
+  .atax-node-wobble,
+  .atax-node-slow-spin-cw,
+  .atax-node-slow-spin-ccw,
+  .atax-node-glow-throb,
+  .atax-node-core-throb,
+  .atax-node-ring-pulse,
+  .atax-star-twinkle-soft,
+  .atax-star-twinkle-sparkle,
+  .atax-star-twinkle-pulse,
+  .atax-star-twinkle,
+  .atax-star-glint,
+  .atax-spore-drift,
+  .atax-nebula-cloud,
+  .atax-halo-orbit-cw,
+  .atax-halo-orbit-ccw,
+  .atax-halo-breathe,
+  .atax-arrow-beacon,
+  .atax-shooting-star,
+  .atax-section-title-fade {
+    animation: none !important;
+  }
+  .atax-shooting-star,
+  .atax-node-ring-pulse {
+    opacity: 0 !important;
+  }
+  .atax-camera-pan {
+    transition: transform 180ms ease !important;
+  }
+  .atax-section-title-fade {
+    transition: opacity 150ms ease !important;
+  }
+}
+
+
+

@@ -1240,7 +1240,7 @@ app.get('/health', (_req, res) => {
   });
 });
 
-app.all(['/mcp', '/api/mcp', '/socket', '/api/remote', '/api/remote/*', '/api/local-workers', '/api/local-workers/*'], (req, res) => {
+app.all(['/mcp', '/api/mcp', '/socket', '/api/remote', '/api/remote/*remotePath', '/api/local-workers', '/api/local-workers/*workerPath'], (req, res) => {
   void handleMcp(req, res);
 });
 

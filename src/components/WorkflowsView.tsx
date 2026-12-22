@@ -3413,111 +3413,107 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           </IconButton>
         </Surface>
       ) : (
-        <Surface variant="section" className="border-[var(--atax-theme-grid)]">
-          <ConstellationTileGrid
-            items={workflows.filter(isReusableWorkflow)}
-            ariaLabel="Workflow tiles"
-            constellationForItem={(wf) => ({ id: wf.ownerModule || "general", label: wf.ownerModule || "General workflows" })}
-            onReorder={(reorderedIds) => {
-              const byId = new Map(workflows.map((w) => [w.id, w]));
-              const next = reorderedIds
-                .map((id) => byId.get(id))
-                .filter((w): w is WorkflowDefinition => Boolean(w));
-              setWorkflows(next);
-              saveWorkflows(next);
-            }}
-            trailingSlot={
-              <Button
-                variant="tile"
-                size="none"
-                themeSurface="tile"
-                aria-label="New workflow"
-                title="New workflow"
-                onClick={() => setCreating(true)}
-                className="h-[108px] rounded-xs border-dashed border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] items-center justify-center"
-              >
-                <Plus className="w-7 h-7" />
-              </Button>
-            }
-            renderTile={(wf) => {
-              const layout = computeNodeTitleLayout({
+        <ConstellationTileGrid
+          ariaLabel="Workflows Constellation Menu"
+          canvasTitle="Reusable Workflows"
+          canvasSubtitle="Hover any node for details & quick actions · Double-click to inspect & edit"
+          canvasTestId="workflows-constellation-canvas"
+          selectedItemId={selectedWorkflowId}
+          onReorder={(reorderedIds) => {
+            const byId = new Map(workflows.map((w) => [w.id, w]));
+            const next = reorderedIds
+              .map((id) => byId.get(id))
+              .filter((w): w is WorkflowDefinition => Boolean(w));
+            setWorkflows(next);
+            saveWorkflows(next);
+          }}
+          groups={(() => {
+            const map = new Map<string, {
+              id: string;
+              label: string;
+              subtitle?: string;
+              motif: 'flow';
+              tone: 'primary' | 'secondary' | 'accent';
+              items: Array<{
+                id: string;
+                title: string;
+                shortLabel: string;
+                subtitle?: string;
+                description?: string;
+                statusLabel?: string;
+                meta?: string;
+                icon: React.ReactNode;
+                selected: boolean;
+                ariaLabel: string;
+                detailBody: React.ReactNode;
+                onClick: () => void;
+                onDoubleClick: () => void;
+              }>;
+              onAdd?: () => void;
+              addLabel?: string;
+            }>();
+            for (const wf of workflows.filter(isReusableWorkflow)) {
+              const modKey = wf.ownerModule || 'general';
+              let group = map.get(modKey);
+              if (!group) {
+                group = {
+                  id: modKey,
+                  label: wf.ownerModule || 'General workflows',
+                  subtitle: 'Workflow Constellation',
+                  motif: 'flow',
+                  tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
+                  items: [],
+                };
+                map.set(modKey, group);
+              }
+              const shortLabel = wf.name.length > 15 ? `${wf.name.slice(0, 14).trim()}…` : wf.name;
+              group.items.push({
+                id: wf.id,
                 title: wf.name,
-                widthPx: 94,
-                heightPx: 92,
-                compact: true,
+                shortLabel,
+                subtitle: wf.ownerModule || 'Workflow',
+                description: wf.description || `Reusable ${wf.ownerModule || 'Techne'} workflow.`,
+                statusLabel: wf.status,
+                meta: wf.revision ? `rev ${wf.revision}${wf.scope ? ` · ${wf.scope}` : ''}` : (wf.scope || 'Reusable workflow'),
+                icon: <Workflow className="w-5 h-5" aria-hidden="true" />,
+                selected: selectedWorkflowId === wf.id,
+                ariaLabel: `Workflow ${wf.name}`,
+                detailBody: (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInstantiatingSource(wf);
+                        setInstanceGoalTitle('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-100 hover:bg-violet-500/25 cursor-pointer"
+                    >
+                      <GitFork className="w-2.5 h-2.5" aria-hidden="true" />
+                      Instantiate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteWorkflow(wf.id, e)}
+                      className="inline-flex items-center gap-1 rounded border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] text-red-100 hover:bg-red-500/25 cursor-pointer"
+                    >
+                      <Trash2 className="w-2.5 h-2.5" aria-hidden="true" />
+                      Delete
+                    </button>
+                  </div>
+                ),
+                onClick: () => setSelectedWorkflowId(wf.id),
+                onDoubleClick: () => setDetailWorkflow(wf),
               });
-              return (
-                <ConstellationTile
-                  key={wf.id}
-                  id={wf.id}
-                  className="bg-[var(--atax-theme-canvas-panel-strong)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
-                  ariaLabel={`Workflow ${wf.name}`}
-                  selected={selectedWorkflowId === wf.id}
-                  onClick={() => setSelectedWorkflowId(wf.id)}
-                  onDoubleClick={() => setDetailWorkflow(wf)}
-                  body={
-                    <div className="relative h-full w-full flex flex-row items-center gap-2 px-2 py-1">
-                      <span className="absolute top-1 left-1 z-10">
-                        <StatusLed status={wf.status} size="sm" testId={`saved-wf-led-${wf.id}`} />
-                      </span>
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`Instantiate ${wf.name} for Goal`}
-                        title={`Instantiate "${wf.name}" for a Goal`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setInstantiatingSource(wf);
-                          setInstanceGoalTitle('');
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.stopPropagation();
-                            setInstantiatingSource(wf);
-                            setInstanceGoalTitle('');
-                          }
-                        }}
-                        className="absolute bottom-0.5 right-0.5 z-10 p-0.5 text-violet-300 hover:text-violet-100 cursor-pointer"
-                      >
-                        <GitFork className="w-3 h-3" />
-                      </span>
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`Delete workflow ${wf.name}`}
-                        title={`Delete ${wf.name}`}
-                        onClick={(e) => handleDeleteWorkflow(wf.id, e)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            handleDeleteWorkflow(wf.id, e as unknown as React.MouseEvent);
-                          }
-                        }}
-                        className="absolute top-0 right-0 z-10 p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#B91C1C] cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </span>
-                      <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
-                        <Workflow
-                          className="w-10 h-10 text-[var(--atax-theme-accent)] shrink-0"
-                          aria-hidden="true"
-                        />
-                      </div>
-                      <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden pr-1">
-                        <div
-                          className="atax-text-node-title font-semibold text-center w-full"
-                          style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', layout)}
-                          title={wf.name}
-                        >
-                          {wf.name}
-                        </div>
-                      </div>
-                    </div>
-                  }
-                />
-              );
-            }}
-          />
-        </Surface>
+            }
+            const result = [...map.values()];
+            if (result.length > 0) {
+              result[0].onAdd = () => setCreating(true);
+              result[0].addLabel = 'New workflow';
+            }
+            return result;
+          })()}
+        />
       )}
       {detailWorkflow && (
         <div

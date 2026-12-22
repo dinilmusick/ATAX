@@ -25,6 +25,11 @@ import {
   type TerraShardCategory,
 } from '../../../../shared/elements/terra/contract.mjs';
 import type { CapabilityRecord } from '../../../types/substrate';
+import {
+  ConstellationTileGrid,
+  type ConstellationMenuGroup,
+} from '../../ConstellationTileGrid';
+import { shortConstellationLabel } from '../../../utils/constellationLayout';
 
 interface TerraAccountCandidate {
   id: string;
@@ -490,83 +495,53 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
         </div>
       </div>
 
-      {/* Burrow Tile Menu + Detail/UI Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Burrow Tile Menu */}
-        <div className="lg:col-span-5 flex flex-col gap-3">
-          <h2 className="text-xs font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
-            Deployed App Burrows ({overview?.burrows.length ?? 0})
-          </h2>
-          {!overview?.burrows.length && !loading ? (
-            <div className="border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-6 rounded-sm text-center">
-              <Mountain className="w-6 h-6 mx-auto mb-2 text-emerald-400/70" />
-              <p className="text-xs text-[var(--atax-theme-text-muted)]">
-                No Burrows deployed yet. Create a Burrow for your deployed app to access its UI, controls, and link it directly to ATAX Capabilities.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5">
-              {(overview?.burrows || []).map((burrow) => {
+      {/* Unified Terra Constellation Menu: Deployed Burrows + Deployment Accounts */}
+      <ConstellationTileGrid
+        groups={
+          [
+            {
+              id: 'terra-burrows',
+              label: `Deployed App Burrows (${overview?.burrows.length ?? 0})`,
+              subtitle: 'Live frontend & backend app nodes',
+              motif: 'cluster',
+              tone: 'primary',
+              onAdd: () => setShowCreateModal(true),
+              addLabel: 'New Burrow',
+              items: (overview?.burrows || []).map((burrow) => {
                 const active = burrow.id === selectedBurrowId;
                 const isFrontend = Boolean(burrow.uiEnabled && burrow.appUrl);
-                return (
-                  <div
-                    key={burrow.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => handleSelectBurrow(burrow)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleSelectBurrow(burrow);
-                      }
-                    }}
-                    data-testid={`terra-burrow-tile-${burrow.slug}`}
-                    className={`text-left border p-3.5 rounded-sm transition-colors cursor-pointer ${
-                      active
-                        ? 'border-emerald-400 bg-emerald-500/10'
-                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] hover:border-emerald-400/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-sm font-bold text-[var(--atax-theme-node-text)]">
-                        {burrow.name}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border ${
-                            burrow.uiEnabled
-                              ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
-                              : 'border-sky-400/35 bg-sky-500/10 text-sky-300'
-                          }`}
-                        >
-                          {burrow.uiEnabled ? 'Frontend UI' : 'Backend CLI'}
-                        </span>
-                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-emerald-400/30 text-emerald-300">
-                          {burrow.status}
-                        </span>
-                      </div>
-                    </div>
-                    {burrow.appUrl && (
-                      <div className="text-[11px] font-mono text-emerald-300/80 truncate mt-1">
-                        {burrow.appUrl}
-                      </div>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span>{burrow.usage.activeShards} shards</span>
-                        <span>·</span>
-                        <span className="text-emerald-300">{burrow.linkedCapabilities.length} capabilities</span>
-                      </div>
-                      {isFrontend && burrow.appUrl ? (
-                        <div className="flex items-center gap-1.5">
+                return {
+                  id: burrow.id,
+                  title: burrow.name,
+                  shortLabel: shortConstellationLabel(burrow.name, 14),
+                  subtitle: burrow.uiEnabled ? 'Frontend UI' : 'Backend CLI',
+                  description:
+                    burrow.appUrl ||
+                    burrow.description ||
+                    `${burrow.usage.activeShards} shards · ${burrow.linkedCapabilities.length} capabilities`,
+                  statusLabel: burrow.status,
+                  meta: `${burrow.usage.activeShards} shards · ${burrow.linkedCapabilities.length} capabilities`,
+                  selected: active,
+                  icon: isFrontend ? (
+                    <Globe className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Mountain className="w-5 h-5" aria-hidden="true" />
+                  ),
+                  ariaLabel: `Terra Burrow ${burrow.name}`,
+                  dataAttributes: {
+                    'data-testid': `terra-burrow-tile-${burrow.slug}`,
+                  },
+                  detailBody: (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {isFrontend && burrow.appUrl && (
+                        <>
                           <a
                             href={burrow.appUrl}
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             data-testid={`terra-burrow-frontend-link-${burrow.slug}`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                            className="inline-flex items-center gap-1 rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-mono text-emerald-100 hover:bg-emerald-500/25"
                           >
                             Open Frontend <ExternalLink className="w-2.5 h-2.5" />
                           </a>
@@ -578,27 +553,91 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
                               setInspectorTab('shell');
                             }}
                             data-testid={`terra-burrow-cli-btn-${burrow.slug}`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-sky-400/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 cursor-pointer"
-                            title="Open Backend CLI"
+                            className="inline-flex items-center gap-1 rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono text-sky-100 hover:bg-sky-500/25 cursor-pointer"
                           >
                             <Terminal className="w-2.5 h-2.5" /> CLI
                           </button>
-                        </div>
-                      ) : !burrow.uiEnabled ? (
-                        <span className="inline-flex items-center gap-1 text-sky-300">
-                          <Terminal className="w-3 h-3" /> Shell Ready
-                        </span>
-                      ) : null}
+                        </>
+                      )}
+                      {!burrow.uiEnabled && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedBurrowId(burrow.id);
+                            setInspectorTab('shell');
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono text-sky-100 hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          <Terminal className="w-2.5 h-2.5" /> Open Shell
+                        </button>
+                      )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  ),
+                  onClick: () => handleSelectBurrow(burrow),
+                  onDoubleClick: () => handleSelectBurrow(burrow),
+                };
+              }),
+            },
+            {
+              id: 'terra-accounts',
+              label: `Deployment Accounts (${overview?.accounts.length ?? 0})`,
+              subtitle: 'Cloudflare, Vercel, Netlify, Render, Railway, Fly.io, Docker & Remote',
+              motif: 'orbit',
+              tone: 'secondary',
+              items: (overview?.accounts || []).map((acc) => ({
+                id: `terra-acc-${acc.id}`,
+                title: acc.alias,
+                shortLabel: shortConstellationLabel(acc.alias, 14),
+                subtitle: `${acc.providerLabel} · ${CATEGORY_LABELS[acc.category]}`,
+                description: acc.supportsDualUse
+                  ? 'Dual-use deployment & compute account.'
+                  : `${acc.providerLabel} ${CATEGORY_LABELS[acc.category]} account.`,
+                meta: acc.source === 'remote_worker' ? 'ATAX Remote' : 'Vault account',
+                icon: <Globe className="w-5 h-5" aria-hidden="true" />,
+                ariaLabel: `Terra deployment account ${acc.alias}`,
+                detailBody: selectedBurrow ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleAttachShard({
+                        burrowId: selectedBurrow.id,
+                        category: acc.category,
+                        provider: acc.terraProvider,
+                        providerAccountId: acc.source === 'vault' ? acc.id.split(':')[0] : null,
+                        remoteWorkerId: acc.remoteWorkerId || null,
+                        label: `${acc.providerLabel} (${acc.alias})`,
+                        quotaUsed: acc.quotaUsed ?? null,
+                        quotaTotal: acc.quotaTotal ?? null,
+                        quotaUnit: acc.quotaUnit ?? null,
+                      });
+                    }}
+                    className="w-full rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-mono uppercase text-emerald-100 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    + Attach to {selectedBurrow.name}
+                  </button>
+                ) : (
+                  <span className="text-[10px] font-mono opacity-75">
+                    Select a Burrow to attach this account.
+                  </span>
+                ),
+              })),
+            },
+          ] as ConstellationMenuGroup[]
+        }
+        ariaLabel="Terra Constellation Menu"
+        canvasTitle="Terra Constellation"
+        canvasSubtitle="Select a Burrow to inspect its live UI, shell, shards, and linked Capabilities."
+        canvasTestId="terra-constellation-canvas"
+        selectedItemId={selectedBurrowId}
+        hoverHint="Click to inspect"
+        emptyText="No Burrows or deployment accounts detected yet. Use + to deploy a Burrow or connect accounts in Settings."
+      />
 
-        {/* Selected Burrow Inspector */}
-        <div className="lg:col-span-7 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 flex flex-col gap-4">
+      {/* Selected Burrow Inspector */}
+      <div className="w-full">
+        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 flex flex-col gap-4">
           {selectedBurrow ? (
             <>
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--atax-theme-node-border)] pb-3">
@@ -992,64 +1031,6 @@ export function TerraView({ refreshTick = 0, onLoadingChange }: TerraViewProps) 
           )}
         </div>
       </div>
-
-      {/* Consolidated Deployment Accounts */}
-      <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <Globe className="w-4 h-4 text-emerald-400" />
-            <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
-              Consolidated Deployment Accounts
-            </h2>
-          </div>
-          <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-            Cloudflare, Vercel, Netlify, Render, Railway, Fly.io, Docker &amp; ATAX Remote
-          </span>
-        </div>
-        {(overview?.accounts || []).length === 0 ? (
-          <p className="text-xs text-[var(--atax-theme-text-muted)]">
-            No Terra deployment accounts detected yet. Connect Cloudflare, Vercel, Render, Fly.io, or Docker in Settings.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {(overview?.accounts || []).map((acc) => (
-              <div
-                key={acc.id}
-                className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3 rounded-xs flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">{acc.alias}</div>
-                  <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
-                    {acc.providerLabel} · {CATEGORY_LABELS[acc.category]}
-                    {acc.supportsDualUse ? ' · Dual-use' : ''}
-                  </div>
-                </div>
-                {selectedBurrow && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleAttachShard({
-                        burrowId: selectedBurrow.id,
-                        category: acc.category,
-                        provider: acc.terraProvider,
-                        providerAccountId: acc.source === 'vault' ? acc.id.split(':')[0] : null,
-                        remoteWorkerId: acc.remoteWorkerId || null,
-                        label: `${acc.providerLabel} (${acc.alias})`,
-                        quotaUsed: acc.quotaUsed ?? null,
-                        quotaTotal: acc.quotaTotal ?? null,
-                        quotaUnit: acc.quotaUnit ?? null,
-                      })
-                    }
-                    className="px-2 py-1 text-[10px] font-mono uppercase border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/15 rounded-xs shrink-0 cursor-pointer"
-                  >
-                    + Burrow
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
       {/* Create Burrow Modal */}
       {showCreateModal && (
