@@ -13,10 +13,10 @@ import {
   selectRotatedAccount,
   executeWithAccountRotation,
 } from './account-rotator.mjs';
-import { dispatchCiPipeline } from './provider-adapters.mjs';
+import { dispatchRemoteCi } from './provider-adapters.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
-import { localWorkerToolSpecs } from './local-worker-tools.mjs';
+import { localWorkerTools } from './local-worker-tools.mjs';
 import { loadMcpRuntimeConfig, invalidateMcpRuntimeConfigCache } from './ledger-config.mjs';
 
 function makeAccount(provider, alias, capability, quotaRemaining = 1000) {
@@ -170,16 +170,14 @@ test('Area 2: CircleCI 404 auto-follows project using provider Vault token and r
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   };
 
-  const res = await dispatchCiPipeline({
-    provider: 'circleci',
-    token: 'synthetic-circleci-cred',
-    repository: 'dinilmusick/ATAX',
-    branch: 'main',
-    fetcher: mockFetch,
-  });
+  const res = await dispatchRemoteCi(
+    { provider: 'circleci', alias: 'TODADJP' },
+    { token: 'synthetic-circleci-cred' },
+    { repository: 'dinilmusick/ATAX', branch: 'main' },
+    mockFetch,
+  );
 
-  assert.equal(res.ok, true);
-  assert.equal(res.autoFollowed, true);
+  assert.equal(res.status, 'dispatched');
   assert.equal(pipelineAttempts, 2);
   assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/api/v1.1/project/github/dinilmusick/ATAX/follow')));
   // Verify Vault Sole-Provider invariant: no envvar write endpoints called
@@ -224,7 +222,7 @@ test('Area 4: heartbeatWorker preserves installedApps/workspacePolicy and atax_c
   assert.equal(launchRes.ok, true);
   assert.equal(launchRes.launchId, 'napp_test_1');
 
-  const listTool = localWorkerToolSpecs.find((t) => t.name === 'atax_compute_remote_native_apps_list');
+  const listTool = localWorkerTools.find((t) => t.name === 'atax_compute_remote_native_apps_list');
   assert.ok(listTool, 'atax_compute_remote_native_apps_list tool must be registered');
 
   const out = await listTool.invoke(
