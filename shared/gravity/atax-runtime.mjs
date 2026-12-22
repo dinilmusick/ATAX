@@ -17,6 +17,9 @@ export { GRAVITY_CONTRACT_VERSION, GRAVITY_DOMAIN_PROFILE_IDS, GRAVITY_DOMAINS }
 export const ATAX_GRAVITY_DOMAIN_BINDINGS = Object.freeze({
   ferna_furnace: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace }),
   terra_burrow: Object.freeze({ domain: GRAVITY_DOMAINS.HOSTING, profileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow }),
+  terra_transient: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_transient }),
+  techne_workflow: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow }),
+  hydra_sync: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_sync }),
   neura_inference: Object.freeze({ domain: GRAVITY_DOMAINS.AI_INFERENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_inference }),
   neura_intelligence: Object.freeze({ domain: GRAVITY_DOMAINS.INTELLIGENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_intelligence }),
   hydra_storage: Object.freeze({ domain: GRAVITY_DOMAINS.STORAGE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage }),
