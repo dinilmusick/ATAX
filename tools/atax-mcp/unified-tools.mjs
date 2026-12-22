@@ -599,9 +599,18 @@ export const unifiedTools = [
     'List independent 1->N repository backup / mirroring policies (strictly separate from CI/CD execution).',
     'atax:read',
     schema(),
-    async (_a, db, p) => {
+    async (_a, db, p, ctx) => {
+      const configuredOwner = String(ctx?.env?.MCP_OWNER_SUBJECT || '').trim();
+      const ownerSubject =
+        configuredOwner &&
+        (p?.isOwner === true ||
+          p?.role === 'owner' ||
+          p?.scopes?.includes?.('atax:admin') ||
+          p?.scopes?.includes?.('atax:write'))
+          ? configuredOwner
+          : String(p?.ownerSubject || p?.id || configuredOwner).trim();
       const policies = await db.rpc('atax_mcp_backup_policies_list_v1', {
-        owner_subject_in: p.id,
+        owner_subject_in: ownerSubject,
       });
       return {
         policies: Array.isArray(policies) ? policies : [],
@@ -619,13 +628,22 @@ export const unifiedTools = [
       },
       ['policy']
     ),
-    async (a, db, p) => {
+    async (a, db, p, ctx) => {
       const validation = validateBackupPolicy(a.policy);
       if (!validation.valid) {
         throw new Error(`Invalid backup policy: ${validation.errors.join('; ')}`);
       }
+      const configuredOwner = String(ctx?.env?.MCP_OWNER_SUBJECT || '').trim();
+      const ownerSubject =
+        configuredOwner &&
+        (p?.isOwner === true ||
+          p?.role === 'owner' ||
+          p?.scopes?.includes?.('atax:admin') ||
+          p?.scopes?.includes?.('atax:write'))
+          ? configuredOwner
+          : String(p?.ownerSubject || p?.id || configuredOwner).trim();
       const saved = await db.rpc('atax_mcp_backup_policy_upsert_v1', {
-        owner_subject_in: p.id,
+        owner_subject_in: ownerSubject,
         policy_in: validation.policy,
       });
       return {
@@ -646,9 +664,18 @@ export const unifiedTools = [
       },
       ['policy_id']
     ),
-    async (a, db, p) => {
+    async (a, db, p, ctx) => {
+      const configuredOwner = String(ctx?.env?.MCP_OWNER_SUBJECT || '').trim();
+      const ownerSubject =
+        configuredOwner &&
+        (p?.isOwner === true ||
+          p?.role === 'owner' ||
+          p?.scopes?.includes?.('atax:admin') ||
+          p?.scopes?.includes?.('atax:write'))
+          ? configuredOwner
+          : String(p?.ownerSubject || p?.id || configuredOwner).trim();
       await db.rpc('atax_mcp_backup_policy_delete_v1', {
-        owner_subject_in: p.id,
+        owner_subject_in: ownerSubject,
         policy_id_in: a.policy_id,
       });
       return { ok: true, deleted_policy_id: a.policy_id };
@@ -664,9 +691,18 @@ export const unifiedTools = [
       policy: { type: 'object' },
     }),
     async (a, db, p, ctx) => {
+      const configuredOwner = String(ctx?.env?.MCP_OWNER_SUBJECT || '').trim();
+      const ownerSubject =
+        configuredOwner &&
+        (p?.isOwner === true ||
+          p?.role === 'owner' ||
+          p?.scopes?.includes?.('atax:admin') ||
+          p?.scopes?.includes?.('atax:write'))
+          ? configuredOwner
+          : String(p?.ownerSubject || p?.id || configuredOwner).trim();
       let targetPolicy = a.policy;
       if (a.policy_id) {
-        const list = await db.rpc('atax_mcp_backup_policies_list_v1', { owner_subject_in: p.id });
+        const list = await db.rpc('atax_mcp_backup_policies_list_v1', { owner_subject_in: ownerSubject });
         targetPolicy = (Array.isArray(list) ? list : []).find((x) => x.id === a.policy_id);
         if (!targetPolicy) throw new Error('Backup policy not found');
       }
@@ -687,7 +723,7 @@ export const unifiedTools = [
       if (validation.policy.id && db && typeof db.rpc === 'function') {
         try {
           await db.rpc('atax_mcp_backup_run_record_v1', {
-            owner_subject_in: p.id,
+            owner_subject_in: ownerSubject,
             policy_id_in: validation.policy.id,
             run_in: result,
           });
