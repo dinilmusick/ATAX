@@ -43,6 +43,7 @@ import {
 import { routeUnifiedComputeViaGravity } from './gravity-resource-sources.mjs';
 import { NON_REPO_CI_PROVIDERS, dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
 import { buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accounts.mjs';
+import { mintVaultCredentialLease, VAULT_SOLE_PROVIDER_INVARIANT } from './vault-credential-broker.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -1417,6 +1418,57 @@ export function createNonRepoCiTargetAdapter({
           : (prov, alias) => resolveUnifiedCredential(runtimeEnv || {}, ownerPrincipal, prov, alias);
       const preferredCiProviders = [provider, ...NON_REPO_CI_PROVIDERS.filter((p) => p !== provider)];
 
+      const targetRepo = String(inputVal.repository || inputVal.TARGET_REPOSITORY || runtimeEnv?.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX');
+      const ataxJob =
+        String(inputVal.artifactSlug || '').toLowerCase().includes('b2') ||
+        String(inputVal.workloadType || '').toLowerCase() === 'hydra_b2_backup'
+          ? 'hydra_b2_backup'
+          : (resolvedCapability === 'module-hydra' ? 'hydra_gitlab_mirror' : '');
+      const ghAlias = String(inputVal.githubAccount || 'DINILMUSICK').toUpperCase();
+      const glAlias = String(inputVal.gitlabAccount || 'TODADJP').toUpperCase();
+      const b2Alias = String(inputVal.b2Account || 'TODADJP').toUpperCase();
+      const vaultGrants = Array.isArray(inputVal.vaultGrants) && inputVal.vaultGrants.length > 0
+        ? inputVal.vaultGrants
+        : (resolvedCapability === 'module-hydra'
+            ? [
+                { envVar: 'HYDRA_GITHUB_TOKEN', provider: 'github', alias: ghAlias, field: 'token' },
+                ...(ataxJob === 'hydra_b2_backup'
+                  ? [
+                      { envVar: 'HYDRA_B2_KEY_ID', provider: 'backblaze_b2', alias: b2Alias, field: 'accountId' },
+                      { envVar: 'HYDRA_B2_APP_KEY', provider: 'backblaze_b2', alias: b2Alias, field: 'token' },
+                    ]
+                  : [{ envVar: 'HYDRA_GITLAB_TOKEN', provider: 'gitlab', alias: glAlias, field: 'token' }]),
+              ]
+            : []);
+      const hasSigningSecret = Boolean(
+        runtimeEnv?.ATAX_VAULT_LEASE_SIGNING_SECRET ||
+        runtimeEnv?.MCP_SHARED_TOKEN_SHA256 ||
+        runtimeEnv?.ATAX_SUPABASE_SECRET_KEY ||
+        runtimeEnv?.SUPABASE_SERVICE_ROLE_KEY ||
+        runtimeEnv?.ATAX_PROXY_SHARED_TOKEN
+      );
+      let vaultLease = null;
+      if (hasSigningSecret && ownerPrincipal && vaultGrants.length > 0) {
+        vaultLease = await mintVaultCredentialLease({
+          env: runtimeEnv,
+          principal: ownerPrincipal,
+          scope: ataxJob || resolvedCapability,
+          jobId: activeDispatch.dispatchId,
+          grants: vaultGrants,
+        });
+      }
+      const ciParameters = resolvedCapability === 'module-hydra'
+        ? {
+            atax_job: ataxJob,
+            atax_vault_broker_url: vaultLease?.brokerUrl || '',
+            atax_vault_lease_token: vaultLease?.leaseToken || '',
+            target_repository: targetRepo,
+            github_account: ghAlias,
+            b2_bucket: String(inputVal.b2Bucket || 'atax-github-backups'),
+            drive_id: String(inputVal.driveId || ''),
+            max_repos: Math.max(1, Math.min(200, Math.floor(Number(inputVal.maxRepos || 50)))),
+          }
+        : null;
       const ciResult = await dispatchArtifact({
         db,
         env: runtimeEnv,
@@ -1426,7 +1478,7 @@ export function createNonRepoCiTargetAdapter({
         capability: resolvedCapability,
         capabilitySlug: resolvedCapability,
         artifactSlug: typeof inputVal.artifactSlug === 'string' ? inputVal.artifactSlug : null,
-        repository: String(inputVal.repository || inputVal.TARGET_REPOSITORY || runtimeEnv?.HYDRA_MIRROR_WORKFLOW_REPO || 'dinilmusick/ATAX'),
+        repository: targetRepo,
         ref: String(inputVal.ref || 'main'),
         preferredCiProviders,
         providerOrder: [provider],
@@ -1443,7 +1495,13 @@ export function createNonRepoCiTargetAdapter({
           ...(inputVal.maxRepos ? { MAX_REPOS: String(inputVal.maxRepos) } : {}),
           ...(inputVal.githubAccount ? { GITHUB_ACCOUNT: String(inputVal.githubAccount) } : {}),
           ...(inputVal.b2Bucket ? { B2_BUCKET: String(inputVal.b2Bucket) } : {}),
+          ...(vaultLease ? {
+            ATAX_VAULT_BROKER_URL: vaultLease.brokerUrl,
+            ATAX_VAULT_LEASE_TOKEN: vaultLease.leaseToken,
+            VAULT_INVARIANT_RULE_ID: VAULT_SOLE_PROVIDER_INVARIANT.ruleId,
+          } : {}),
         },
+        ...(ciParameters ? { parameters: ciParameters } : {}),
         inputs: inputVal,
       });
 

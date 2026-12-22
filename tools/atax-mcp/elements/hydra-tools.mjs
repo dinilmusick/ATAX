@@ -28,6 +28,10 @@ import {
 import {
   routeHydraSyncViaGravity,
 } from '../gravity-resource-sources.mjs';
+import {
+  mintVaultCredentialLease,
+  VAULT_SOLE_PROVIDER_INVARIANT,
+} from '../vault-credential-broker.mjs';
 
 /**
  * First-class Hydra / Hydrive Capability Workflow tools for ATAX MCP.
@@ -1954,23 +1958,78 @@ async function hydraSync(args, db, principal, rawCtx) {
     const preferredFromGravity = gravitySyncDecision?.selected?.provider && NON_REPO_CI_PROVIDERS.includes(gravitySyncDecision.selected.provider)
       ? [gravitySyncDecision.selected.provider, ...NON_REPO_CI_PROVIDERS.filter((p) => p !== gravitySyncDecision.selected.provider)]
       : (Array.isArray(args?.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS);
+    const githubAccount = String(args?.github_account || 'DINILMUSICK').toUpperCase();
+    const gitlabAccount = String(args?.gitlab_account || 'TODADJP').toUpperCase();
+    const b2Account = String(args?.b2_account || 'TODADJP').toUpperCase();
+    const b2Bucket = String(args?.b2_bucket || 'atax-github-backups').trim();
+    const targetRepository = String(args?.mirror_repository || 'dinilmusick/ATAX').trim();
+    const maxRepos = Math.max(1, Math.min(200, Math.floor(Number(args?.max_repos_per_shard || 50))));
+    const ataxJob =
+      String(args?.ci_artifact_slug || '').toLowerCase().includes('b2') ||
+      String(args?.workload_type || '').toLowerCase() === 'hydra_b2_backup'
+        ? 'hydra_b2_backup'
+        : 'hydra_gitlab_mirror';
+    const vaultGrants = [
+      { envVar: 'HYDRA_GITHUB_TOKEN', provider: 'github', alias: githubAccount, field: 'token' },
+      ...(ataxJob === 'hydra_b2_backup'
+        ? [
+            { envVar: 'HYDRA_B2_KEY_ID', provider: 'backblaze_b2', alias: b2Account, field: 'accountId' },
+            { envVar: 'HYDRA_B2_APP_KEY', provider: 'backblaze_b2', alias: b2Account, field: 'token' },
+          ]
+        : [
+            { envVar: 'HYDRA_GITLAB_TOKEN', provider: 'gitlab', alias: gitlabAccount, field: 'token' },
+          ]),
+    ];
+    const hasSigningSecret = Boolean(
+      ctx?.env?.ATAX_VAULT_LEASE_SIGNING_SECRET ||
+      ctx?.env?.MCP_SHARED_TOKEN_SHA256 ||
+      ctx?.env?.ATAX_SUPABASE_SECRET_KEY ||
+      ctx?.env?.SUPABASE_SERVICE_ROLE_KEY ||
+      ctx?.env?.ATAX_PROXY_SHARED_TOKEN
+    );
+    let vaultLease = null;
+    if (hasSigningSecret) {
+      vaultLease = await mintVaultCredentialLease({
+        env: ctx.env,
+        principal: ctx?.principal || null,
+        scope: ataxJob,
+        jobId: runId,
+        grants: vaultGrants,
+      });
+    }
     const ciDispatch = await dispatchCapabilityArtifactToCi({
       db: ctx?.db || null,
       accounts: resolvedCiAccounts,
       credentialLookup: resolvedCredentialLookup,
       capability: 'module-hydra',
       artifactSlug: args?.ci_artifact_slug || null,
-      repository: args?.mirror_repository || 'dinilmusick/ATAX',
+      repository: targetRepository,
       ref: args?.ref || 'main',
       preferredCiProviders: preferredFromGravity,
       forbidGitHubCi: Boolean(args?.forbid_github_ci),
-      workloadType: 'hydra_sync',
+      workloadType: ataxJob,
       variables: {
         DRIVE_ID: drive.drive_id,
-        GITHUB_ACCOUNT: String(args?.github_account || 'DINILMUSICK').toUpperCase(),
-        GITLAB_ACCOUNT: String(args?.gitlab_account || 'TODADJP').toUpperCase(),
-        TARGET_REPOSITORY: String(args?.mirror_repository || ''),
-        MAX_REPOS: Math.max(1, Math.min(200, Number(args?.max_repos_per_shard || 50))),
+        GITHUB_ACCOUNT: githubAccount,
+        GITLAB_ACCOUNT: gitlabAccount,
+        B2_BUCKET: b2Bucket,
+        TARGET_REPOSITORY: targetRepository,
+        MAX_REPOS: maxRepos,
+        ATAX_JOB: ataxJob,
+        ...(vaultLease ? {
+          ATAX_VAULT_BROKER_URL: vaultLease.brokerUrl,
+          ATAX_VAULT_LEASE_TOKEN: vaultLease.leaseToken,
+        } : {}),
+      },
+      parameters: {
+        atax_job: ataxJob,
+        atax_vault_broker_url: vaultLease?.brokerUrl || '',
+        atax_vault_lease_token: vaultLease?.leaseToken || '',
+        target_repository: targetRepository,
+        github_account: githubAccount,
+        b2_bucket: b2Bucket,
+        drive_id: String(drive.drive_id || ''),
+        max_repos: maxRepos,
       },
       fetcher: getFetchImpl(ctx),
     });
@@ -1980,6 +2039,13 @@ async function hydraSync(args, db, principal, rawCtx) {
       driveId: drive.drive_id,
       triggerType: args?.trigger_type || 'manual',
       executionMode: 'external_ci',
+      vaultLease: vaultLease ? {
+        ruleId: VAULT_SOLE_PROVIDER_INVARIANT.ruleId,
+        leaseId: vaultLease.leaseId,
+        brokerUrl: vaultLease.brokerUrl,
+        expiresAt: vaultLease.expiresAt,
+        grants: vaultLease.grants.map((g) => g.envVar),
+      } : null,
       orchestratorMode: 'thin_worker_external_ci',
       startedAt,
       completedAt: new Date().toISOString(),

@@ -1,5 +1,35 @@
 version: 2.1
 
+# INVARIANT: ATAX Vault is the sole provider of external tokens and credentials.
+# Do NOT store GitHub, GitLab, or Backblaze B2 tokens in CircleCI project settings.
+# ATAX mints a short-lived, single-use Vault lease per dispatch and passes it via
+# `atax_vault_broker_url` + `atax_vault_lease_token`.
+parameters:
+  atax_job:
+    type: string
+    default: ""
+  atax_vault_broker_url:
+    type: string
+    default: ""
+  atax_vault_lease_token:
+    type: string
+    default: ""
+  target_repository:
+    type: string
+    default: "dinilmusick/ATAX"
+  github_account:
+    type: string
+    default: "DINILMUSICK"
+  b2_bucket:
+    type: string
+    default: "atax-github-backups"
+  drive_id:
+    type: string
+    default: ""
+  max_repos:
+    type: integer
+    default: 50
+
 jobs:
   validate-and-test:
     docker:
@@ -27,7 +57,51 @@ jobs:
           name: Production build
           command: npm run build
 
+  hydra-b2-backup:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Run Hydrive Large-Repo Backblaze B2 Backup (ATAX Vault-Brokered)
+          command: |
+            python3 scripts/hydra-b2-backup.py \
+              --repository "<< pipeline.parameters.target_repository >>" \
+              --account-alias "<< pipeline.parameters.github_account >>" \
+              --bucket-name "<< pipeline.parameters.b2_bucket >>" \
+              --vault-broker-url "<< pipeline.parameters.atax_vault_broker_url >>" \
+              --vault-lease-token "<< pipeline.parameters.atax_vault_lease_token >>"
+
+  hydra-gitlab-mirror:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Run Hydrive GitLab Mirror Sync (ATAX Vault-Brokered)
+          command: |
+            python3 scripts/hydra-gitlab-mirror.py \
+              --drive-id "<< pipeline.parameters.drive_id >>" \
+              --repository "<< pipeline.parameters.target_repository >>" \
+              --max-repos "<< pipeline.parameters.max_repos >>" \
+              --vault-broker-url "<< pipeline.parameters.atax_vault_broker_url >>" \
+              --vault-lease-token "<< pipeline.parameters.atax_vault_lease_token >>"
+
 workflows:
   atax-ci:
+    when:
+      equal: ["", << pipeline.parameters.atax_job >>]
     jobs:
       - validate-and-test
+
+  hydra-b2-backup-workflow:
+    when:
+      equal: ["hydra_b2_backup", << pipeline.parameters.atax_job >>]
+    jobs:
+      - hydra-b2-backup
+
+  hydra-gitlab-mirror-workflow:
+    when:
+      equal: ["hydra_gitlab_mirror", << pipeline.parameters.atax_job >>]
+    jobs:
+      - hydra-gitlab-mirror

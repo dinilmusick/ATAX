@@ -358,6 +358,20 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/vault/lease/redeem' && request.method === 'POST') {
+        const authHeader = String(request.headers.get('Authorization') || '').trim();
+        let leaseToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+        if (!leaseToken) {
+          const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+          leaseToken = String(body?.lease_token || body?.leaseToken || '').trim();
+        }
+        const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
+        const mergedEnv = { ...(env as Record<string, string | undefined>), ...hydratedEnv };
+        const brokerMod = (await import('./tools/atax-mcp/vault-credential-broker.mjs')) as Record<string, any>;
+        const redeemed = await brokerMod.redeemVaultCredentialLease({ env: mergedEnv, leaseToken });
+        return json(redeemed, Number(redeemed?.status) || (redeemed?.ok ? 200 : 401));
+      }
+
       if (
         url.pathname === '/mcp' ||
         url.pathname === '/socket' ||
