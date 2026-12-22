@@ -31,6 +31,7 @@ export const READINESS_STATUSES = Object.freeze([
   'ready',
   'stale',
   'unavailable',
+  'entitlement_denied',
   'auth_failed',
   'rate_limited',
   'quota_exhausted',
@@ -102,14 +103,32 @@ export function classifyProviderFailure({
   const rawMessage = String(message || err?.message || err || 'Provider operation failed');
   const lower = rawMessage.toLowerCase();
 
+  const providerErrorCode = err?.providerErrorCode ?? err?.errorCode ?? null;
+  const providerErrorCodeStr = providerErrorCode !== null && providerErrorCode !== undefined ? String(providerErrorCode) : '';
+  const isEntitlementDenied =
+    providerErrorCodeStr === '5035' ||
+    /\b5035\b/.test(rawMessage) ||
+    lower.includes('workers free') ||
+    lower.includes('free plan') ||
+    lower.includes('not available on your plan') ||
+    lower.includes('requires a paid plan') ||
+    lower.includes('plan entitlement') ||
+    lower.includes('upgrade your plan');
+
   let readinessStatus = 'provider_error';
   let errorCode = code || 'PROVIDER_ERROR';
   let retryable = false;
   let rateLimited = false;
   let quotaExhausted = false;
+  let entitlementDenied = false;
   let timeout = false;
 
-  if (
+  if (isEntitlementDenied) {
+    readinessStatus = 'entitlement_denied';
+    errorCode = code || 'ENTITLEMENT_DENIED';
+    retryable = false;
+    entitlementDenied = true;
+  } else if (
     err?.name === 'AbortError' ||
     status === 408 ||
     status === 504 ||
@@ -190,13 +209,15 @@ export function classifyProviderFailure({
     code: String(errorCode),
     stage: String(stage || 'inference_probe'),
     readinessStatus,
-    providerId: providerId ? String(providerId).trim().toLowerCase() : null,
-    accountAlias: accountAlias ? String(accountAlias).trim().toUpperCase() : null,
-    modelId: modelId ? String(modelId).trim() : null,
+    providerId: providerId ? String(providerId).trim().toLowerCase() : (err?.providerId ? String(err.providerId).trim().toLowerCase() : null),
+    accountAlias: accountAlias ? String(accountAlias).trim().toUpperCase() : (err?.alias ? String(err.alias).trim().toUpperCase() : null),
+    modelId: modelId ? String(modelId).trim() : (err?.model ? String(err.model).trim() : null),
     httpStatus: status,
+    ...(providerErrorCode !== null && providerErrorCode !== undefined ? { providerErrorCode } : {}),
     retryable,
     rateLimited,
     quotaExhausted,
+    entitlementDenied,
     timeout,
     message: sanitizeDiagnosticText(rawMessage, secretTokens),
     testedAt,
@@ -516,24 +537,94 @@ export async function loadNotWorkingInferenceAccounts(env, fetcher = fetch) {
   return { notWorkingKeys, details };
 }
 
-async function fetchCatalogModelsForReadiness(env, fetcher, providerFilter = null) {
+async function fetchCatalogModelsForReadiness(env, fetcher, providerFilter = null, db = null) {
   const rest = getSupabaseRestConfig(env);
-  if (!rest) return [];
-  const params = new URLSearchParams({
-    select: 'model_id,provider_id,runtime_model_id,display_name,capabilities,enabled,provider_model_metadata',
-    enabled: 'eq.true',
-    limit: '2000',
-  });
-  if (providerFilter) {
-    params.set('provider_id', `eq.${providerFilter}`);
+  if (rest) {
+    const params = new URLSearchParams({
+      select: 'model_id,provider_id,runtime_model_id,display_name,capabilities,enabled,provider_model_metadata',
+      enabled: 'eq.true',
+      limit: '2000',
+    });
+    if (providerFilter) {
+      params.set('provider_id', `eq.${providerFilter}`);
+    }
+    const res = await fetcher(`${rest.baseUrl}/rest/v1/atax_intelligence_models?${params.toString()}`, {
+      method: 'GET',
+      headers: rest.headers,
+    });
+    if (res.ok) {
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows)) return rows;
+    }
   }
-  const res = await fetcher(`${rest.baseUrl}/rest/v1/atax_intelligence_models?${params.toString()}`, {
-    method: 'GET',
-    headers: rest.headers,
+  const ledger = db || env?.__ledgerDb || (await openControlPlaneLedger(env).catch(() => null));
+  if (!ledger || typeof ledger.rpc !== 'function') return [];
+  try {
+    const raw = await ledger.rpc('atax_intelligence_model_catalog_v2', {});
+    const rows = Array.isArray(raw) ? raw : [];
+    const normalizedFilter = providerFilter ? String(providerFilter).trim().toLowerCase() : null;
+    return rows
+      .filter((r) => r && typeof r === 'object' && (!normalizedFilter || String(r.provider_id || '').trim().toLowerCase() === normalizedFilter))
+      .map((r) => ({
+        model_id: r.model_id,
+        provider_id: r.provider_id,
+        runtime_model_id: r.runtime_model_id || r.model_id,
+        display_name: r.display_name || r.runtime_model_id || r.model_id,
+        capabilities: Array.isArray(r.capabilities) ? r.capabilities : ['chat', 'text'],
+        enabled: r.enabled !== false,
+        provider_model_metadata: r.provider_model_metadata && typeof r.provider_model_metadata === 'object' ? r.provider_model_metadata : {},
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function persistModelReadinessViaRpc(db, entries) {
+  if (!db || typeof db.rpc !== 'function' || !Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, updatedRows: 0, failedRows: entries?.length || 0, error: 'Canonical Supabase RPC ledger unavailable.' };
+  }
+  const rpcEntries = entries.map(({ row, readiness }) => {
+    const existingMeta =
+      row?.provider_model_metadata && typeof row.provider_model_metadata === 'object'
+        ? row.provider_model_metadata
+        : {};
+    const providerId = String(row.provider_id || '').trim().toLowerCase();
+    const rawModelId = String(row.runtime_model_id || row.model_id || '').trim();
+    const runtimeModelId = rawModelId.toLowerCase().startsWith(`${providerId}/`)
+      ? rawModelId.slice(providerId.length + 1)
+      : rawModelId;
+    return {
+      provider_id: providerId,
+      model_id: runtimeModelId,
+      display_name: String(row.display_name || runtimeModelId || row.model_id).trim(),
+      capabilities: Array.isArray(row.capabilities) && row.capabilities.length > 0 ? row.capabilities : ['chat', 'text'],
+      metadata: {
+        ...existingMeta,
+        readiness: redactSecretFields(readiness),
+      },
+    };
   });
-  if (!res.ok) return [];
-  const rows = await res.json().catch(() => []);
-  return Array.isArray(rows) ? rows : [];
+  try {
+    const res = await db.rpc('atax_intelligence_model_catalog_live_sync_v2', {
+      entries_in: rpcEntries,
+      probed_providers_in: [],
+    });
+    const seen = Number.isFinite(Number(res?.seen)) ? Number(res.seen) : rpcEntries.length;
+    const failed = Math.max(0, rpcEntries.length - seen);
+    return {
+      ok: failed === 0 && seen > 0,
+      updatedRows: seen,
+      failedRows: failed,
+      error: failed > 0 ? `Supabase RPC catalog sync persisted ${seen}/${rpcEntries.length} model readiness rows.` : null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      updatedRows: 0,
+      failedRows: rpcEntries.length,
+      error: sanitizeDiagnosticText(err?.message || 'Supabase RPC readiness persistence failed'),
+    };
+  }
 }
 
 async function persistModelReadinessRow(rest, fetcher, row, readiness) {
@@ -1581,14 +1672,18 @@ export async function runModelReadinessTest({
     if (isReady) readyModels.push(summaryItem);
     else unavailableModels.push(summaryItem);
 
-    if (rest && (!agg.row._synthetic || isReady)) {
+    const canPersistCatalog = Boolean(rest || (db && typeof db.rpc === 'function'));
+    if (canPersistCatalog && (!agg.row._synthetic || isReady)) {
       toPersist.push({ row: agg.row, readiness });
     }
   }
 
+  const canPersistCatalog = Boolean(rest || (db && typeof db.rpc === 'function'));
+  let persistenceChannel = 'none';
   let updatedRows = 0;
   let failedRows = 0;
   if (rest && toPersist.length > 0) {
+    persistenceChannel = 'supabase_rest';
     const persistResults = await mapWithConcurrency(toPersist, 6, ({ row, readiness }) =>
       persistModelReadinessRow(rest, fetcher, row, readiness).catch((err) => ({
         ok: false,
@@ -1605,7 +1700,19 @@ export async function runModelReadinessTest({
         );
       }
     }
+  } else if (db && typeof db.rpc === 'function' && toPersist.length > 0) {
+    persistenceChannel = 'supabase_rpc';
+    const rpcRes = await persistModelReadinessViaRpc(db, toPersist);
+    updatedRows += rpcRes.updatedRows;
+    failedRows += rpcRes.failedRows;
+    if (rpcRes.error) {
+      persistenceErrors.push(rpcRes.error);
+    }
+  } else if (readyModels.length + unavailableModels.length > 0 && !canPersistCatalog) {
+    persistenceErrors.push('Model readiness catalog persistence unavailable (no Supabase REST or canonical RPC ledger configured); readiness is request-scoped only.');
   }
+  const durableCatalogPersisted = updatedRows > 0;
+  const persistenceScope = durableCatalogPersisted ? 'durable_supabase' : 'request_only';
 
   return {
     ok: true,
@@ -1630,7 +1737,14 @@ export async function runModelReadinessTest({
     unavailableModels,
     failures: allFailures,
     persistence: {
-      ok: failedRows === 0 && accountSnapshotsFailed === 0,
+      ok:
+        failedRows === 0 &&
+        accountSnapshotsFailed === 0 &&
+        (toPersist.length === 0 || updatedRows > 0) &&
+        (readyModels.length + unavailableModels.length === 0 || canPersistCatalog),
+      durable: durableCatalogPersisted,
+      scope: persistenceScope,
+      channel: persistenceChannel,
       updatedRows,
       failedRows,
       accountSnapshotsUpdated,
