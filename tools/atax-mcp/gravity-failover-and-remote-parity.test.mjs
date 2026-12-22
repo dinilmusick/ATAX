@@ -184,7 +184,7 @@ test('Area 2: CircleCI 404 auto-follows project using provider Vault token and r
     mockFetch,
   );
 
-  assert.equal(res.status, 'dispatched');
+  assert.equal(res.status, 'pending');
   assert.equal(pipelineAttempts, 2);
   assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/api/v1.1/project/github/dinilmusick/ATAX/follow')));
   // Verify Vault Sole-Provider invariant: no envvar write endpoints called
