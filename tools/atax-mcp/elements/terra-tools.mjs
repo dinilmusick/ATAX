@@ -1,4 +1,8 @@
 import {
+  dispatchCapabilityArtifactToCi,
+  NON_REPO_CI_PROVIDERS,
+} from '../capability-artifact-dispatcher.mjs';
+import {
   TERRA_BURROW_ACTIONS,
   TERRA_BURROW_LINK_MODES,
   TERRA_PROVIDER_CATALOG,
@@ -252,6 +256,51 @@ export const terraTools = [
           ...(args?.coreRepoUrl ? { coreRepoUrl: args.coreRepoUrl } : {}),
           ...(args?.furnaceId ? { furnaceId: args.furnaceId } : {}),
         },
+      });
+    }
+  ),
+  tool(
+    'atax_terra_burrow_ci_deploy',
+    'Deploy or update a Terra Burrow using external non-GitHub CI (CircleCI, Semaphore, Buildkite, AppVeyor) via module-terra capability YAML artifacts. GitHub Actions CI is strictly forbidden for Burrow deployments.',
+    'atax:write',
+    schema(
+      {
+        burrowId: { type: 'string', description: 'Burrow ID to deploy.' },
+        burrowName: { type: 'string', description: 'Human-readable Burrow name.' },
+        repository: { type: 'string', description: 'Source repository (owner/name).' },
+        ref: { type: 'string', description: 'Git branch or commit ref (defaults to main).' },
+        targetProvider: { type: 'string', description: 'Deployment target provider (e.g. cloudflare, vercel, render, fly, snapdeploy).' },
+        buildCommand: { type: 'string', description: 'Build command to run in external CI.' },
+        deployCommand: { type: 'string', description: 'Deploy command to run in external CI.' },
+        ciArtifactSlug: { type: 'string', description: 'Optional module-terra CI YAML artifact slug (e.g. terra-burrow-deploy-circleci, terra-burrow-deploy-semaphore).' },
+        preferredCiProviders: { type: 'array', items: { type: 'string' }, description: 'Preferred non-GitHub CI providers (defaults to CircleCI, Semaphore, Buildkite, AppVeyor).' },
+      },
+      ['burrowId', 'repository']
+    ),
+    async (args, db, _principal, ctx) => {
+      const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      const requestedProviders = (Array.isArray(args?.preferredCiProviders) ? args.preferredCiProviders : NON_REPO_CI_PROVIDERS)
+        .filter((p) => String(p || '').trim().toLowerCase() !== 'github');
+      return dispatchCapabilityArtifactToCi({
+        db: runtimeCtx?.db || db || null,
+        accounts: Array.isArray(runtimeCtx?.ciAccounts) ? runtimeCtx.ciAccounts : [],
+        credentialLookup: runtimeCtx?.credentialLookup || null,
+        capability: 'module-terra',
+        artifactSlug: args?.ciArtifactSlug || null,
+        repository: args.repository,
+        ref: args?.ref || 'main',
+        preferredCiProviders: requestedProviders.length > 0 ? requestedProviders : NON_REPO_CI_PROVIDERS,
+        forbidGitHubCi: true,
+        workloadType: 'burrow_deploy',
+        allowAutonomousFmrlLastResort: false,
+        variables: {
+          BURROW_ID: args.burrowId,
+          BURROW_NAME: args.burrowName || args.burrowId,
+          TARGET_PROVIDER: args.targetProvider || 'cloudflare',
+          BUILD_COMMAND: args.buildCommand || 'npm ci && npm run build',
+          DEPLOY_COMMAND: args.deployCommand || 'npm run deploy',
+        },
+        fetcher: typeof runtimeCtx?.fetcher === 'function' ? runtimeCtx.fetcher : fetch,
       });
     }
   ),

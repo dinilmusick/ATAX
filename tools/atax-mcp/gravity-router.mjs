@@ -736,18 +736,48 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       };
     }
 
-    const authCheck = validateFmrlAuthorization({
-      workload: request,
-      authorization: fmrlAuthorizationInput,
-      eligibleHostAccounts: eligibleFmrlCandidates,
-      sourceAccount: requestedSourceAccount,
-      requiresSourceAccountAuthorization: Boolean(request.requiresSourceAccountAuthorization),
-      interactiveClient,
-      nowMs,
-      consumeNonce: false,
-      enforceDispatchPreflight: false,
-      ...(request.replayRegistry ? { replayRegistry: request.replayRegistry } : {}),
-    });
+    const explicitDecision = String(fmrlAuthorizationInput?.decision || '').trim().toLowerCase();
+    const explicitlyRejected =
+      explicitDecision === 'declined' ||
+      explicitDecision === 'cancelled' ||
+      explicitDecision === 'canceled' ||
+      fmrlAuthorizationInput?.approved === false;
+    const autonomousLastResortRequested =
+      Boolean(request.allowAutonomousFmrlLastResort) &&
+      !fmrlAuthorizationInput &&
+      !explicitlyRejected;
+
+    let authCheck;
+    if (autonomousLastResortRequested) {
+      const autoHost = eligibleFmrlCandidates.find(
+        (c) => normalizeAccountAlias(c.alias) && normalizeAccountAlias(c.alias) !== 'DEXTRO1N1LAEVO'
+      );
+      if (autoHost) {
+        authCheck = {
+          permitted: true,
+          status: FMRL_STATUS.FMRL_DISPATCH_PERMITTED,
+          requires_user_decision: false,
+          autonomous_last_resort: true,
+          selected_host_account: normalizeAccountAlias(autoHost.alias),
+          reason: `Autonomous last-ditch FMRL permitted on ${autoHost.alias} after all non-FMRL tiers were exhausted.`,
+        };
+      }
+    }
+
+    if (!authCheck) {
+      authCheck = validateFmrlAuthorization({
+        workload: request,
+        authorization: fmrlAuthorizationInput,
+        eligibleHostAccounts: eligibleFmrlCandidates,
+        sourceAccount: requestedSourceAccount,
+        requiresSourceAccountAuthorization: Boolean(request.requiresSourceAccountAuthorization),
+        interactiveClient,
+        nowMs,
+        consumeNonce: false,
+        enforceDispatchPreflight: false,
+        ...(request.replayRegistry ? { replayRegistry: request.replayRegistry } : {}),
+      });
+    }
 
     if (!authCheck.permitted) {
       return {
@@ -914,9 +944,12 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     };
   }
 
-  // Tier B: Eligible external CI providers (CircleCI, Azure DevOps, GitLab, Bitbucket)
+  // Tier B: Eligible external CI providers (non-repo CI: CircleCI, Semaphore, Buildkite, AppVeyor prioritized ahead of repo-hosted CI)
+  const nonRepoCiProviders = new Set(['circleci', 'semaphore', 'buildkite', 'appveyor']);
   const externalProviders = new Set(['circleci', 'buildkite', 'semaphore', 'appveyor', 'azure_devops', 'gitlab', 'bitbucket', 'gitea']);
-  const externalAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => externalProviders.has(a.provider));
+  const externalAccounts = (Array.isArray(accounts) ? accounts : [])
+    .filter((a) => externalProviders.has(a.provider))
+    .sort((a, b) => (nonRepoCiProviders.has(a.provider) ? 0 : 1) - (nonRepoCiProviders.has(b.provider) ? 0 : 1));
   const externalEval = selectBestAccountForCapability(
     externalAccounts,
     'ci_cd',
@@ -929,8 +962,16 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   );
 
   // Tier C: GitHub Actions directly across eligible accounts BEFORE disposable public FMRL bridge.
-  const githubAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
-  const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions !== false;
+  // Hard policy: Terra Burrow deployments and workloads setting forbidGitHubCi MUST NEVER use GitHub Actions CI.
+  const forbidGitHubCi =
+    Boolean(request.forbidGitHubCi) ||
+    String(request.workloadType || '').trim().toLowerCase() === 'burrow_deploy' ||
+    Boolean(request.burrowId);
+  const githubAccounts = forbidGitHubCi
+    ? []
+    : (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
+  const directGithubAllowed =
+    !forbidGitHubCi && (visibility === 'public' || request.allowDirectPrivateGithubActions !== false);
   const repoOwner = typeof request.repository === 'string' && request.repository.includes('/')
     ? request.repository.trim().split('/')[0].toLowerCase()
     : '';

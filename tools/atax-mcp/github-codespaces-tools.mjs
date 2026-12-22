@@ -36,10 +36,46 @@ function resolveGithub(ctx, principal, account) {
   return resolveProviderAccount(ctx.env, principal, 'github', account);
 }
 
+const CODESPACES_ENDPOINT_TESTING_PATTERNS = [
+  /\bendpoint[-_\s]+parity\b/i,
+  /\bparity[-_\s]+test/i,
+  /\b(?:curl|wget|httpie|xh)\b[^\n]*https?:\/\//i,
+  /\bfetch\s*\(\s*['"`]https?:\/\//i,
+  /https?:\/\/[^\s'"]+\.(?:workers\.dev|vercel\.app|onrender\.com|fly\.dev|pages\.dev|netlify\.app|railway\.app)/i,
+  /\b(?:smoke|endpoint|api)\s*[-_ ]?(?:test|probe|check|parity)\b[^\n]*(?:https?:\/\/|localhost|127\.0\.0\.1|\/api\/)/i,
+];
+
+export function detectCodespacesEndpointTestingViolation(input = {}) {
+  const fields = [
+    input.command,
+    input.display_name,
+    input.purpose,
+    input.reason,
+    input.path,
+  ]
+    .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    .join(' \n ');
+  if (!fields) return null;
+  for (const rx of CODESPACES_ENDPOINT_TESTING_PATTERNS) {
+    if (rx.test(fields)) {
+      return {
+        blocked: true,
+        blocked_by_codespaces_endpoint_policy: true,
+        code: 'CODESPACES_ENDPOINT_TESTING_FORBIDDEN',
+        execution_plane: 'blocked',
+        reason:
+          'GitHub Codespaces are strictly forbidden for hitting/testing application endpoints or endpoint parity testing. Use configured cloud compute sandboxes (Daytona, E2B, Modal, Blaxel) or ATAX remote workers instead.',
+        recommended_providers: ['daytona', 'e2b', 'modal', 'blaxel', 'atax_remote_worker'],
+      };
+    }
+  }
+  return null;
+}
+
 export const githubCodespacesTools = [
   tool(
     'atax_github_codespace_create',
-    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) inside Ferna/Furnace as Tier 3 scarce interactive cloud (120 core-hours/month free tier). Follows cloud-first policy (minimizing Tier 4 local compute). Prefer Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel) when sufficient; never use for standard CI; STOP after work and do not delete until at least 3 days (72 hours) old.',
+    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) inside Ferna/Furnace as Tier 3 scarce interactive cloud (120 core-hours/month free tier). NEVER use GitHub Codespaces for hitting/testing application endpoints or endpoint parity testing — use cloud compute sandboxes (Daytona, E2B, Modal, Blaxel) or ATAX remote workers instead. Never use for standard CI; STOP after work and do not delete until at least 3 days (72 hours) old.',
     'atax:github:create',
     one('Create GitHub Codespace', {
       repository: s('GitHub owner/name repository', 205),
@@ -58,6 +94,10 @@ export const githubCodespacesTools = [
       required_arch: { type: 'string', maxLength: 32, description: 'Optional required CPU architecture checked during local-worker-first preflight (e.g. x64, arm64)' },
     }, ['repository']),
     async (a, _db, p, ctx) => {
+      const endpointViolation = detectCodespacesEndpointTestingViolation(a);
+      if (endpointViolation) {
+        return { created: false, ...endpointViolation };
+      }
       let localWorkers = [];
       let preflightChecked = false;
       try {
@@ -269,7 +309,7 @@ export const githubCodespacesTools = [
 
   tool(
     'atax_github_codespace_exec',
-    'Execute a remote shell command, file read/write, dev-server process action, or port inspection on a provisioned GitHub Codespace via the configured SSH execution bridge (or return a sanitized gh codespace ssh handoff spec).',
+    'Execute a remote shell command, file read/write, dev-server process action, or port inspection on a provisioned GitHub Codespace via the configured SSH execution bridge. NEVER use Codespaces for hitting/testing application endpoints or endpoint parity testing (use Daytona, E2B, Modal, Blaxel, or ATAX remote workers instead).',
     'atax:fmrl:execute',
     one('Codespace remote execution', {
       name: s('GitHub Codespace name', 128),
@@ -286,6 +326,12 @@ export const githubCodespacesTools = [
       account: { type: 'string', maxLength: 48, description: 'Named GH_KEY_<ALIAS> credential' },
     }, ['name', 'action']),
     async (a, _db, p, ctx) => {
+      if (a.action === 'exec' || a.action === 'process') {
+        const endpointViolation = detectCodespacesEndpointTestingViolation(a);
+        if (endpointViolation) {
+          return { ok: false, ...endpointViolation };
+        }
+      }
       const selected = resolveGithub(ctx, p, a.account);
       const bridge = createCodespaceExecutionBridge({
         bridgeUrl: ctx.env?.CODESPACES_EXEC_BRIDGE_URL || null,
