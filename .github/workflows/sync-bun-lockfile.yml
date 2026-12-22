@@ -1,0 +1,44 @@
+name: One-time Bun lockfile format sync
+
+on:
+  push:
+    branches:
+      - feat/floks-constellation-menus
+    paths:
+      - package.json
+      - .github/workflows/sync-bun-lockfile.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atax-bun-lockfile-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Regenerate Bun lockfile with current Bun format
+        run: bun install --no-progress
+      - name: Commit only Bun lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bun.lock
+          if git diff --cached --quiet; then
+            echo "bun.lock is already synchronized."
+            exit 0
+          fi
+          git commit -m "chore(lockfile): preserve current Bun lockfile format"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git rebase "origin/${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
