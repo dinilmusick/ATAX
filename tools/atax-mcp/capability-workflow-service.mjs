@@ -25,6 +25,10 @@ import {
   CAPABILITY_WORKFLOW_ENTITY_KIND,
 } from '../../shared/capability-workflow-identity-contract.mjs';
 import {
+  createDistributedWorkflowDispatcher,
+  defaultWorkflowDispatchStore,
+} from './distributed-workflow-dispatcher.mjs';
+import {
   DEFAULT_NODE_TIMEOUT_MS,
   DEFAULT_RUN_TIMEOUT_MS,
   MAX_CHECKPOINT_BYTES,
@@ -1607,6 +1611,9 @@ export function createCapabilityWorkflowService({
     confirmed = false,
     timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
     idempotencyKey = null,
+    correlationId = null,
+    awaitCompletion = true,
+    executionMode = null,
     nowMs = Date.now(),
     context = {},
     resumeRunId = null,
@@ -1621,6 +1628,22 @@ export function createCapabilityWorkflowService({
     if (!principal?.id) throw new Error('Authenticated principal is required.');
     if (_depth > MAX_SUBWORKFLOW_DEPTH) {
       throw new Error(`Sub-workflow nesting exceeded maximum depth (${MAX_SUBWORKFLOW_DEPTH}).`);
+    }
+
+    if ((awaitCompletion === false || executionMode === 'event_driven') && _depth === 0 && !resumeRunId) {
+      return admitWorkflowRun({
+        db,
+        principal,
+        workflowId,
+        definition,
+        inputs,
+        confirmed,
+        timeoutMs,
+        idempotencyKey,
+        correlationId,
+        nowMs,
+        context,
+      });
     }
 
     let workflow;
@@ -3213,6 +3236,270 @@ export function createCapabilityWorkflowService({
     }
 
     return receipt;
+  }
+
+  /**
+   * Workstream 2: Durable non-blocking workflow admission.
+   * Persists temporary/saved workflow + immutable run snapshot + deterministically
+   * decomposed initial ready dispatches + compact outbox wake-up events atomically
+   * BEFORE returning the run identifier to the MCP caller.
+   */
+  async function admitWorkflowRun({
+    db,
+    principal,
+    workflowId = null,
+    definition = null,
+    inputs = {},
+    confirmed = false,
+    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+    idempotencyKey = null,
+    correlationId = null,
+    nowMs = Date.now(),
+    context = {},
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+
+    let workflow;
+    if (workflowId) {
+      workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+      if (!workflow) {
+        const err = new Error(`Workflow "${workflowId}" not found.`);
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+    } else if (definition) {
+      const composed = await composeWorkflow({ db, principal, definition, kind: 'temporary', nowMs });
+      workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId: composed.workflowId, nowMs });
+    } else {
+      throw new Error('Either workflowId or definition is required to admit a workflow.');
+    }
+
+    if (isTemporaryWorkflowExpired(workflow, nowMs)) {
+      const err = new Error('Temporary workflow has expired (24-hour retention limit).');
+      err.code = 'WORKFLOW_EXPIRED';
+      throw err;
+    }
+    if (workflow.ownerId !== principal.id) {
+      const err = new Error('Workflow owner authorization failed.');
+      err.code = 'UNAUTHORIZED';
+      throw err;
+    }
+
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: workflow.definition });
+    const knownWorkflowsById = await loadTransitiveWorkflowGraph({
+      db,
+      principal,
+      rootDefinition: workflow.definition,
+      selfWorkflowId: workflow.id,
+      nowMs,
+    });
+    const validation = validateWorkflowDefinition(workflow.definition, {
+      endpointResolver,
+      adapterRegistry,
+      knownWorkflowsById,
+      selfWorkflowId: workflow.id,
+      maxSubworkflowDepth: MAX_SUBWORKFLOW_DEPTH,
+      maxTotalNodes: MAX_TOTAL_EXECUTION_NODES,
+    });
+    if (!validation.valid) {
+      const err = new Error(`Workflow validation failed: ${validation.errors.join(' ')}`);
+      err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
+      err.validation = validation;
+      throw err;
+    }
+
+    if (isObj(workflow.definition.inputSchema)) {
+      const inputCheck = validateValueAgainstPortSchema(inputs, workflow.definition.inputSchema, 'inputs');
+      if (!inputCheck.valid) {
+        const err = new Error(`Workflow input schema validation failed: ${inputCheck.errors.join(' ')}`);
+        err.code = 'WORKFLOW_INPUT_SCHEMA_INVALID';
+        throw err;
+      }
+    }
+
+    const cleanIdempotencyKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 160)
+      : null;
+
+    if (cleanIdempotencyKey) {
+      const priorRun = await store.findRunByIdempotencyKey(db, {
+        ownerId: principal.id,
+        workflowId: workflow.id,
+        idempotencyKey: cleanIdempotencyKey,
+      });
+      if (priorRun) {
+        return {
+          admitted: true,
+          idempotentReplay: true,
+          entityKind: WORKFLOW_ENTITY_KIND,
+          workflowId: workflow.id,
+          runId: priorRun.id,
+          workflowKind: workflow.kind,
+          workflowRevision: priorRun.workflowRevision || workflow.revision,
+          correlationId: priorRun.correlationId || priorRun.id,
+          idempotencyKey: cleanIdempotencyKey,
+          status: priorRun.status,
+          executionMode: priorRun.executionMode || 'event_driven',
+          admittedAt: priorRun.admittedAt || priorRun.startedAt,
+          expiresAt: workflow.expiresAt ?? null,
+        };
+      }
+    }
+
+    const run = createWorkflowRunRecord({
+      workflow,
+      ownerId: principal.id,
+      nowMs,
+    });
+    const effectiveTimeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_RUN_TIMEOUT_MS, 500), 300_000);
+    run.status = 'admitted';
+    run.executionMode = 'event_driven';
+    run.correlationId = typeof correlationId === 'string' && correlationId.trim()
+      ? correlationId.trim().slice(0, 160)
+      : run.id;
+    run.idempotencyKey = cleanIdempotencyKey;
+    run.inputsSnapshot = redactSecretFields(isObj(inputs) ? inputs : {});
+    run.budgets = {
+      runTimeoutMs: effectiveTimeout,
+      maxDepth: Number.isInteger(workflow.definition.policy?.maxDepth)
+        ? workflow.definition.policy.maxDepth
+        : MAX_SUBWORKFLOW_DEPTH,
+      maxTotalNodes: Number.isInteger(workflow.definition.policy?.maxTotalNodes)
+        ? workflow.definition.policy.maxTotalNodes
+        : MAX_TOTAL_EXECUTION_NODES,
+    };
+    run.admittedAt = new Date(nowMs).toISOString();
+
+    const activeDispatcher =
+      context.dispatcher ||
+      dispatcher ||
+      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore });
+
+    // Persist durable run record in workflow store before acknowledging
+    await store.recordRun(db, run);
+
+    const { admission, decomposition, dispatches, outboxEvents } =
+      await activeDispatcher.admitAndDecomposeRun({
+        db,
+        principal,
+        workflow,
+        run,
+        inputs: run.inputsSnapshot,
+        confirmed,
+        correlationId: run.correlationId,
+        idempotencyKey: cleanIdempotencyKey,
+        nowMs,
+      });
+
+    return {
+      admitted: true,
+      idempotentReplay: Boolean(admission?.idempotentReplay),
+      entityKind: WORKFLOW_ENTITY_KIND,
+      workflowId: workflow.id,
+      runId: admission?.runId || run.id,
+      workflowKind: workflow.kind,
+      workflowScope: workflow.scope || (workflow.kind === 'saved' ? 'reusable' : 'temporary'),
+      workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+      correlationId: run.correlationId,
+      idempotencyKey: cleanIdempotencyKey,
+      status: admission?.status || 'admitted',
+      executionMode: 'event_driven',
+      initialDispatchIds: dispatches.map((d) => d.dispatchId),
+      outboxEvents: outboxEvents.map((e) => ({
+        eventId: e.eventId,
+        eventType: e.eventType,
+        dispatchId: e.dispatchId,
+        nodeId: e.nodeId,
+        targetClass: e.targetClass,
+      })),
+      decomposition: {
+        totalNodes: decomposition.totalNodes,
+        waves: decomposition.waves,
+        readyNodeIds: decomposition.parallelizableNodeIds,
+      },
+      admittedAt: admission?.admittedAt || run.admittedAt,
+      expiresAt: workflow.expiresAt ?? null,
+    };
+  }
+
+  /**
+   * Workstream 6: Reconciles a completed/failed node dispatch receipt, unlocks
+   * downstream nodes via deterministic decomposition, and persists the final
+   * root workflow receipt once all required nodes reach a terminal state.
+   */
+  async function reconcileWorkflowDispatchReceipt({
+    db,
+    principal,
+    workflowId,
+    runId,
+    workerId,
+    dispatchId,
+    fencingToken,
+    receipt,
+    inputs = {},
+    confirmed = false,
+    nowMs = Date.now(),
+    context = {},
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!workflow) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const runs = await store.listRuns(db, { ownerId: principal.id, workflowId: workflow.id, nowMs });
+    const run = runs.find((r) => r.id === runId) || {
+      id: runId,
+      workflowId: workflow.id,
+      workflowRevision: workflow.revision,
+      definitionSnapshot: workflow.definition,
+      ownerId: principal.id,
+      status: 'running',
+      startedAt: new Date(nowMs).toISOString(),
+    };
+
+    const activeDispatcher =
+      context.dispatcher ||
+      dispatcher ||
+      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore });
+
+    const result = await activeDispatcher.reconcileDispatchReceipt({
+      db,
+      principal,
+      workflow,
+      run,
+      workerId,
+      dispatchId,
+      fencingToken,
+      receipt,
+      inputs: isObj(inputs) && Object.keys(inputs).length > 0 ? inputs : (run.inputsSnapshot || {}),
+      confirmed,
+      nowMs,
+    });
+
+    if (result.accepted && result.rootReceipt) {
+      run.status = result.rootReceipt.status;
+      run.finalOutputSummary = result.rootReceipt.finalOutput;
+      run.completedAt = result.rootReceipt.completedAt;
+      run.nodeSummaries = result.rootReceipt.dispatches.map((d) => ({
+        nodeId: d.nodeId,
+        status: d.status === 'succeeded' ? 'completed' : d.status,
+        dispatchId: d.dispatchId,
+        workerId: d.workerId,
+        targetClass: d.targetClass,
+        gravityProfileId: d.gravityProfileId,
+        selectedProvider: d.selectedProvider,
+        selectedAccount: d.selectedAccount,
+        selectedResourceId: d.selectedResourceId,
+      }));
+      await store.recordRun(db, run);
+    } else if (result.accepted && run.status === 'admitted') {
+      run.status = 'running';
+      await store.recordRun(db, run);
+    }
+
+    return result;
   }
 
   /**
@@ -4865,6 +5152,8 @@ export function createCapabilityWorkflowService({
     discoverCapabilities,
     composeWorkflow,
     validateWorkflow,
+    admitWorkflowRun,
+    reconcileWorkflowDispatchReceipt,
     executeWorkflow,
     inspectWorkflow,
     editWorkflow,
