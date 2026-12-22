@@ -472,6 +472,10 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
           ...(base.computeJobsPolicy || {}),
           ...(patch?.computeJobsPolicy && typeof patch.computeJobsPolicy === 'object' ? patch.computeJobsPolicy : {}),
         },
+        localMcpPolicy: {
+          ...(base.localMcpPolicy || {}),
+          ...(patch?.localMcpPolicy && typeof patch.localMcpPolicy === 'object' ? patch.localMcpPolicy : {}),
+        },
         workerId,
         revision: nextRevision,
         rollbackOfRevision: rollbackOfRevision ?? null,
