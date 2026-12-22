@@ -453,7 +453,19 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       const sessionId = patch.sessionId || patch.workerSessionId || patch.worker_session_id || undefined;
       const connState = patch.connectionState || patch.connection_state || (patch.status === 'offline' ? 'offline' : 'connected');
       const execState = patch.executionState || patch.execution_state || undefined;
+      const incomingMeta =
+        patch.metadata && typeof patch.metadata === 'object' && !Array.isArray(patch.metadata)
+          ? patch.metadata
+          : {};
       const metaPatch = {
+        ...incomingMeta,
+        ...(patch.installedApps !== undefined ? { installedApps: Array.isArray(patch.installedApps) ? patch.installedApps : [] } : {}),
+        ...(patch.workspacePolicy !== undefined ? { workspacePolicy: patch.workspacePolicy } : {}),
+        ...(patch.locallyAuthorized !== undefined ? { locallyAuthorized: patch.locallyAuthorized } : {}),
+        ...(patch.effectiveConfig !== undefined ? { effectiveConfig: patch.effectiveConfig } : {}),
+        ...(patch.recentNativeLaunchResults !== undefined
+          ? { recentNativeLaunchResults: Array.isArray(patch.recentNativeLaunchResults) ? patch.recentNativeLaunchResults.slice(-30) : [] }
+          : {}),
         ...(sessionId ? { workerSessionId: String(sessionId).trim().slice(0, 128) } : {}),
         ...(connState && CONNECTION_STATES.includes(String(connState).toLowerCase()) ? { connectionState: String(connState).toLowerCase() } : {}),
         ...(execState && EXECUTION_STATES.includes(String(execState).toLowerCase()) ? { executionState: String(execState).toLowerCase() } : {}),
