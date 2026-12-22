@@ -13,6 +13,10 @@ import {
   evaluateCapabilityEligibility,
   computeCapabilityWeight,
   routeCicdExecution,
+  classifyGravityFailure,
+  recordGravityAccountOutcome,
+  defaultGravityFailoverState,
+  applyGravityFailoverState,
 } from './gravity-router.mjs';
 import { probeProviderAccount, dispatchRemoteCi } from './provider-adapters.mjs';
 import {
@@ -777,11 +781,13 @@ export async function executeCiWithFailover({
   dispatchFn = dispatchRemoteCi,
   allocationState = defaultCiAllocationState,
   rotatorState = defaultAccountRotatorState,
+  gravityFailoverState = defaultGravityFailoverState,
   fetcher = fetch,
   nowMs = Date.now(),
-  maxAttempts = 3,
+  maxAttempts = 5,
 } = {}) {
-  const decision = allocateCiExecution(accounts, request, { allocationState, rotatorState, nowMs });
+  const gravityAccounts = applyGravityFailoverState(accounts, gravityFailoverState, nowMs);
+  const decision = allocateCiExecution(gravityAccounts, { ...request, gravityFailoverState }, { allocationState, rotatorState, nowMs });
 
   if (decision.tier === 'A_LOCAL_RUNTIME') {
     return {
@@ -910,6 +916,13 @@ export async function executeCiWithFailover({
         { ok: false, authFailed: true, error: msg },
         nowMs
       );
+      recordGravityAccountOutcome(
+        gravityFailoverState,
+        candidate.provider,
+        candidate.alias,
+        classifyGravityFailure({ status: 401, message: msg }, { nowMs }),
+        nowMs
+      );
       attempts.push({
         provider: candidate.provider,
         alias: candidate.alias,
@@ -940,6 +953,13 @@ export async function executeCiWithFailover({
           rateLimitLimit: dispatchResult?.rate_limit_limit ?? null,
           rateLimitResetAt: dispatchResult?.rate_limit_reset_at ?? null,
         },
+        nowMs
+      );
+      recordGravityAccountOutcome(
+        gravityFailoverState,
+        candidate.provider,
+        candidate.alias,
+        { ok: true, statusCode: 200 },
         nowMs
       );
       recordEstimatedBurn(rotatorState, candidate.provider, candidate.alias, {
@@ -978,15 +998,19 @@ export async function executeCiWithFailover({
       };
     } catch (err) {
       const classified = classifyDispatchError(err);
+      const gravityClassified = classifyGravityFailure(err, { nowMs });
       recordCiAllocationOutcome(allocationState, candidate.provider, candidate.alias, classified, nowMs);
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, gravityClassified, nowMs);
       attempts.push({
         provider: candidate.provider,
         alias: candidate.alias,
         tier: candidate.tier,
         ok: false,
-        status_code: classified.statusCode,
-        rate_limited: classified.rateLimited,
-        auth_failed: classified.authFailed,
+        status_code: classified.statusCode ?? gravityClassified.statusCode,
+        failure_kind: gravityClassified.kind,
+        rate_limited: classified.rateLimited || gravityClassified.rateLimited,
+        auth_failed: classified.authFailed || gravityClassified.authFailed,
+        suspended: gravityClassified.suspended,
         error: classified.error,
       });
       lastError = classified.error;
