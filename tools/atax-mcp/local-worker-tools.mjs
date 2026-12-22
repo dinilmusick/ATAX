@@ -21,7 +21,14 @@ import {
   REMOTE_MESSAGE_CONTENT_FORMATS,
 } from '../../shared/atax-remote-contracts.mjs';
 import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
-import { DEFAULT_DEVICE_STALE_SECONDS, normalizeExecutionTarget } from '../../shared/distributed-workflow-contract.mjs';
+import {
+  DEFAULT_DEVICE_STALE_SECONDS,
+  buildIdempotencyKey,
+  buildLogicalIdempotencyKey,
+  createDispatchId,
+  createExecutionEnvelope,
+  normalizeExecutionTarget,
+} from '../../shared/distributed-workflow-contract.mjs';
 import {
   createRemoteDeviceTargetAdapter,
   defaultWorkflowDispatchStore,
@@ -1600,50 +1607,83 @@ const remoteManagementTools = [
       const workerId = assertTargetWorkerId(args.workerId);
       const timeoutMs = Math.max(1000, Math.min(60000, Number(args.timeoutMs) || 15000));
       const ownerId = String(principal?.id || ctx?.env?.MCP_OWNER_SUBJECT || 'owner');
+      const workflowId = 'atax_remote_local_mcp';
+      const nodeId = 'local_mcp_call';
       const runId = `localmcp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+      const dispatchId = createDispatchId('disp_localmcp_');
+      const idempotencyKey = buildIdempotencyKey(runId, nodeId, 1);
+      const logicalKey = buildLogicalIdempotencyKey(runId, nodeId);
+      const leaseSeconds = Math.max(30, Math.ceil((timeoutMs + 15000) / 1000));
+      const envelope = createExecutionEnvelope({
+        dispatchId,
+        workflowId,
         runId,
-        workflowId: 'atax_remote_local_mcp',
-        nodeId: 'local_mcp_call',
+        nodeId,
+        target: { class: 'remote_device', workerId },
+        attempt: 1,
+        fenceToken: 1,
+        timeoutMs,
+        inputs: {
+          op: 'mcp.call',
+          appId: args.appId || null,
+          port: args.port || null,
+          path: args.path || null,
+          host: args.host || '127.0.0.1',
+          method: args.method,
+          params: args.params || {},
+          id: args.rpcId ?? 1,
+          sessionId: args.sessionId || null,
+          timeoutMs,
+          maxResponseBytes: args.maxResponseBytes || null,
+        },
+        nodeSpec: {
+          kind: 'capability_endpoint',
+          capabilityCategory: 'local_mcp',
+          label: `local_mcp.call:${args.method}`.slice(0, 160),
+          timeoutMs,
+        },
+        policy: {
+          maxAttempts: 1,
+          leaseSeconds,
+        },
+        ownerSubject: ownerId,
+      });
+      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+        dispatchId,
+        workflowId,
+        runId,
+        nodeId,
         ownerId,
+        attempt: 1,
+        idempotencyKey,
+        logicalKey,
         targetClass: 'remote_device',
         targetWorkerId: workerId,
-        payload: {
-          protocol: 'atax-workflow-execution-v1',
-          execution: {
-            op: 'mcp.call',
-            appId: args.appId || null,
-            port: args.port || null,
-            path: args.path || null,
-            host: args.host || '127.0.0.1',
-            method: args.method,
-            params: args.params || {},
-            id: args.rpcId ?? 1,
-            sessionId: args.sessionId || null,
-            timeoutMs,
-            maxResponseBytes: args.maxResponseBytes || null,
-          },
-        },
-        timeoutMs,
-        leaseDurationMs: Math.max(30000, timeoutMs + 15000),
+        status: 'pending',
+        fencingToken: 1,
+        envelope,
       });
       const adapter = createRemoteDeviceTargetAdapter({
         dispatchStore: defaultWorkflowDispatchStore,
-        pollIntervalMs: 150,
+        pollIntervalMs: 750,
       });
       const completed = await adapter.execute({
         db,
         dispatch,
         timeoutMs: Math.min(55000, timeoutMs + 5000),
       });
-      const receipt = completed?.receipt || completed?.result || null;
+      const receipt = completed?.receipt || null;
+      const value = receipt?.output?.value ?? completed?.result ?? receipt;
+      const succeeded = completed?.status === 'succeeded' && receipt?.status !== 'failed' && value?.ok !== false;
       return {
-        ok: completed?.status === 'completed' && receipt?.ok !== false,
+        ok: succeeded,
         workerId,
         dispatchId: completed?.dispatchId || dispatch.dispatchId,
         status: completed?.status || 'unknown',
-        result: receipt,
-        error: completed?.error || (receipt?.ok === false ? receipt?.error || 'Local MCP call failed.' : null),
+        result: value,
+        error: succeeded
+          ? null
+          : (completed?.errorMessage || receipt?.error?.message || value?.error || completed?.error || 'Local MCP call failed.'),
       };
     }
   ),
@@ -1664,42 +1704,75 @@ const remoteManagementTools = [
       const workerId = assertTargetWorkerId(args.workerId);
       const timeoutMs = Math.max(1000, Math.min(30000, Number(args.timeoutMs) || 8000));
       const ownerId = String(principal?.id || ctx?.env?.MCP_OWNER_SUBJECT || 'owner');
+      const workflowId = 'atax_remote_local_mcp';
+      const nodeId = 'local_mcp_discover';
       const runId = `localmcpdisc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+      const dispatchId = createDispatchId('disp_localmcpdisc_');
+      const idempotencyKey = buildIdempotencyKey(runId, nodeId, 1);
+      const logicalKey = buildLogicalIdempotencyKey(runId, nodeId);
+      const leaseSeconds = Math.max(30, Math.ceil((timeoutMs + 10000) / 1000));
+      const envelope = createExecutionEnvelope({
+        dispatchId,
+        workflowId,
         runId,
-        workflowId: 'atax_remote_local_mcp',
-        nodeId: 'local_mcp_discover',
+        nodeId,
+        target: { class: 'remote_device', workerId },
+        attempt: 1,
+        fenceToken: 1,
+        timeoutMs,
+        inputs: {
+          op: 'mcp.discover',
+          probe: args.probe !== false,
+          timeoutMs,
+        },
+        nodeSpec: {
+          kind: 'capability_endpoint',
+          capabilityCategory: 'local_mcp',
+          label: 'local_mcp.discover',
+          timeoutMs,
+        },
+        policy: {
+          maxAttempts: 1,
+          leaseSeconds,
+        },
+        ownerSubject: ownerId,
+      });
+      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+        dispatchId,
+        workflowId,
+        runId,
+        nodeId,
         ownerId,
+        attempt: 1,
+        idempotencyKey,
+        logicalKey,
         targetClass: 'remote_device',
         targetWorkerId: workerId,
-        payload: {
-          protocol: 'atax-workflow-execution-v1',
-          execution: {
-            op: 'mcp.discover',
-            probe: args.probe !== false,
-            timeoutMs,
-          },
-        },
-        timeoutMs,
-        leaseDurationMs: Math.max(20000, timeoutMs + 10000),
+        status: 'pending',
+        fencingToken: 1,
+        envelope,
       });
       const adapter = createRemoteDeviceTargetAdapter({
         dispatchStore: defaultWorkflowDispatchStore,
-        pollIntervalMs: 150,
+        pollIntervalMs: 750,
       });
       const completed = await adapter.execute({
         db,
         dispatch,
         timeoutMs: Math.min(35000, timeoutMs + 5000),
       });
-      const receipt = completed?.receipt || completed?.result || null;
+      const receipt = completed?.receipt || null;
+      const value = receipt?.output?.value ?? completed?.result ?? receipt;
+      const succeeded = completed?.status === 'succeeded' && receipt?.status !== 'failed' && value?.ok !== false;
       return {
-        ok: completed?.status === 'completed' && receipt?.ok !== false,
+        ok: succeeded,
         workerId,
         dispatchId: completed?.dispatchId || dispatch.dispatchId,
         status: completed?.status || 'unknown',
-        result: receipt,
-        error: completed?.error || (receipt?.ok === false ? receipt?.error || 'Local MCP discovery failed.' : null),
+        result: value,
+        error: succeeded
+          ? null
+          : (completed?.errorMessage || receipt?.error?.message || value?.error || completed?.error || 'Local MCP discovery failed.'),
       };
     }
   ),

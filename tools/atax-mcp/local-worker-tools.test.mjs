@@ -903,3 +903,150 @@ test('atax_remote_workers_availability returns heartbeat-verified fresh availabi
   );
   assert.deepEqual(macosWorkers.workers.map((w) => w.workerId), ['mac-studio-fresh']);
 });
+
+test('atax_compute_remote_local_mcp_discover & _call emit valid envelopes and observe cross-isolate succeeded receipts', async () => {
+  const { createWorkflowDispatchStore } = await import('./distributed-workflow-dispatcher.mjs');
+  const { DISTRIBUTED_WORKFLOW_PROTOCOL } = await import('../../shared/distributed-workflow-contract.mjs');
+
+  const discoverTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_local_mcp_discover');
+  const callTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_local_mcp_call');
+  assert.ok(discoverTool, 'atax_compute_remote_local_mcp_discover should be registered');
+  assert.ok(callTool, 'atax_compute_remote_local_mcp_call should be registered');
+
+  // Shared fake Supabase table simulating two isolated Cloudflare Worker instances.
+  const rows = new Map();
+  const makeDb = (onInsert = null) => ({
+    async rpc(name, params = {}) {
+      if (name === 'atax_mcp_workflow_dispatch_create_v1') {
+        const p = params.payload;
+        assert.ok(p.dispatchId, 'dispatchId must be provided');
+        assert.ok(p.idempotencyKey, 'idempotencyKey must be provided');
+        assert.ok(p.envelope && typeof p.envelope === 'object', 'envelope must be provided');
+        const row = {
+          dispatch_id: p.dispatchId,
+          workflow_id: p.workflowId,
+          run_id: p.runId,
+          node_id: p.nodeId,
+          owner_subject: params.owner_subject_in,
+          attempt: p.attempt || 1,
+          idempotency_key: p.idempotencyKey,
+          logical_key: p.logicalKey,
+          target_class: p.targetClass || 'remote_device',
+          target_worker_id: p.targetWorkerId,
+          status: 'pending',
+          fencing_token: 1,
+          envelope: p.envelope,
+          receipt: null,
+        };
+        rows.set(row.dispatch_id, structuredClone(row));
+        if (onInsert) setTimeout(() => onInsert(row), 20);
+        return structuredClone(row);
+      }
+      if (name === 'atax_mcp_workflow_dispatch_claim_for_consumer_v1') {
+        const target = Array.from(rows.values()).find(
+          (r) => r.status === 'pending' && r.target_worker_id === params.consumer_id_in
+        );
+        if (!target) return null;
+        target.status = 'accepted';
+        target.fencing_token += 1;
+        return structuredClone(target);
+      }
+      if (name === 'atax_mcp_workflow_dispatch_complete_v1') {
+        const target = rows.get(params.dispatch_id_in);
+        if (!target) return { accepted: false, reason: 'not_found' };
+        if (target.target_worker_id !== params.worker_id_in) return { accepted: false, reason: 'worker_mismatch' };
+        if (target.fencing_token !== params.fencing_token_in) return { accepted: false, reason: 'stale_fencing_token' };
+        target.status = params.status_in;
+        target.receipt = params.receipt_in;
+        return { accepted: true, duplicate: false, dispatch: structuredClone(target) };
+      }
+      if (name === 'atax_mcp_workflow_dispatch_reconcile_expired_v1') {
+        return [];
+      }
+      throw new Error(`unexpected rpc ${name}`);
+    },
+    async request(path) {
+      const m = /^workflow_node_dispatches\?dispatch_id=eq\.([^&]+)/.exec(path);
+      if (m) {
+        const row = rows.get(decodeURIComponent(m[1]));
+        return row ? [structuredClone(row)] : [];
+      }
+      return [];
+    },
+  });
+
+  // Separate isolate store simulates the remote worker polling & posting receipt on a different CF isolate.
+  const remoteIsolateStore = createWorkflowDispatchStore();
+  let capturedInputs = [];
+  let nextOutput = null;
+
+  const db = makeDb(async () => {
+    const claimed = await remoteIsolateStore.claimDispatchForConsumer(db, {
+      consumerId: 'mac-mini-test',
+      targetClasses: ['remote_device'],
+    });
+    assert.ok(claimed, 'remote isolate should claim pending dispatch');
+    capturedInputs.push(claimed.envelope.inputs.value);
+    const receipt = {
+      protocol: DISTRIBUTED_WORKFLOW_PROTOCOL,
+      dispatchId: claimed.dispatchId,
+      workflowId: claimed.workflowId,
+      runId: claimed.runId,
+      nodeId: claimed.nodeId,
+      workerId: 'mac-mini-test',
+      status: 'succeeded',
+      attempt: 1,
+      fenceToken: claimed.fencingToken,
+      output: { mode: 'inline', value: nextOutput },
+      error: null,
+    };
+    const done = await remoteIsolateStore.completeDispatch(db, {
+      workerId: 'mac-mini-test',
+      dispatchId: claimed.dispatchId,
+      fencingToken: claimed.fencingToken,
+      receipt,
+    });
+    assert.equal(done.accepted, true);
+  });
+
+  const principal = { id: 'owner-1', scopes: new Set(['atax:read', 'atax:write']) };
+  const ctx = { env: {}, fetcher: fetch };
+
+  nextOutput = { ok: true, workerId: 'mac-mini-test', endpoints: [{ appId: 'vscode', port: 3000, healthy: true }] };
+  const discRes = await discoverTool.invoke({ workerId: 'mac-mini-test', probe: true, timeoutMs: 3000 }, db, principal, ctx);
+  assert.equal(discRes.ok, true);
+  assert.equal(discRes.status, 'succeeded');
+  assert.deepEqual(discRes.result, nextOutput);
+  assert.equal(discRes.error, null);
+  assert.equal(capturedInputs[0].op, 'mcp.discover');
+  assert.equal(capturedInputs[0].probe, true);
+
+  nextOutput = { ok: true, httpStatus: 200, rpc: { jsonrpc: '2.0', id: 7, result: { tools: [{ name: 'list_files_code' }] } } };
+  const callRes = await callTool.invoke(
+    { workerId: 'mac-mini-test', appId: 'vscode', method: 'tools/list', params: {}, rpcId: 7, timeoutMs: 3000 },
+    db,
+    principal,
+    ctx
+  );
+  assert.equal(callRes.ok, true);
+  assert.equal(callRes.status, 'succeeded');
+  assert.deepEqual(callRes.result, nextOutput);
+  assert.equal(callRes.error, null);
+  assert.equal(capturedInputs[1].op, 'mcp.call');
+  assert.equal(capturedInputs[1].appId, 'vscode');
+  assert.equal(capturedInputs[1].method, 'tools/list');
+  assert.equal(capturedInputs[1].id, 7);
+
+  // Default-deny response (ok: false inside receipt.output.value) must surface ok: false cleanly.
+  nextOutput = { ok: false, status: 'not_allowlisted', error: 'Endpoint port 9999 is not allowlisted.' };
+  const deniedRes = await callTool.invoke(
+    { workerId: 'mac-mini-test', port: 9999, method: 'tools/list', timeoutMs: 3000 },
+    db,
+    principal,
+    ctx
+  );
+  assert.equal(deniedRes.ok, false);
+  assert.equal(deniedRes.status, 'succeeded');
+  assert.equal(deniedRes.result.status, 'not_allowlisted');
+  assert.match(deniedRes.error, /9999/);
+});
