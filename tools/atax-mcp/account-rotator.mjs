@@ -508,13 +508,9 @@ export async function executeWithAccountRotation({
         error: msg,
         nowMs,
       });
-      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
-        ok: false,
-        statusCode: 401,
-        error: msg,
-        nowMs,
-      });
-      attempts.push({ provider: candidate.provider, alias: candidate.alias, ok: false, statusCode: 401, error: msg, failureCategory: 'auth_failed' });
+      const credClassified = classifyGravityFailure({ status: 401, message: msg }, { nowMs });
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, credClassified, nowMs);
+      attempts.push({ provider: candidate.provider, alias: candidate.alias, ok: false, statusCode: 401, error: msg, failureKind: credClassified.kind });
       lastError = msg;
       continue;
     }
@@ -533,8 +529,7 @@ export async function executeWithAccountRotation({
       recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
         ok: true,
         statusCode,
-        nowMs,
-      });
+      }, nowMs);
       const unitsConsumed =
         typeof response?.unitsConsumed === 'number' && response.unitsConsumed > 0
           ? response.unitsConsumed
@@ -572,30 +567,27 @@ export async function executeWithAccountRotation({
     } catch (err) {
       const statusCode = typeof err?.status === 'number' ? err.status : typeof err?.statusCode === 'number' ? err.statusCode : 503;
       const msg = err instanceof Error ? err.message : String(err || 'Provider execution failed');
-      const classification = classifyGravityFailure({ statusCode, error: msg, headers: err?.headers || null });
+      const classification = classifyGravityFailure(
+        { status: statusCode, message: msg, headers: err?.headers || null },
+        { nowMs },
+      );
       harvestProviderResponseHeaders(state, candidate.provider, candidate.alias, {
         headers: err?.headers || null,
         statusCode,
         error: msg,
         nowMs,
       });
-      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
-        ok: false,
-        statusCode,
-        error: msg,
-        headers: err?.headers || null,
-        nowMs,
-      });
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, classification, nowMs);
       attempts.push({
         provider: candidate.provider,
         alias: candidate.alias,
         ok: false,
         statusCode,
         error: msg,
-        failureCategory: classification.category,
+        failureKind: classification.kind,
       });
       lastError = msg;
-      if (!classification.shouldFailover) break;
+      if (!classification.failoverEligible) break;
     } finally {
       releaseAccountLease(state, candidate.provider, candidate.alias);
     }
