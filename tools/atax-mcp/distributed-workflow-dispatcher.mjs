@@ -22,6 +22,8 @@ import {
   buildLogicalIdempotencyKey,
   createDispatchId,
   createExecutionEnvelope,
+  createExecutionReceipt,
+  createOutboxEventRef,
   normalizeExecutionTarget,
   selectExecutionPlacement,
   validateExecutionEnvelope,
@@ -33,6 +35,13 @@ import {
   createRecursiveEnvelope,
   spawnChildEnvelope,
 } from './fmrl-recursive-envelope.mjs';
+import {
+  isAtaxRemoteProvider,
+  isForbiddenComputeProvider,
+  isGeneralCiComputeProvider,
+} from '../../shared/gravity-policy.mjs';
+import { routeUnifiedComputeViaGravity } from './gravity-resource-sources.mjs';
+import { dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -61,6 +70,13 @@ function normalizeDbDispatchRow(row) {
     receipt: row.receipt ?? null,
     fmrlCorrelationId: row.fmrlCorrelationId ?? row.fmrl_correlation_id ?? null,
     fmrlDepth: Number(row.fmrlDepth ?? row.fmrl_depth ?? 0),
+    gravityProfileId: row.gravityProfileId ?? row.gravity_profile_id ?? row.envelope?.gravity?.profileId ?? null,
+    selectedProvider: row.selectedProvider ?? row.selected_provider ?? row.envelope?.gravity?.provider ?? null,
+    selectedAccount: row.selectedAccount ?? row.selected_account ?? row.envelope?.gravity?.account ?? null,
+    selectedResourceId: row.selectedResourceId ?? row.selected_resource_id ?? row.envelope?.gravity?.resourceId ?? null,
+    executionEvidence: Array.isArray(row.executionEvidence ?? row.execution_evidence)
+      ? cloneJson(row.executionEvidence ?? row.execution_evidence)
+      : [],
     cancelRequested: Boolean(row.cancelRequested ?? row.cancel_requested ?? false),
     cancelReason: row.cancelReason ?? row.cancel_reason ?? null,
     errorCode: row.errorCode ?? row.error_code ?? null,
@@ -80,6 +96,10 @@ function normalizeDbDispatchRow(row) {
 export function createWorkflowDispatchStore() {
   const byDispatchId = new Map();
   const idByIdempotencyKey = new Map();
+  const outboxByEventId = new Map();
+  const outboxIdByIdempotencyKey = new Map();
+  const admittedRunsById = new Map();
+  const admittedRunIdByIdempotencyKey = new Map();
   const listeners = new Set();
 
   function emit(event) {
