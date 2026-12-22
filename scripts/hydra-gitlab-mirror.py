@@ -105,18 +105,44 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
     return gl_http_path
 
 
+def redeem_atax_vault_lease(broker_url, lease_token):
+    if not broker_url or not lease_token:
+        raise RuntimeError(
+            "ATAX_VAULT_LEASE_REQUIRED: ATAX Vault is the sole provider of tokens. "
+            "Pass --vault-broker-url and --vault-lease-token (never store static tokens in CI or repos)."
+        )
+    req = urllib.request.Request(
+        broker_url,
+        data=json.dumps({"lease_token": lease_token}).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {lease_token}",
+            "Content-Type": "application/json",
+            "User-Agent": "ATAX-Hydra-B2-Backup/2.1",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("ok") or not isinstance(data.get("credentials"), dict):
+        raise RuntimeError(f"ATAX Vault lease redemption failed: {data.get('errorCode') or data.get('error') or 'unknown'}")
+    return data["credentials"]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Hydra GitHub -> GitLab Mirror Runner")
     parser.add_argument("--drive-id", default=os.environ.get("HYDRA_DRIVE_ID", ""))
     parser.add_argument("--repository", default=os.environ.get("HYDRA_TARGET_REPOSITORY", ""))
     parser.add_argument("--max-repos", type=int, default=int(os.environ.get("HYDRA_MAX_REPOS", "50") or "50"))
     parser.add_argument("--gitlab-namespace", default=os.environ.get("HYDRA_GITLAB_NAMESPACE", ""))
+    parser.add_argument("--vault-broker-url", default=os.environ.get("ATAX_VAULT_BROKER_URL", ""))
+    parser.add_argument("--vault-lease-token", default=os.environ.get("ATAX_VAULT_LEASE_TOKEN", ""))
     args = parser.parse_args()
 
-    gh_token = (os.environ.get("HYDRA_GITHUB_TOKEN") or os.environ.get("GH_MIRROR_TOKEN") or "").strip()
-    gl_token = (os.environ.get("HYDRA_GITLAB_TOKEN") or os.environ.get("GL_MIRROR_TOKEN") or "").strip()
+    creds = redeem_atax_vault_lease(args.vault_broker_url.strip(), args.vault_lease_token.strip())
+    gh_token = str(creds.get("HYDRA_GITHUB_TOKEN") or "").strip()
+    gl_token = str(creds.get("HYDRA_GITLAB_TOKEN") or "").strip()
     if not gh_token or not gl_token:
-        print(json.dumps({"ok": False, "error": "Missing HYDRA_GITHUB_TOKEN or HYDRA_GITLAB_TOKEN"}))
+        print(json.dumps({"ok": False, "error": "ATAX Vault lease missing required HYDRA_GITHUB_TOKEN / HYDRA_GITLAB_TOKEN"}))
         sys.exit(1)
 
     secrets = [gh_token, gl_token]
