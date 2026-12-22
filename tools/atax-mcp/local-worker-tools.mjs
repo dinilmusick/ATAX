@@ -756,6 +756,73 @@ const remoteManagementTools = [
   ),
 
   tool(
+    'atax_compute_remote_native_apps_list',
+    'List the installed desktop applications inventory, recent native app launch results, and native app allowlist policy reported by a target ATAX Remote machine.',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        query: { type: 'string', maxLength: 120 },
+        limit: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const [workers, effectiveState, desiredConfig, recordedResults] = await Promise.all([
+        store.listWorkers().catch(() => []),
+        control.getEffectiveState(workerId).catch(() => null),
+        control.getDesiredConfig(workerId).catch(() => null),
+        typeof control.listNativeAppLaunchResults === 'function'
+          ? control.listNativeAppLaunchResults(workerId, { limit: 30 }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      const worker = Array.isArray(workers)
+        ? workers.find((w) => w?.worker_id === workerId || w?.workerId === workerId) || null
+        : null;
+      const meta = worker?.metadata && typeof worker.metadata === 'object' ? worker.metadata : {};
+      const allApps = Array.isArray(meta.installedApps) && meta.installedApps.length > 0
+        ? meta.installedApps
+        : Array.isArray(effectiveState?.installedApps)
+          ? effectiveState.installedApps
+          : Array.isArray(effectiveState?.effective_state?.installedApps)
+            ? effectiveState.effective_state.installedApps
+            : [];
+      const q = String(args.query || '').trim().toLowerCase();
+      const filtered = q
+        ? allApps.filter((app) => {
+            if (!app || typeof app !== 'object') return false;
+            return [app.name, app.appId, app.bundleId, app.path]
+              .filter(Boolean)
+              .some((v) => String(v).toLowerCase().includes(q));
+          })
+        : allApps;
+      const limit = Math.max(1, Math.min(500, Number(args.limit) || 200));
+      const mergedResultsById = new Map();
+      const metaResults = Array.isArray(meta.recentNativeLaunchResults) ? meta.recentNativeLaunchResults : [];
+      for (const item of [...metaResults, ...(Array.isArray(recordedResults) ? recordedResults : [])]) {
+        if (!item || typeof item !== 'object') continue;
+        const key = String(item.launchId || item.id || `${item.appId || item.bundleId || 'app'}:${item.reportedAt || ''}`);
+        mergedResultsById.set(key, item);
+      }
+      const recentNativeLaunchResults = Array.from(mergedResultsById.values()).slice(-30);
+      return {
+        ok: true,
+        workerId,
+        found: Boolean(worker || effectiveState),
+        online: Boolean(worker && worker.status === 'online'),
+        installedAppCount: allApps.length,
+        matchedCount: filtered.length,
+        installedApps: filtered.slice(0, limit),
+        recentNativeLaunchResults,
+        nativeAppPolicy: desiredConfig?.nativeApps || desiredConfig?.config?.nativeApps || null,
+      };
+    }
+  ),
+
+  tool(
     'atax_compute_remote_android_app_install',
     'Push an HTTPS Android APK installation prompt to a connected ATAX Remote Android device. The device downloads and verifies the APK and prompts the user via Android system installer.',
     'atax:write',
