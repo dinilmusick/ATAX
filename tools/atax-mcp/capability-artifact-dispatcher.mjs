@@ -123,6 +123,23 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
   },
   {
     capability_slug: 'module-hydra',
+    slug: 'hydra-sync-mirror-appveyor',
+    name: 'Hydra Sync & Mirror (AppVeyor)',
+    artifact_kind: 'ci_workflow_yaml',
+    ci_provider: 'appveyor',
+    file_path: 'appveyor.yml',
+    media_type: 'text/yaml',
+    metadata: { non_repo_ci: true, orchestrator_mode: 'thin_worker_external_ci', module: 'hydra', vault_sole_provider: true, static_ci_secrets_forbidden: true },
+    content: [
+      'image: Ubuntu2204',
+      'build: off',
+      'test_script:',
+      '  - sh: python3 scripts/hydra-gitlab-mirror.py --drive-id "{{DRIVE_ID}}" --repository "{{TARGET_REPOSITORY}}" --max-repos "{{MAX_REPOS}}" --vault-broker-url "{{ATAX_VAULT_BROKER_URL}}" --vault-lease-token "{{ATAX_VAULT_LEASE_TOKEN}}"',
+      '',
+    ].join('\n'),
+  },
+  {
+    capability_slug: 'module-hydra',
     slug: 'hydra-repo-b2-backup-circleci',
     name: 'Hydra Large-Repo B2 Backup (CircleCI)',
     artifact_kind: 'ci_workflow_yaml',
@@ -304,13 +321,24 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
 
 export function renderArtifactTemplate(template = '', variables = {}) {
   const safeVars = variables && typeof variables === 'object' ? variables : {};
+  const lowerLookup = new Map();
+  for (const [k, v] of Object.entries(safeVars)) {
+    if (v !== undefined && v !== null && String(v) !== '') {
+      lowerLookup.set(String(k).trim().toLowerCase(), v);
+    }
+  }
   const substituted = [];
   const missing = [];
   const rendered = String(template || '').replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_match, rawKey) => {
     const key = String(rawKey).trim();
-    if (Object.prototype.hasOwnProperty.call(safeVars, key) && safeVars[key] !== undefined && safeVars[key] !== null) {
+    if (Object.prototype.hasOwnProperty.call(safeVars, key) && safeVars[key] !== undefined && safeVars[key] !== null && String(safeVars[key]) !== '') {
       substituted.push(key);
       return String(safeVars[key]).replace(/\0/g, '');
+    }
+    const ciVal = lowerLookup.get(key.toLowerCase());
+    if (ciVal !== undefined && ciVal !== null && String(ciVal) !== '') {
+      substituted.push(key);
+      return String(ciVal).replace(/\0/g, '');
     }
     missing.push(key);
     return '';
@@ -435,7 +463,17 @@ export async function dispatchCapabilityArtifactToCi({
   }
 
   const artifact = selection.artifact;
-  const rendered = renderArtifactTemplate(artifact.content || '', variables);
+  const effectiveVariables = {
+    ...(parameters && typeof parameters === 'object' ? parameters : {}),
+    ...(variables && typeof variables === 'object' ? variables : {}),
+  };
+  if (repository && !effectiveVariables.TARGET_REPOSITORY && !effectiveVariables.target_repository) {
+    effectiveVariables.TARGET_REPOSITORY = repository;
+  }
+  if (!effectiveVariables.MAX_REPOS && !effectiveVariables.max_repos && /\{\{\s*MAX_REPOS\s*\}\}/i.test(artifact.content || '')) {
+    effectiveVariables.MAX_REPOS = 50;
+  }
+  const rendered = renderArtifactTemplate(artifact.content || '', effectiveVariables);
   const artifactForbidsGitHub = Boolean(artifact.metadata?.forbid_github_ci) || effectiveForbidGitHubCi;
 
   const targetProvider = String(artifact.ci_provider || '').trim().toLowerCase();
@@ -456,6 +494,12 @@ export async function dispatchCapabilityArtifactToCi({
     return aNonRepo - bNonRepo;
   });
 
+  const preferredProvidersList = [...new Set([
+    ...(targetProvider ? [targetProvider] : []),
+    ...(Array.isArray(preferredCiProviders) ? preferredCiProviders.map((p) => String(p).trim().toLowerCase()) : []),
+    ...NON_REPO_CI_PROVIDERS,
+  ].filter(Boolean))];
+
   const dispatchResult = await executeCiWithFailover({
     accounts: prioritizedAccounts,
     request: {
@@ -465,12 +509,12 @@ export async function dispatchCapabilityArtifactToCi({
       forbidGitHubCi: artifactForbidsGitHub,
       allowDirectPrivateGithubActions: !artifactForbidsGitHub,
       preferNonRepoCi: true,
-      preferredProviders: targetProvider ? [targetProvider, ...NON_REPO_CI_PROVIDERS] : [...NON_REPO_CI_PROVIDERS],
+      preferredProviders: preferredProvidersList,
       allowAutonomousFmrlLastResort: !artifactForbidsGitHub && Boolean(allowAutonomousFmrlLastResort),
       pipelineFile: artifact.file_path || undefined,
       workflowContent: rendered.rendered,
-      parameters: parameters && typeof parameters === 'object' ? parameters : variables,
-      inputs: variables,
+      parameters: parameters && typeof parameters === 'object' ? parameters : effectiveVariables,
+      inputs: effectiveVariables,
     },
     resolveCredential: credentialLookup,
     credentialLookup,
@@ -478,11 +522,18 @@ export async function dispatchCapabilityArtifactToCi({
     nowMs,
   });
 
+  const dispatched = Boolean(dispatchResult?.ok || dispatchResult?.dispatched);
+
   return {
-    ok: Boolean(dispatchResult?.dispatched),
+    ok: dispatched,
+    dispatched,
     orchestrator_mode: 'thin_worker_external_ci',
     forbid_github_ci: artifactForbidsGitHub,
-    vault_sole_provider: Boolean(variables?.ATAX_VAULT_LEASE_TOKEN || parameters?.atax_vault_lease_token),
+    vault_sole_provider: Boolean(
+      effectiveVariables?.ATAX_VAULT_LEASE_TOKEN ||
+      effectiveVariables?.atax_vault_lease_token ||
+      parameters?.atax_vault_lease_token
+    ),
     artifact: {
       capability,
       slug: artifact.slug,
