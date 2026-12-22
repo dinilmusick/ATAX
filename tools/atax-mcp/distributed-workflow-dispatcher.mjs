@@ -1624,6 +1624,9 @@ export function createDistributedWorkflowDispatcher({
   localWorkerStore = null,
   listDeployments = null,
   cloudRemoteTargets = [],
+  gravityPool = null,
+  routeCompute = null,
+  env = {},
   fetcher = globalThis.fetch,
   getAuthHeader = null,
   pollIntervalMs = 25,
@@ -1634,6 +1637,10 @@ export function createDistributedWorkflowDispatcher({
     createRemoteDeviceTargetAdapter({ dispatchStore, pollIntervalMs }),
     createHttpPushTargetAdapter({ targetClass: 'atax_deployment', fetcher, getAuthHeader, dispatchStore }),
     createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
+    createNonRepoCiTargetAdapter({ dispatchStore, env, fetcher }),
+    createCloudflareWorkerTargetAdapter({ dispatchStore }),
+    createGenericComputeTargetAdapter({ targetClass: 'cloud_sandbox', dispatchStore }),
+    createGenericComputeTargetAdapter({ targetClass: 'persistent_hosting', dispatchStore }),
   ];
   for (const a of defaultAdapters) {
     adapterByClass.set(a.targetClass, a);
@@ -1767,6 +1774,18 @@ export function createDistributedWorkflowDispatcher({
         .map((d) => d.targetWorkerId)
         .filter(Boolean)
     );
+    const failedProviders = new Set(
+      existingForNode
+        .filter((d) => d.status === 'failed' || d.status === 'expired' || d.status === 'rejected')
+        .map((d) => d.selectedProvider)
+        .filter(Boolean)
+    );
+    const failedResourceIds = new Set(
+      existingForNode
+        .filter((d) => d.status === 'failed' || d.status === 'expired' || d.status === 'rejected')
+        .map((d) => d.selectedResourceId || d.targetWorkerId)
+        .filter(Boolean)
+    );
 
     let lastFailure = null;
     let startAttempt = existingForNode.length > 0
@@ -1817,15 +1836,70 @@ export function createDistributedWorkflowDispatcher({
     }
 
     for (let attempt = startAttempt + 1; attempt <= maxAttempts; attempt += 1) {
+      // Workstream 5: When a unified Gravity pool or router is configured,
+      // obtain a real Gravity decision and re-evaluate on retries instead of
+      // blindly retrying the same failed provider.
+      let gravityMeta = null;
+      let gravityTargetOverride = null;
+      if (gravityPool || typeof routeCompute === 'function') {
+        let gDecision = await selectComputeViaGravity({
+          node: { ...node, placement: effectivePlacement },
+          workflow,
+          policy: workflow?.definition?.policy || {},
+          excludeResourceIds: Array.from(failedResourceIds),
+          excludeProviders: Array.from(failedProviders),
+          estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+        });
+        if (!gDecision?.ok && failedProviders.size > 0) {
+          gDecision = await selectComputeViaGravity({
+            node: { ...node, placement: effectivePlacement },
+            workflow,
+            policy: workflow?.definition?.policy || {},
+            excludeResourceIds: Array.from(failedResourceIds),
+            excludeProviders: [],
+            estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+          });
+        }
+        if (gDecision?.ok && gDecision.selected) {
+          const gTargetClass = mapGravityResourceToTargetClass(gDecision.selected);
+          const gWorkerId = gDecision.selected.workerId || gDecision.selected.metadata?.workerId || gDecision.selected.resourceId || gDecision.selected.id;
+          gravityMeta = {
+            profileId: gDecision.profileId || resolveNodeGravityProfile(node, workflow?.definition?.policy || {}),
+            provider: gDecision.selected.provider || null,
+            account: gDecision.selected.account || gDecision.selected.accountId || gDecision.selected.metadata?.accountAlias || null,
+            resourceId: gDecision.selected.resourceId || gDecision.selected.id || null,
+            targetClass: gTargetClass,
+            decisionId: gDecision.decisionId || null,
+          };
+          gravityTargetOverride = {
+            workerId: gWorkerId,
+            targetClass: gTargetClass,
+            provider: gDecision.selected.provider || null,
+            platform: gDecision.selected.metadata?.platform || null,
+            appUrl: gDecision.selected.metadata?.appUrl || null,
+            endpointIdentity: gDecision.selected.metadata?.endpointIdentity || `gravity://${gWorkerId}`,
+          };
+        }
+      }
+
       const currentTargets = attempt === startAttempt + 1 ? targets : await resolveTargets();
-      const placementResult = selectExecutionPlacement({
-        placement: { ...effectivePlacement, mode },
-        targets: currentTargets,
-        ownerSubject: principal.id,
-        estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
-        excludeWorkerIds: Array.from(failedWorkerIds),
-        nowMs: nowProvider(),
-      });
+      const placementResult = gravityTargetOverride
+        ? {
+            ok: true,
+            location: 'remote',
+            mode,
+            target: currentTargets.find((t) => t.workerId === gravityTargetOverride.workerId) || gravityTargetOverride,
+            score: 0,
+            reason: `gravity_selected:${gravityMeta.provider}:${gravityMeta.resourceId}`,
+          }
+        : selectExecutionPlacement({
+            placement: { ...effectivePlacement, mode },
+            targets: currentTargets,
+            ownerSubject: principal.id,
+            estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+            excludeWorkerIds: Array.from(failedWorkerIds),
+            nowMs: nowProvider(),
+          });
 
       // If no alternative worker remained after exclusions, retry without exclusions if still allowed
       let selected = placementResult;
@@ -1910,6 +1984,7 @@ export function createDistributedWorkflowDispatcher({
           leaseSeconds,
         },
         fmrl: childFmrl.envelope,
+        gravity: gravityMeta,
         ownerSubject: principal.id,
         nowMs: nowProvider(),
       });
@@ -1943,6 +2018,14 @@ export function createDistributedWorkflowDispatcher({
           envelope,
           fmrlCorrelationId: childFmrl.envelope.rootRunId,
           fmrlDepth: childFmrl.envelope.depth,
+          ...(gravityMeta
+            ? {
+                gravityProfileId: gravityMeta.profileId,
+                selectedProvider: gravityMeta.provider,
+                selectedAccount: gravityMeta.account,
+                selectedResourceId: gravityMeta.resourceId,
+              }
+            : {}),
         },
         { nowMs: nowProvider() }
       );
@@ -1979,6 +2062,7 @@ export function createDistributedWorkflowDispatcher({
             score: selected.score ?? null,
             attempt,
             fencingToken: reconciled.fencingToken,
+            ...(gravityMeta ? { gravity: gravityMeta } : {}),
           },
         };
       }
@@ -2020,6 +2104,8 @@ export function createDistributedWorkflowDispatcher({
       };
 
       failedWorkerIds.add(target.workerId);
+      if (gravityMeta?.provider) failedProviders.add(gravityMeta.provider);
+      if (gravityMeta?.resourceId) failedResourceIds.add(gravityMeta.resourceId);
       if (!retryable || attempt >= maxAttempts) {
         break;
       }
