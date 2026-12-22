@@ -237,6 +237,9 @@ export function WorkingBrainsPanel({
         <ConstellationTileGrid
           items={orderedBrains}
           ariaLabel="Working Brains tile menu"
+          constellationForItem={(brain) => brain.expiresAt
+            ? { id: "temporary", label: "Temporary Working Brains" }
+            : { id: "persistent", label: "Working Brains" }}
           onReorder={setOrderedIds}
           trailingSlot={
             <Button
@@ -259,7 +262,6 @@ export function WorkingBrainsPanel({
                 id={brain.id}
                 title={brain.name}
                 ariaLabel={`Working Brain tile ${brain.name}`}
-                selected={isSelected}
                 selected={isSelected}
                 dataAttributes={{ 'data-working-brain-id': brain.id, 'data-testid': `working-brain-item-${brain.id}` }}
                 onClick={() => void onSelect(brain.id)}
