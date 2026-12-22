@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Brain, Pencil, Plus, RefreshCw, Check, X, Sliders, BookmarkPlus, LogOut } from 'lucide-react';
 import type { BrainGraphRecord } from '../types/substrate';
 import { Button } from './ui/Button';
-import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
 
 type AutoMountMode = 'off' | 'suggest' | 'auto';
 
@@ -234,9 +234,12 @@ export function WorkingBrainsPanel({
           No Working Brains persisted yet. Create one above or refresh after an MCP client creates one.
         </div>
       ) : (
-        <DndTileGrid
+        <ConstellationTileGrid
           items={orderedBrains}
           ariaLabel="Working Brains tile menu"
+          constellationForItem={(brain) => brain.expiresAt
+            ? { id: "temporary", label: "Temporary Working Brains" }
+            : { id: "persistent", label: "Working Brains" }}
           onReorder={setOrderedIds}
           trailingSlot={
             <Button
@@ -254,11 +257,12 @@ export function WorkingBrainsPanel({
           renderTile={(brain) => {
             const isSelected = brain.id === selectedId;
             return (
-              <SortableTile
+              <ConstellationTile
                 key={brain.id}
                 id={brain.id}
                 title={brain.name}
                 ariaLabel={`Working Brain tile ${brain.name}`}
+                selected={isSelected}
                 dataAttributes={{ 'data-working-brain-id': brain.id, 'data-testid': `working-brain-item-${brain.id}` }}
                 onClick={() => void onSelect(brain.id)}
                 onDoubleClick={() => {

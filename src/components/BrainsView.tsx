@@ -10,7 +10,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
 import { VisionsGoalsGraphView } from './VisionsGoalsGraphView';
 import { WorkingBrainMixerPanel } from './WorkingBrainMixerPanel';
 import type { BrainDistortionMask, BrainGraphRecord, BrainMountOp } from '../types/substrate';
@@ -54,6 +54,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [showMixer, setShowMixer] = useState(false);
   const [consolidateNotice, setConsolidateNotice] = useState<string | null>(null);
   const [activeBrain, setActiveBrain] = useState<BrainSummaryRecord | null>(null);
+  const [selectedBrainId, setSelectedBrainId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
   const [promoteName, setPromoteName] = useState('');
@@ -427,19 +428,44 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
   if (activeBrain) {
     return (
-      <VisionsGoalsGraphView
-        refreshTick={refreshTick}
-        onLoadingChange={onLoadingChange}
-        brainId={activeBrain.id}
-        brainName={activeBrain.name}
-        brainScopeKey={activeBrain.scopeKey}
-        activeBrain={activeBrain}
-        allBrains={[...brains, ...(workingBrain ? [workingBrain] : [])]}
-        onBackToBrains={() => {
-          setActiveBrain(null);
-          void loadBrains();
-        }}
-      />
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
+        onClick={() => setActiveBrain(null)}
+      >
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Brain details: ${activeBrain.name}`}
+          className="flex h-[94vh] w-full max-w-[1600px] flex-col overflow-hidden rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] shadow-2xl"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-4 py-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[var(--atax-theme-node-text)]">{activeBrain.name}</div>
+              <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">Brain details and controls</div>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => setActiveBrain(null)} aria-label="Close Brain details">
+              <X className="h-3.5 w-3.5" />
+              Close
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            <VisionsGoalsGraphView
+              refreshTick={refreshTick}
+              onLoadingChange={onLoadingChange}
+              brainId={activeBrain.id}
+              brainName={activeBrain.name}
+              brainScopeKey={activeBrain.scopeKey}
+              activeBrain={activeBrain}
+              allBrains={[...brains, ...(workingBrain ? [workingBrain] : [])]}
+              onBackToBrains={() => {
+                setActiveBrain(null);
+                void loadBrains();
+              }}
+            />
+          </div>
+        </section>
+      </div>
     );
   }
 
@@ -684,9 +710,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
       {/* Long-Term Brains Grid (Standard DND-Kit Two-Half Tiles) */}
       <div className="flex-1 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/50 rounded-sm overflow-y-auto">
-        <DndTileGrid
+        <ConstellationTileGrid
           items={brains}
           ariaLabel="Long-term Brains tile menu"
+          constellationForItem={(brain) => ({ id: brain.isDefault ? "system" : "custom", label: brain.isDefault ? "System Brain" : "Long-term Brains" })}
           onReorder={(reorderedIds) => {
             setBrains((prev) => {
               const map = new Map(prev.map((b) => [b.id, b]));
@@ -709,11 +736,13 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           renderTile={(brain) => {
             const mounted = mountedList.find((m) => m.brainId === brain.id);
             return (
-              <SortableTile
+              <ConstellationTile
                 key={brain.id}
                 id={brain.id}
                 title={brain.name}
                 ariaLabel={`Brain tile ${brain.name}`}
+                selected={selectedBrainId === brain.id}
+                onClick={() => setSelectedBrainId(brain.id)}
                 onDoubleClick={() => setActiveBrain(brain)}
                 dataAttributes={{ 'data-brain-id': brain.id }}
                 className={`bg-[var(--atax-theme-canvas-panel-strong)] transition-colors ${

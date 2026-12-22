@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Gauge, RefreshCw, Save, X } from 'lucide-react';
 import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
-import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
 import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
 import { Button } from './ui/Button';
 import { Surface } from './ui/Surface';
@@ -106,6 +106,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
   const [readinessFilter,setReadinessFilter] = useState<'all'|'ready'|'unavailable'>('all');
   const [notice,setNotice] = useState<string|null>(null);
   const [tileOrder,setTileOrder] = useState<string[]>([]);
+  const [selectedTileId,setSelectedTileId] = useState<string | null>(null);
 
   const loadModels = useCallback(async(): Promise<IntelligenceModelsSubstrateResponse | null> =>{
     onLoadingChange?.(true);
@@ -273,19 +274,21 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
       {notice && <div role="status" className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
 
       <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
-        <DndTileGrid
+        <ConstellationTileGrid
           items={orderedModels.map(model=>({id:modelTileId(model),model}))}
           onReorder={setTileOrder}
           ariaLabel="Inference model tiles"
+          constellationForItem={(item) => ({ id: item.model.providerId || "other", label: item.model.providerId || "Other models" })}
           gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
           renderTile={(item)=>{
             const model=item.model;
             return (
-              <SortableTile
+              <ConstellationTile
                 key={item.id}
                 id={item.id}
+                selected={selectedTileId === item.id}
+                onClick={()=>setSelectedTileId(item.id)}
                 onDoubleClick={()=>openModel(model)}
-                onClick={()=>undefined}
                 title={`${model.displayName} — double-click to edit intelligence profile`}
                 ariaLabel={`${model.displayName}, ${fingerprint(model)}`}
                 className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"

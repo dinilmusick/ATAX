@@ -18,7 +18,7 @@ import {
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../../utils/nodeTypography';
-import { DndTileGrid, SortableTile } from '../DndTileGrid';
+import { ConstellationTile, ConstellationTileGrid } from '../ConstellationTileGrid';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
 import { Button } from '../ui/Button';
 import { SelectInput, Surface, TextInput } from '../ui/Surface';
@@ -64,6 +64,7 @@ export function AccountsTilesView({
   onSaveAccount,
 }: AccountsTilesViewProps) {
   const [tileOrder, setTileOrder] = useState<string[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isRotating, setIsRotating] = useState(false);
 
@@ -200,10 +201,14 @@ export function AccountsTilesView({
       )}
 
       <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
-        <DndTileGrid
+        <ConstellationTileGrid
           items={orderedAccounts}
           onReorder={setTileOrder}
           ariaLabel="Created account tiles"
+          constellationForItem={(item) => {
+            const provider = PROVIDER_CATALOG.find((entry) => entry.id === item.accountRecord.provider);
+            return { id: item.accountRecord.provider, label: provider?.label || item.accountRecord.provider };
+          }}
           gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
           renderTile={(item) => {
             const acct = item.accountRecord;
@@ -245,14 +250,16 @@ export function AccountsTilesView({
             });
 
             return (
-              <SortableTile
+              <ConstellationTile
                 key={item.id}
                 id={item.id}
                 dataAttributes={{
                   'data-account-tile': item.id,
                   'data-account-provider': acct.provider,
                 }}
-                onClick={() => {
+                selected={selectedAccountId === item.id}
+                onClick={() => setSelectedAccountId(item.id)}
+                onDoubleClick={() => {
                   if (entry) onInspectAccount(entry, acct);
                 }}
                 title={`${entry?.label || acct.provider} (${acct.alias}) — ${statusText}`}
