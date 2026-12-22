@@ -1971,8 +1971,33 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         backgroundRestricted: body.backgroundRestricted,
         maxExecutionSeconds: body.maxExecutionSeconds,
         leaseSeconds: body.leaseSeconds,
+        metadata: body.metadata,
+        installedApps: body.installedApps,
+        workspacePolicy: body.workspacePolicy,
+        locallyAuthorized: body.locallyAuthorized,
+        effectiveConfig: body.effectiveConfig,
+        recentNativeLaunchResults: body.recentNativeLaunchResults,
       });
       return json({ ok: true, worker });
+    }
+
+    const nativeResultMatch = url.pathname.match(/^\/api\/local-workers\/native-apps\/([a-zA-Z0-9._-]+)\/result$/);
+    if (req.method === 'POST' && nativeResultMatch) {
+      const body = await readJson(req);
+      const targetWorkerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!targetWorkerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(targetWorkerId);
+      const entry = await controlStore.recordNativeAppLaunchResult(targetWorkerId, nativeResultMatch[1], body, {
+        actor: targetWorkerId,
+      });
+      await store
+        .heartbeatWorker(targetWorkerId, {
+          recentNativeLaunchResults: Array.isArray(body.recentNativeLaunchResults)
+            ? body.recentNativeLaunchResults
+            : [entry],
+        })
+        .catch(() => {});
+      return json({ ok: true, result: entry });
     }
 
     // --- Distributed Capability Workflow Dispatch Endpoints (/api/remote/dispatches/*) ---
