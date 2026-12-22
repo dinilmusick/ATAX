@@ -309,6 +309,13 @@ export function defaultDesiredRemoteConfig(workerId, overrides = {}) {
       maxEndpointsPerApp: 8,
       authMode: 'atax_authenticated',
     },
+    localMcpPolicy: {
+      enabled: false,
+      allowDiscovery: false,
+      defaultTimeoutMs: 15_000,
+      maxResponseBytes: 1_048_576,
+      allowlist: [],
+    },
     privilegedHelperPolicy: {
       enabled: false,
       allowedOperations: ['health_ping', 'diagnostics_collect'],
@@ -333,6 +340,10 @@ export function defaultDesiredRemoteConfig(workerId, overrides = {}) {
     endpointExposurePolicy: {
       ...base.endpointExposurePolicy,
       ...(isPlainObject(overrides.endpointExposurePolicy) ? overrides.endpointExposurePolicy : {}),
+    },
+    localMcpPolicy: {
+      ...base.localMcpPolicy,
+      ...(isPlainObject(overrides.localMcpPolicy) ? overrides.localMcpPolicy : {}),
     },
     privilegedHelperPolicy: {
       ...base.privilegedHelperPolicy,
@@ -531,6 +542,72 @@ export function validateDesiredRemoteConfig(input, expectedWorkerId = null) {
     errors.push('computeJobsPolicy.maxTimeoutMs must be an integer between 5000 and 3600000');
   }
 
+  const rawLocalMcp = isPlainObject(input.localMcpPolicy) ? input.localMcpPolicy : {};
+  const localMcpDefaultTimeoutMs = Number(rawLocalMcp.defaultTimeoutMs ?? 15_000);
+  if (!Number.isInteger(localMcpDefaultTimeoutMs) || localMcpDefaultTimeoutMs < 1_000 || localMcpDefaultTimeoutMs > 60_000) {
+    errors.push('localMcpPolicy.defaultTimeoutMs must be an integer between 1000 and 60000.');
+  }
+  const localMcpMaxResponseBytes = Number(rawLocalMcp.maxResponseBytes ?? 1_048_576);
+  if (!Number.isInteger(localMcpMaxResponseBytes) || localMcpMaxResponseBytes < 4_096 || localMcpMaxResponseBytes > 4_194_304) {
+    errors.push('localMcpPolicy.maxResponseBytes must be an integer between 4096 and 4194304.');
+  }
+  const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  const localMcpAllowlist = [];
+  if (rawLocalMcp.allowlist !== undefined) {
+    if (!Array.isArray(rawLocalMcp.allowlist)) {
+      errors.push('localMcpPolicy.allowlist must be an array.');
+    } else {
+      for (const entry of rawLocalMcp.allowlist.slice(0, 64)) {
+        if (!isPlainObject(entry)) {
+          errors.push('localMcpPolicy.allowlist entries must be objects.');
+          continue;
+        }
+        const host = String(entry.host || '127.0.0.1').trim().toLowerCase();
+        if (!LOOPBACK_HOSTS.has(host)) {
+          errors.push(`localMcpPolicy.allowlist host "${host}" must be a loopback address (127.0.0.1, localhost, or ::1).`);
+          continue;
+        }
+        const port = Number(entry.port);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+          errors.push(`localMcpPolicy.allowlist port "${entry.port}" must be an integer between 1024 and 65535.`);
+          continue;
+        }
+        const transport = String(entry.transport || entry.protocol || 'http').trim().toLowerCase();
+        if (transport !== 'http') {
+          errors.push(`localMcpPolicy.allowlist transport "${transport}" must be "http".`);
+          continue;
+        }
+        const rawPath = String(entry.pathPrefix ?? entry.path ?? '/mcp').trim() || '/mcp';
+        if (!rawPath.startsWith('/') || rawPath.includes('\0') || rawPath.includes('..') || /\s/.test(rawPath)) {
+          errors.push(`localMcpPolicy.allowlist pathPrefix "${rawPath}" is invalid.`);
+          continue;
+        }
+        const pathPrefix = rawPath.replace(/\/{2,}/g, '/');
+        const appId = String(entry.appId || entry.id || `local-mcp-${port}`).trim();
+        if (!/^[a-zA-Z0-9._:@-]{1,120}$/.test(appId)) {
+          errors.push(`localMcpPolicy.allowlist appId "${appId}" is invalid.`);
+          continue;
+        }
+        const allowedMethods = Array.isArray(entry.allowedMethods) && entry.allowedMethods.length > 0
+          ? entry.allowedMethods.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 128)
+          : ['*'];
+        localMcpAllowlist.push({
+          appId,
+          name: typeof (entry.name || entry.label) === 'string' && String(entry.name || entry.label).trim()
+            ? String(entry.name || entry.label).trim().slice(0, 120)
+            : appId,
+          bundleId: typeof entry.bundleId === 'string' && entry.bundleId.trim()
+            ? entry.bundleId.trim().slice(0, 160)
+            : null,
+          transport: 'http',
+          port,
+          pathPrefix,
+          allowedMethods,
+        });
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { valid: false, errors };
   }
@@ -570,6 +647,13 @@ export function validateDesiredRemoteConfig(input, expectedWorkerId = null) {
         maxEndpointsPerApp,
         authMode,
       },
+      localMcpPolicy: {
+        enabled: Boolean(rawLocalMcp.enabled),
+        allowDiscovery: Boolean(rawLocalMcp.allowDiscovery),
+        defaultTimeoutMs: localMcpDefaultTimeoutMs,
+        maxResponseBytes: localMcpMaxResponseBytes,
+        allowlist: localMcpAllowlist,
+      },
       privilegedHelperPolicy: {
         enabled: Boolean(rawHelper.enabled),
         allowedOperations,
@@ -599,9 +683,14 @@ export function evaluateEffectiveConfiguration(desiredConfig, localCeiling = {},
     allowAppHosting: localCeiling.allowAppHosting !== false,
     allowNativeApps: Boolean(localCeiling.allowNativeApps),
     allowEndpointExposure: localCeiling.allowEndpointExposure !== false,
+    allowLocalMcpBridge: Boolean(localCeiling.allowLocalMcpBridge),
+    allowLocalMcpDiscovery: Boolean(localCeiling.allowLocalMcpDiscovery),
     allowPrivilegedHelper: Boolean(localCeiling.allowPrivilegedHelper),
     hardDeniedDirs: Array.isArray(localCeiling.hardDeniedDirs) ? localCeiling.hardDeniedDirs : [],
     hardDeniedNativeApps: Array.isArray(localCeiling.hardDeniedNativeApps) ? localCeiling.hardDeniedNativeApps : [],
+    hardDeniedLocalMcpPorts: Array.isArray(localCeiling.hardDeniedLocalMcpPorts)
+      ? localCeiling.hardDeniedLocalMcpPorts.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
+      : [],
     maxConcurrentAppsCeiling: Number.isInteger(localCeiling.maxConcurrentAppsCeiling)
       ? localCeiling.maxConcurrentAppsCeiling
       : 10,
@@ -710,6 +799,31 @@ export function evaluateEffectiveConfiguration(desiredConfig, localCeiling = {},
     deniedReasons.push('Application endpoint exposure is disabled by local machine policy.');
   }
 
+  // 5b. Generic local loopback MCP bridge policy (default-deny; local ceiling always wins)
+  const rawLocalMcpPolicy = desiredConfig.localMcpPolicy || {
+    enabled: false,
+    allowDiscovery: false,
+    defaultTimeoutMs: 15_000,
+    maxResponseBytes: 1_048_576,
+    allowlist: [],
+  };
+  const effectiveLocalMcpEnabled = Boolean(rawLocalMcpPolicy.enabled) && ceiling.allowLocalMcpBridge;
+  if (rawLocalMcpPolicy.enabled && !ceiling.allowLocalMcpBridge) {
+    pendingOwnerApproval.push({
+      capability: 'local_mcp_bridge',
+      reason: 'Central config requested generic local loopback MCP calls, but local machine policy ceiling disables local MCP bridge.',
+      remediation: 'Enable "Allow local loopback MCP bridge" in the ATAX Remote desktop app or local policy file.',
+    });
+  }
+  const effectiveLocalMcpDiscovery = effectiveLocalMcpEnabled &&
+    Boolean(rawLocalMcpPolicy.allowDiscovery) &&
+    ceiling.allowLocalMcpDiscovery;
+  const effectiveLocalMcpAllowlist = effectiveLocalMcpEnabled
+    ? (Array.isArray(rawLocalMcpPolicy.allowlist) ? rawLocalMcpPolicy.allowlist : []).filter(
+        (entry) => !ceiling.hardDeniedLocalMcpPorts.includes(Number(entry.port))
+      )
+    : [];
+
   // 6. Privileged helper policy
   let effectiveHelperEnabled = Boolean(desiredConfig.privilegedHelperPolicy.enabled) &&
     ceiling.allowPrivilegedHelper &&
@@ -761,6 +875,12 @@ export function evaluateEffectiveConfiguration(desiredConfig, localCeiling = {},
     endpointExposurePolicy: {
       ...desiredConfig.endpointExposurePolicy,
       enabled: effectiveEndpointEnabled,
+    },
+    localMcpPolicy: {
+      ...rawLocalMcpPolicy,
+      enabled: effectiveLocalMcpEnabled,
+      allowDiscovery: effectiveLocalMcpDiscovery,
+      allowlist: effectiveLocalMcpAllowlist,
     },
     privilegedHelperPolicy: {
       ...desiredConfig.privilegedHelperPolicy,

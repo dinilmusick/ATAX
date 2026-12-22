@@ -9,7 +9,8 @@ import {
   dispatchCapabilityArtifactToCi,
   NON_REPO_CI_PROVIDERS,
 } from './capability-artifact-dispatcher.mjs';
-import { resolveProviderAccount } from './provider-accounts.mjs';
+import { buildUnifiedAccounts, resolveProviderAccount, resolveUnifiedCredential } from './provider-accounts.mjs';
+import { mintVaultCredentialLease } from './vault-credential-broker.mjs';
 import {
   clearCapabilityOverlayForKey,
   createCapabilityInStore,
@@ -1079,19 +1080,110 @@ export const capabilityTools = [
       },
       ['capability']
     ),
-    async (args, db, _principal, ctx) => dispatchCapabilityArtifactToCi({
-      db,
-      accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
-      credentialLookup: ctx?.credentialLookup || null,
-      capability: args.capability,
-      artifactSlug: args.artifact_slug || null,
-      variables: args.variables || {},
-      repository: args.repository || '',
-      ref: args.ref || 'main',
-      preferredCiProviders: Array.isArray(args.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS,
-      forbidGitHubCi: Boolean(args.forbid_github_ci),
-      workloadType: args.workload_type || null,
-      fetcher: typeof ctx?.fetcher === 'function' ? ctx.fetcher : fetch,
-    })
+    async (args, db, principal, ctx) => {
+      const effectivePrincipal = principal || ctx?.principal || null;
+      const resolvedAccounts = Array.isArray(ctx?.ciAccounts) && ctx.ciAccounts.length > 0
+        ? ctx.ciAccounts
+        : (ctx?.env && effectivePrincipal ? buildUnifiedAccounts(ctx.env, effectivePrincipal, []) : []);
+      const resolvedCredentialLookup = typeof ctx?.credentialLookup === 'function'
+        ? ctx.credentialLookup
+        : (ctx?.env && effectivePrincipal
+            ? (prov, alias) => resolveUnifiedCredential(ctx.env, effectivePrincipal, prov, alias)
+            : null);
+
+      const vars = { ...(args.variables && typeof args.variables === 'object' ? args.variables : {}) };
+      const capLower = String(args.capability || '').trim().toLowerCase();
+      const targetRepo = String(vars.TARGET_REPOSITORY || vars.target_repository || args.repository || (capLower === 'module-hydra' ? 'dinilmusick/ATAX' : '')).trim();
+      if (targetRepo && !vars.TARGET_REPOSITORY) vars.TARGET_REPOSITORY = targetRepo;
+
+      let parameters = null;
+      if (capLower === 'module-hydra') {
+        const maxRepos = Math.max(1, Math.min(200, Math.floor(Number(vars.MAX_REPOS || vars.max_repos || 50))));
+        vars.MAX_REPOS = maxRepos;
+        let driveId = String(vars.DRIVE_ID || vars.drive_id || '').trim();
+        if (!driveId && db && typeof db.request === 'function') {
+          try {
+            const driveRows = await db.request('hydra_drives?select=drive_id&order=updated_at.desc&limit=1', { method: 'GET' });
+            if (Array.isArray(driveRows) && driveRows[0]?.drive_id) {
+              driveId = String(driveRows[0].drive_id).trim();
+            }
+          } catch {
+            // Optional fallback lookup; proceed without failing dispatch.
+          }
+        }
+        if (driveId) vars.DRIVE_ID = driveId;
+
+        const githubAccount = String(vars.GITHUB_ACCOUNT || vars.github_account || 'DINILMUSICK').toUpperCase();
+        const gitlabAccount = String(vars.GITLAB_ACCOUNT || vars.gitlab_account || 'TODADJP').toUpperCase();
+        const b2Account = String(vars.B2_ACCOUNT || vars.b2_account || 'TODADJP').toUpperCase();
+        const b2Bucket = String(vars.B2_BUCKET || vars.b2_bucket || 'atax-github-backups').trim();
+        const isB2 = String(args.artifact_slug || '').toLowerCase().includes('b2') || String(args.workload_type || '').toLowerCase() === 'hydra_b2_backup';
+        const ataxJob = isB2 ? 'hydra_b2_backup' : 'hydra_gitlab_mirror';
+        vars.GITHUB_ACCOUNT = githubAccount;
+        vars.GITLAB_ACCOUNT = gitlabAccount;
+        vars.B2_BUCKET = b2Bucket;
+        vars.ATAX_JOB = ataxJob;
+
+        if (!vars.ATAX_VAULT_LEASE_TOKEN && !vars.atax_vault_lease_token) {
+          const hasSigningSecret = Boolean(
+            ctx?.env?.ATAX_VAULT_LEASE_SIGNING_SECRET ||
+            ctx?.env?.MCP_SHARED_TOKEN_SHA256 ||
+            ctx?.env?.ATAX_SUPABASE_SECRET_KEY ||
+            ctx?.env?.SUPABASE_SERVICE_ROLE_KEY ||
+            ctx?.env?.ATAX_PROXY_SHARED_TOKEN
+          );
+          if (hasSigningSecret) {
+            const vaultGrants = [
+              { envVar: 'HYDRA_GITHUB_TOKEN', provider: 'github', alias: githubAccount, field: 'token' },
+              ...(isB2
+                ? [
+                    { envVar: 'HYDRA_B2_KEY_ID', provider: 'backblaze_b2', alias: b2Account, field: 'accountId' },
+                    { envVar: 'HYDRA_B2_APP_KEY', provider: 'backblaze_b2', alias: b2Account, field: 'token' },
+                  ]
+                : [
+                    { envVar: 'HYDRA_GITLAB_TOKEN', provider: 'gitlab', alias: gitlabAccount, field: 'token' },
+                  ]),
+            ];
+            const vaultLease = await mintVaultCredentialLease({
+              env: ctx.env,
+              principal: effectivePrincipal,
+              scope: ataxJob,
+              jobId: `cad_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+              grants: vaultGrants,
+            });
+            if (vaultLease) {
+              vars.ATAX_VAULT_BROKER_URL = vaultLease.brokerUrl;
+              vars.ATAX_VAULT_LEASE_TOKEN = vaultLease.leaseToken;
+            }
+          }
+        }
+        parameters = {
+          atax_job: ataxJob,
+          atax_vault_broker_url: String(vars.ATAX_VAULT_BROKER_URL || vars.atax_vault_broker_url || ''),
+          atax_vault_lease_token: String(vars.ATAX_VAULT_LEASE_TOKEN || vars.atax_vault_lease_token || ''),
+          target_repository: targetRepo,
+          github_account: githubAccount,
+          b2_bucket: b2Bucket,
+          drive_id: driveId,
+          max_repos: maxRepos,
+        };
+      }
+
+      return dispatchCapabilityArtifactToCi({
+        db,
+        accounts: resolvedAccounts,
+        credentialLookup: resolvedCredentialLookup,
+        capability: args.capability,
+        artifactSlug: args.artifact_slug || null,
+        variables: vars,
+        parameters,
+        repository: targetRepo || args.repository || '',
+        ref: args.ref || 'main',
+        preferredCiProviders: Array.isArray(args.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS,
+        forbidGitHubCi: Boolean(args.forbid_github_ci),
+        workloadType: args.workload_type || null,
+        fetcher: typeof ctx?.fetcher === 'function' ? ctx.fetcher : fetch,
+      });
+    }
   ),
 ];

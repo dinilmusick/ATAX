@@ -22,6 +22,10 @@ import {
 } from '../../shared/atax-remote-contracts.mjs';
 import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
 import { DEFAULT_DEVICE_STALE_SECONDS, normalizeExecutionTarget } from '../../shared/distributed-workflow-contract.mjs';
+import {
+  createRemoteDeviceTargetAdapter,
+  defaultWorkflowDispatchStore,
+} from './distributed-workflow-dispatcher.mjs';
 
 const schema = (properties, required = []) => ({
   type: 'object',
@@ -480,7 +484,7 @@ const remoteManagementTools = [
 
   tool(
     'atax_compute_remote_config_update',
-    'Update central desired configuration for a specific ATAX Remote machine (accessMode, workspaceRoots, additionalAuthorizedDirs, appHostingPolicy, nativeAppPolicy, endpointExposurePolicy, privilegedHelperPolicy). Note: writing desired config queues a new revision; check effective state for Remote apply confirmation.',
+    'Update central desired configuration for a specific ATAX Remote machine (accessMode, workspaceRoots, additionalAuthorizedDirs, appHostingPolicy, nativeAppPolicy, endpointExposurePolicy, localMcpPolicy, privilegedHelperPolicy). Note: writing desired config queues a new revision; check effective state for Remote apply confirmation.',
     'atax:write',
     schema(
       {
@@ -491,6 +495,7 @@ const remoteManagementTools = [
         appHostingPolicy: { type: 'object' },
         nativeAppPolicy: { type: 'object' },
         endpointExposurePolicy: { type: 'object' },
+        localMcpPolicy: { type: 'object' },
         privilegedHelperPolicy: { type: 'object' },
         computeJobsPolicy: { type: 'object' },
         idempotencyKey: { type: 'string', minLength: 4, maxLength: 120 },
@@ -785,11 +790,17 @@ const remoteManagementTools = [
       const meta = worker?.metadata && typeof worker.metadata === 'object' ? worker.metadata : {};
       const allApps = Array.isArray(meta.installedApps) && meta.installedApps.length > 0
         ? meta.installedApps
-        : Array.isArray(effectiveState?.installedApps)
-          ? effectiveState.installedApps
-          : Array.isArray(effectiveState?.effective_state?.installedApps)
-            ? effectiveState.effective_state.installedApps
-            : [];
+        : Array.isArray(worker?.machine_capabilities?.installedApps) && worker.machine_capabilities.installedApps.length > 0
+          ? worker.machine_capabilities.installedApps
+          : Array.isArray(worker?.machineCapabilities?.installedApps) && worker.machineCapabilities.installedApps.length > 0
+            ? worker.machineCapabilities.installedApps
+            : Array.isArray(effectiveState?.machine_capabilities?.installedApps) && effectiveState.machine_capabilities.installedApps.length > 0
+              ? effectiveState.machine_capabilities.installedApps
+              : Array.isArray(effectiveState?.installedApps)
+                ? effectiveState.installedApps
+                : Array.isArray(effectiveState?.effective_state?.installedApps)
+                  ? effectiveState.effective_state.installedApps
+                  : [];
       const q = String(args.query || '').trim().toLowerCase();
       const filtered = q
         ? allApps.filter((app) => {
@@ -812,12 +823,19 @@ const remoteManagementTools = [
         ok: true,
         workerId,
         found: Boolean(worker || effectiveState),
-        online: Boolean(worker && worker.status === 'online'),
+        online: Boolean(worker && (worker.online === true || ['online', 'idle', 'busy'].includes(worker.status))),
         installedAppCount: allApps.length,
         matchedCount: filtered.length,
         installedApps: filtered.slice(0, limit),
         recentNativeLaunchResults,
-        nativeAppPolicy: desiredConfig?.nativeApps || desiredConfig?.config?.nativeApps || null,
+        nativeAppPolicy:
+          effectiveState?.effectiveConfig?.nativeAppPolicy ||
+          effectiveState?.effective_config?.nativeAppPolicy ||
+          desiredConfig?.nativeAppPolicy ||
+          desiredConfig?.config?.nativeAppPolicy ||
+          desiredConfig?.nativeApps ||
+          desiredConfig?.config?.nativeApps ||
+          null,
       };
     }
   ),
@@ -1553,6 +1571,135 @@ const remoteManagementTools = [
         staleCount,
         offlineCount,
         workers,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_local_mcp_call',
+    'Invoke a single generic JSON-RPC 2.0 MCP call against an allowlisted loopback Streamable HTTP endpoint (127.0.0.1 / localhost / ::1) on a target ATAX Remote machine via the unified compute-pool workflow dispatch envelope.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        appId: { type: 'string', minLength: 1, maxLength: 120 },
+        port: { type: 'integer', minimum: 1024, maximum: 65535 },
+        path: { type: 'string', minLength: 1, maxLength: 256 },
+        host: { type: 'string', enum: ['127.0.0.1', 'localhost', '::1', '[::1]'] },
+        method: { type: 'string', minLength: 1, maxLength: 160 },
+        params: { type: 'object' },
+        rpcId: { type: ['string', 'integer'] },
+        sessionId: { type: 'string', maxLength: 200 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 },
+        maxResponseBytes: { type: 'integer', minimum: 4096, maximum: 4194304 },
+      },
+      ['workerId', 'method']
+    ),
+    async (args, db, principal, ctx) => {
+      assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const timeoutMs = Math.max(1000, Math.min(60000, Number(args.timeoutMs) || 15000));
+      const ownerId = String(principal?.id || ctx?.env?.MCP_OWNER_SUBJECT || 'owner');
+      const runId = `localmcp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+        runId,
+        workflowId: 'atax_remote_local_mcp',
+        nodeId: 'local_mcp_call',
+        ownerId,
+        targetClass: 'remote_device',
+        targetWorkerId: workerId,
+        payload: {
+          protocol: 'atax-workflow-execution-v1',
+          execution: {
+            op: 'mcp.call',
+            appId: args.appId || null,
+            port: args.port || null,
+            path: args.path || null,
+            host: args.host || '127.0.0.1',
+            method: args.method,
+            params: args.params || {},
+            id: args.rpcId ?? 1,
+            sessionId: args.sessionId || null,
+            timeoutMs,
+            maxResponseBytes: args.maxResponseBytes || null,
+          },
+        },
+        timeoutMs,
+        leaseDurationMs: Math.max(30000, timeoutMs + 15000),
+      });
+      const adapter = createRemoteDeviceTargetAdapter({
+        dispatchStore: defaultWorkflowDispatchStore,
+        pollIntervalMs: 150,
+      });
+      const completed = await adapter.execute({
+        db,
+        dispatch,
+        timeoutMs: Math.min(55000, timeoutMs + 5000),
+      });
+      const receipt = completed?.receipt || completed?.result || null;
+      return {
+        ok: completed?.status === 'completed' && receipt?.ok !== false,
+        workerId,
+        dispatchId: completed?.dispatchId || dispatch.dispatchId,
+        status: completed?.status || 'unknown',
+        result: receipt,
+        error: completed?.error || (receipt?.ok === false ? receipt?.error || 'Local MCP call failed.' : null),
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_local_mcp_discover',
+    'List and optionally probe allowlisted loopback MCP endpoints on a target ATAX Remote machine (opt-in via localMcpPolicy.allowDiscovery and local machine ceiling).',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        probe: { type: 'boolean' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 },
+      },
+      ['workerId']
+    ),
+    async (args, db, principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const timeoutMs = Math.max(1000, Math.min(30000, Number(args.timeoutMs) || 8000));
+      const ownerId = String(principal?.id || ctx?.env?.MCP_OWNER_SUBJECT || 'owner');
+      const runId = `localmcpdisc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const dispatch = await defaultWorkflowDispatchStore.createDispatch(db, {
+        runId,
+        workflowId: 'atax_remote_local_mcp',
+        nodeId: 'local_mcp_discover',
+        ownerId,
+        targetClass: 'remote_device',
+        targetWorkerId: workerId,
+        payload: {
+          protocol: 'atax-workflow-execution-v1',
+          execution: {
+            op: 'mcp.discover',
+            probe: args.probe !== false,
+            timeoutMs,
+          },
+        },
+        timeoutMs,
+        leaseDurationMs: Math.max(20000, timeoutMs + 10000),
+      });
+      const adapter = createRemoteDeviceTargetAdapter({
+        dispatchStore: defaultWorkflowDispatchStore,
+        pollIntervalMs: 150,
+      });
+      const completed = await adapter.execute({
+        db,
+        dispatch,
+        timeoutMs: Math.min(35000, timeoutMs + 5000),
+      });
+      const receipt = completed?.receipt || completed?.result || null;
+      return {
+        ok: completed?.status === 'completed' && receipt?.ok !== false,
+        workerId,
+        dispatchId: completed?.dispatchId || dispatch.dispatchId,
+        status: completed?.status || 'unknown',
+        result: receipt,
+        error: completed?.error || (receipt?.ok === false ? receipt?.error || 'Local MCP discovery failed.' : null),
       };
     }
   ),

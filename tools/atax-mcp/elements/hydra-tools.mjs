@@ -1962,7 +1962,8 @@ async function hydraSync(args, db, principal, rawCtx) {
     const gitlabAccount = String(args?.gitlab_account || 'TODADJP').toUpperCase();
     const b2Account = String(args?.b2_account || 'TODADJP').toUpperCase();
     const b2Bucket = String(args?.b2_bucket || 'atax-github-backups').trim();
-    const targetRepository = String(args?.mirror_repository || 'dinilmusick/ATAX').trim();
+    const requestedRepository = String(args?.mirror_repository || args?.repository || '').trim();
+    const targetRepository = requestedRepository || 'dinilmusick/ATAX';
     const maxRepos = Math.max(1, Math.min(200, Math.floor(Number(args?.max_repos_per_shard || 50))));
     const ataxJob =
       String(args?.ci_artifact_slug || '').toLowerCase().includes('b2') ||
@@ -2033,8 +2034,23 @@ async function hydraSync(args, db, principal, rawCtx) {
       },
       fetcher: getFetchImpl(ctx),
     });
+    let fallbackGitlabMirrorDispatch = null;
+    if (!ciDispatch.ok && ataxJob === 'hydra_gitlab_mirror' && !Boolean(args?.forbid_github_ci)) {
+      fallbackGitlabMirrorDispatch = await runHydraGitLabMirrorDispatch(
+        {
+          repository: requestedRepository,
+          max_repos: maxRepos,
+          force: args?.force_gitlab_mirror !== false,
+          github_account: githubAccount,
+          gitlab_account: gitlabAccount,
+        },
+        ctx.env,
+        principal,
+        ctx
+      ).catch((err) => ({ ok: false, status: 'dispatch_error', error: sanitizeTransportError(err) }));
+    }
     return {
-      ok: Boolean(ciDispatch.ok),
+      ok: Boolean(ciDispatch.ok || fallbackGitlabMirrorDispatch?.ok),
       runId,
       driveId: drive.drive_id,
       triggerType: args?.trigger_type || 'manual',
@@ -2052,28 +2068,48 @@ async function hydraSync(args, db, principal, rawCtx) {
       providerIndependence: independence,
       gravityRouting: gravitySyncDecision,
       ciDispatch,
+      ...(fallbackGitlabMirrorDispatch ? { fallbackGitlabMirrorDispatch } : {}),
     };
   }
   const tokenMap = await resolveHydraTokenMap(ctx);
   const fetchImpl = getFetchImpl(ctx);
   const shardById = new Map(shards.map((s) => [s.shardId, s]));
+  const requestedRepo = String(args?.mirror_repository || args?.repository || '').trim();
+  const requestedRepoLower = requestedRepo.toLowerCase();
 
-  const discovery = await discoverGitHubShardRepositories({
-    ctx,
-    drive,
-    owner,
-    primaryShards,
-    mirrorShards,
-    tokenMap,
-    fetchImpl,
-    maxReposPerShard: Math.max(1, Math.min(100, Number(args?.max_repos_per_shard || 50))),
-  }).catch(() => ({ discovered: 0, indexed: 0 }));
+  // Bound Cloudflare Worker subrequests in inline mode: when a specific repository is
+  // requested, skip full-shard GitHub discovery and filter assets directly to that repo;
+  // otherwise cap inline asset scans so the Worker never hits the 50-subrequest transport limit.
+  const discovery = requestedRepo
+    ? { discovered: 0, indexed: 0, skippedForTargetedSync: true }
+    : await discoverGitHubShardRepositories({
+        ctx,
+        drive,
+        owner,
+        primaryShards,
+        mirrorShards,
+        tokenMap,
+        fetchImpl,
+        maxReposPerShard: Math.max(1, Math.min(20, Number(args?.max_repos_per_shard || 10))),
+      }).catch(() => ({ discovered: 0, indexed: 0 }));
 
   const assetRows = await supabaseRest(
     ctx,
     `hydra_assets?drive_id=eq.${encodeURIComponent(drive.drive_id)}&protection_status=neq.tombstoned&order=updated_at.desc&limit=500`
   );
-  const assets = Array.isArray(assetRows) ? assetRows : [];
+  const allAssets = Array.isArray(assetRows) ? assetRows : [];
+  const filteredAssets = requestedRepoLower
+    ? allAssets.filter((a) => {
+        const pk = String(a?.primary_object_key || '').toLowerCase();
+        const metaRepo = String(a?.metadata?.repository || '').toLowerCase();
+        const lp = String(a?.logical_path || '').toLowerCase();
+        return pk.startsWith(`${requestedRepoLower}::`) || pk === requestedRepoLower || metaRepo === requestedRepoLower || lp.includes(requestedRepoLower);
+      })
+    : allAssets;
+  const maxInlineAssets = requestedRepoLower
+    ? filteredAssets.length
+    : Math.max(1, Math.min(8, Number(args?.max_repos_per_shard || 8)));
+  const assets = filteredAssets.slice(0, maxInlineAssets);
 
   let assetsScanned = 0;
   let assetsReplicated = 0;
@@ -2408,10 +2444,13 @@ async function hydraSync(args, db, principal, rawCtx) {
   }).catch(() => {});
 
   let gitlabMirrorDispatch = null;
-  if (args?.dispatch_gitlab_mirror === true) {
+  const shouldDispatchGitlabMirror =
+    args?.dispatch_gitlab_mirror === true ||
+    (args?.dispatch_gitlab_mirror !== false && Boolean(requestedRepo) && (repoMirrorsPending > 0 || assetsScanned === 0));
+  if (shouldDispatchGitlabMirror) {
     gitlabMirrorDispatch = await runHydraGitLabMirrorDispatch(
       {
-        repository: args.mirror_repository || '',
+        repository: requestedRepo,
         max_repos: args.max_repos_per_shard || 50,
         force: args.force_gitlab_mirror !== false,
       },
@@ -2619,6 +2658,7 @@ export const hydraTools = [
       forbid_github_ci: { type: 'boolean' },
       dispatch_gitlab_mirror: { type: 'boolean' },
       mirror_repository: { type: 'string', maxLength: 200 },
+      repository: { type: 'string', maxLength: 200 },
       force_gitlab_mirror: { type: 'boolean' },
     }),
     hydraSync
