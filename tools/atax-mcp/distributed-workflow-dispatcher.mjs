@@ -46,6 +46,21 @@ import { buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accou
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+function resolveInternalOwnerPrincipal(runtimeEnv) {
+  if (!isObj(runtimeEnv)) return null;
+  if (runtimeEnv.MCP_SHARED_TOKEN_SHA256) {
+    return { authMethod: 'shared', id: String(runtimeEnv.MCP_SHARED_SUBJECT || 'atax-mcp-operator') };
+  }
+  if (typeof runtimeEnv.ATAX_PROXY_SHARED_TOKEN === 'string' && runtimeEnv.ATAX_PROXY_SHARED_TOKEN.trim().length >= 12) {
+    return { authMethod: 'deployment_proxy', id: String(runtimeEnv.MCP_SHARED_SUBJECT || 'atax-mcp-operator') };
+  }
+  const ownerJwt = String(runtimeEnv.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+  if (ownerJwt.length >= 3) {
+    return { authMethod: 'jwt', id: ownerJwt };
+  }
+  return null;
+}
+
 function cloneJson(v) {
   if (v === undefined) return undefined;
   return JSON.parse(JSON.stringify(v));
@@ -1392,13 +1407,14 @@ export function createNonRepoCiTargetAdapter({
               ? 'module-ferna'
               : 'module-techne';
       const inputVal = isObj(envelope?.inputs?.value) ? envelope.inputs.value : {};
+      const ownerPrincipal = target?.principal || resolveInternalOwnerPrincipal(runtimeEnv);
       const accounts = Array.isArray(target?.accounts)
         ? target.accounts
-        : buildUnifiedAccounts(runtimeEnv || {}, null, []);
+        : (ownerPrincipal ? buildUnifiedAccounts(runtimeEnv || {}, ownerPrincipal, []) : []);
       const credentialLookup =
         typeof target?.credentialLookup === 'function'
           ? target.credentialLookup
-          : (prov, alias) => resolveUnifiedCredential(runtimeEnv || {}, null, prov, alias);
+          : (prov, alias) => resolveUnifiedCredential(runtimeEnv || {}, ownerPrincipal, prov, alias);
       const preferredCiProviders = [provider, ...NON_REPO_CI_PROVIDERS.filter((p) => p !== provider)];
 
       const ciResult = await dispatchArtifact({
@@ -2173,8 +2189,9 @@ export function createDistributedWorkflowDispatcher({
       return gravityPool;
     }
     const effectiveEnv = isObj(runtimeEnv) && Object.keys(runtimeEnv).length > 0 ? runtimeEnv : env;
-    const accounts = isObj(effectiveEnv) && Object.keys(effectiveEnv).length > 0
-      ? buildUnifiedAccounts(effectiveEnv, null, [])
+    const ownerPrincipal = resolveInternalOwnerPrincipal(effectiveEnv);
+    const accounts = ownerPrincipal
+      ? buildUnifiedAccounts(effectiveEnv, ownerPrincipal, [])
       : [];
     let remoteWorkers = [];
     if (localWorkerStore && typeof localWorkerStore.listWorkers === 'function') {
