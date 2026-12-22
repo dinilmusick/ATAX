@@ -271,3 +271,21 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/neura-workflow-adapters\.test\.mjs$''']
 regexes = ['''sk[-]1234567890abcdefghijklmnop''']
+
+[[allowlists]]
+description = "Historical vault-credential-broker test commit used synthetic token fixtures; current test uses neutral placeholders"
+condition = "AND"
+commits = ["f713712a232d064fd3a2fd742c6603253937e962"]
+paths = ['''tools/atax-mcp/vault-credential-broker\.test\.mjs$''']
+
+[[allowlists]]
+description = "Historical unified-gravity-event-workflows test commit used a synthetic inline token fixture"
+condition = "AND"
+commits = ["56eaff1fa9cdc9162ffbbd8780199d85c8d1e844"]
+paths = ['''tools/atax-mcp/unified-gravity-event-workflows\.test\.mjs$''']
+
+[[allowlists]]
+description = "Historical neura-live-readiness test commit used synthetic provider key fixtures"
+condition = "AND"
+commits = ["d0bba5592ad72a9e99f492d7b7c73b5cde017ddf"]
+paths = ['''tools/atax-mcp/neura-live-readiness\.test\.mjs$''']

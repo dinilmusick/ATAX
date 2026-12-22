@@ -1984,10 +1984,20 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
       if (!workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(workerId);
-      const dispatch = await dispatchStore.claimDispatch(dispatchDb, {
-        workerId,
-        leaseSeconds: body.leaseSeconds,
-      });
+      const targetClasses = Array.isArray(body.targetClasses) && body.targetClasses.length > 0
+        ? body.targetClasses
+        : ['remote_device'];
+      const dispatch =
+        typeof dispatchStore.claimDispatchForConsumer === 'function'
+          ? await dispatchStore.claimDispatchForConsumer(dispatchDb, {
+              consumerId: workerId,
+              targetClasses,
+              leaseSeconds: body.leaseSeconds,
+            })
+          : await dispatchStore.claimDispatch(dispatchDb, {
+              workerId,
+              leaseSeconds: body.leaseSeconds,
+            });
       return json({ ok: true, dispatch: dispatch || null });
     }
 
@@ -1997,11 +2007,22 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
       if (!workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(workerId);
-      const dispatch = await dispatchStore.claimDispatch(dispatchDb, {
-        workerId,
-        dispatchId: dispatchAcceptMatch[1],
-        leaseSeconds: body.leaseSeconds,
-      });
+      const targetClasses = Array.isArray(body.targetClasses) && body.targetClasses.length > 0
+        ? body.targetClasses
+        : ['remote_device'];
+      const dispatch =
+        typeof dispatchStore.claimDispatchForConsumer === 'function'
+          ? await dispatchStore.claimDispatchForConsumer(dispatchDb, {
+              consumerId: workerId,
+              targetClasses,
+              dispatchId: dispatchAcceptMatch[1],
+              leaseSeconds: body.leaseSeconds,
+            })
+          : await dispatchStore.claimDispatch(dispatchDb, {
+              workerId,
+              dispatchId: dispatchAcceptMatch[1],
+              leaseSeconds: body.leaseSeconds,
+            });
       if (!dispatch) return json({ ok: false, error: 'Dispatch unavailable or already claimed' }, 409);
       return json({ ok: true, dispatch });
     }

@@ -55,11 +55,14 @@ import {
 import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 import {
   createHydraAdapterRegistry,
+  createLocalWorkerJobRemoteVolumeClient,
   createProductionHydraAdapterRegistry,
   HydraAdapterError,
   sha256Hex,
   type HydraAdapterRegistry,
+  type RemoteVolumeClient,
 } from './adapters.ts';
+import { createLocalWorkerStore } from '../../../tools/atax-mcp/local-worker-store.mjs';
 import {
   HydraMultiLaneOnboardingEngine,
   InMemoryHydraMultiLaneStore,
@@ -1251,6 +1254,7 @@ export interface HydraServiceOptions {
   inventoryStore?: HydraInventoryStore;
   inventoryEnumerator?: HydraAccountInventoryEnumerator;
   adapters?: HydraAdapterRegistry;
+  remoteVolumeClient?: RemoteVolumeClient;
   env?: Record<string, string | undefined>;
   now?: () => Date;
   productionMode?: boolean;
@@ -1299,10 +1303,14 @@ export class HydraService {
 
     const isProduction =
       options.productionMode === true || this.store instanceof SupabaseHydraStore;
+    const defaultRemoteVolumeClient =
+      !options.adapters && isProduction && !options.remoteVolumeClient && !this.env.ATAX_REMOTE_VOLUME_BASE_URL
+        ? createLocalWorkerJobRemoteVolumeClient({ workerStore: createLocalWorkerStore(this.env) })
+        : options.remoteVolumeClient;
     this.adapters =
       options.adapters ||
       (isProduction
-        ? createProductionHydraAdapterRegistry({ env: this.env })
+        ? createProductionHydraAdapterRegistry({ env: this.env, remoteVolumeClient: defaultRemoteVolumeClient })
         : createHydraAdapterRegistry());
 
     this.onboarding = new HydraMultiLaneOnboardingEngine(
