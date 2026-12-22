@@ -72,7 +72,18 @@ export function createInferenceResourceSource({
       for (const acc of Array.isArray(accounts) ? accounts : []) {
         const provider = String(acc.providerId || acc.provider || '').toLowerCase();
         const alias = String(acc.alias || acc.account_alias || acc.account || acc.id || '').toUpperCase();
-        if (!provider || !alias) continue;
+        if (!provider || !alias || acc.enabled === false) continue;
+        if (isForbiddenComputeProvider(provider)) continue;
+
+        const manifest = getProviderManifest(provider);
+        const caps = Array.isArray(acc.capabilities)
+          ? acc.capabilities
+          : Array.isArray(manifest?.capabilities)
+            ? manifest.capabilities
+            : [];
+        if (caps.length > 0 && !caps.includes('inference') && !caps.includes('ai_inference')) {
+          continue;
+        }
 
         const endpoint = providerEndpoints[provider] || {};
         const stats = getAccountUsage(provider, alias);
