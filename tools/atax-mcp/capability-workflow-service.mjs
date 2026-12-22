@@ -46,6 +46,7 @@ import {
   BRAIN_CONTEXT_NODE_KIND,
   WORKFLOW_NODE_KINDS,
   validateBrainContextNode,
+  FAN_IN_COLLECTION_TARGET_FIELDS,
   validateWorkflowDefinition,
   validateWorkflowPortCompatibility,
   isWorkflowInvokeNode,
@@ -172,11 +173,16 @@ function resolveTemplateValue(value, { inputs, nodeOutputs }) {
   return value;
 }
 
+const FAN_IN_COLLECTION_FIELD_SET = new Set(FAN_IN_COLLECTION_TARGET_FIELDS);
+const MAX_FAN_IN_COLLECTION_ITEMS = 64;
+
 function buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector = null }) {
   const staticInput = isObj(node.input) ? resolveTemplateValue(node.input, { inputs, nodeOutputs }) : {};
   const merged = { ...staticInput };
+  const incomingByTargetKey = new Map();
 
-  // Wire incoming edges directly from upstream node outputs inside the Worker
+  // Wire incoming edges directly from upstream node outputs inside the Worker,
+  // preserving deterministic fan-in collections with provenance instead of silently overwriting.
   for (let i = 0; i < edges.length; i += 1) {
     const edge = edges[i];
     if (edge.target !== node.id) continue;
@@ -200,15 +206,29 @@ function buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector =
     }
     const extracted = edge.sourceField ? readPath(upstreamValue, edge.sourceField) : upstreamValue;
     const namedHandle = typeof edge.targetHandle === 'string' ? edge.targetHandle.trim() : '';
+    let resolvedKey = null;
     if (edge.targetField) {
-      merged[edge.targetField] = extracted;
+      resolvedKey = edge.targetField;
     } else if (namedHandle && namedHandle !== 'in' && namedHandle !== 'default') {
-      const targetKey = namedHandle === 'model' ? 'modelSelection' : namedHandle;
-      merged[targetKey] = extracted;
+      resolvedKey = namedHandle === 'model' ? 'modelSelection' : namedHandle;
     } else if (isObj(extracted)) {
       Object.assign(merged, extracted);
     } else {
-      merged.input = extracted;
+      resolvedKey = 'input';
+    }
+
+    if (resolvedKey) {
+      if (!incomingByTargetKey.has(resolvedKey)) incomingByTargetKey.set(resolvedKey, []);
+      incomingByTargetKey.get(resolvedKey).push({
+        edgeId,
+        source: edge.source,
+        sourceHandle: edge.sourceHandle || edge.sourceField || 'out',
+        sourceField: edge.sourceField || null,
+        targetHandle: edge.targetHandle || edge.targetField || 'in',
+        targetField: edge.targetField || null,
+        mergeStrategy: edge.mergeStrategy || null,
+        value: extracted,
+      });
     }
     if (Array.isArray(edgeTraceCollector)) {
       const bounded = boundPayloadForCheckpoint(extracted, MAX_CHECKPOINT_BYTES);
@@ -229,6 +249,37 @@ function buildNodeInput(node, { edges, inputs, nodeOutputs, edgeTraceCollector =
         },
       });
     }
+  }
+
+  for (const [targetKey, entries] of incomingByTargetKey.entries()) {
+    if (entries.length === 1) {
+      merged[targetKey] = entries[0].value;
+      continue;
+    }
+    const allowsCollect =
+      FAN_IN_COLLECTION_FIELD_SET.has(targetKey) ||
+      node.fanInMode === 'collect' ||
+      staticInput.fanInMode === 'collect' ||
+      entries.some((e) => e.mergeStrategy === 'array');
+    if (!allowsCollect) {
+      const sources = entries.map((e) => e.source).join(', ');
+      const err = new Error(
+        `Ambiguous fan-in on node "${node.id}": ${entries.length} edges (${sources}) target scalar field "${targetKey}". Use a collection field (e.g. contextInputs, context, items) or set mergeStrategy: "array".`,
+      );
+      err.code = 'AMBIGUOUS_FAN_IN_TARGET_FIELD';
+      throw err;
+    }
+    const existingStatic = Array.isArray(staticInput[targetKey]) ? staticInput[targetKey] : [];
+    const collected = [
+      ...existingStatic,
+      ...entries.map((e) => ({
+        sourceNodeId: e.source,
+        edgeId: e.edgeId,
+        sourceField: e.sourceField,
+        value: e.value,
+      })),
+    ].slice(0, MAX_FAN_IN_COLLECTION_ITEMS);
+    merged[targetKey] = collected;
   }
 
   // Apply explicit inputBindings ({ fromNode, path } or { fromInput, path })
@@ -3014,11 +3065,33 @@ export function createCapabilityWorkflowService({
         };
       } catch (err) {
         const safeMsg = redactSecretFields(String(err?.message || 'Node execution failed.'));
+        const safeDetails = err?.details && isObj(err.details) ? redactSecretFields(err.details) : null;
+        const safeFailure = safeDetails?.failure && isObj(safeDetails.failure)
+          ? redactSecretFields(safeDetails.failure)
+          : (err?.providerId || err?.status || err?.httpStatus || Array.isArray(err?.failoverChain)
+              ? redactSecretFields({
+                  code: err?.code || 'NODE_EXECUTION_FAILED',
+                  stage: safeDetails?.stage || 'node_execution',
+                  providerId: err?.providerId || safeDetails?.providerId || null,
+                  accountAlias: err?.alias || safeDetails?.alias || null,
+                  modelId: err?.model || safeDetails?.model || null,
+                  httpStatus: Number.isFinite(Number(err?.httpStatus ?? err?.status)) ? Number(err?.httpStatus ?? err?.status) : null,
+                  retryable: typeof err?.retryable === 'boolean' ? err.retryable : false,
+                  message: safeMsg,
+                })
+              : null);
+        const safeFailoverChain = Array.isArray(safeDetails?.failoverChain)
+          ? safeDetails.failoverChain
+          : (Array.isArray(err?.failoverChain) ? redactSecretFields(err.failoverChain) : []);
         const existingNodeTrace = runNodeTraces.get(node.id);
         if (existingNodeTrace) {
           existingNodeTrace.status = 'failed';
           existingNodeTrace.durationMs = Date.now() - nodeStart;
           existingNodeTrace.error = safeMsg;
+          existingNodeTrace.errorCode = err?.code || 'NODE_EXECUTION_FAILED';
+          if (safeFailure) existingNodeTrace.failure = safeFailure;
+          if (safeDetails) existingNodeTrace.errorDetails = safeDetails;
+          if (safeFailoverChain.length > 0) existingNodeTrace.failoverChain = safeFailoverChain;
         }
         return {
           ok: false,
@@ -3027,6 +3100,8 @@ export function createCapabilityWorkflowService({
             nodeId: node.id,
             code: err?.code || 'NODE_EXECUTION_FAILED',
             message: safeMsg,
+            ...(safeFailure ? { details: safeFailure } : {}),
+            ...(safeFailoverChain.length > 0 ? { failoverChain: safeFailoverChain } : {}),
           },
           summary: {
             nodeId: node.id,
@@ -3039,6 +3114,7 @@ export function createCapabilityWorkflowService({
             durationMs: Date.now() - nodeStart,
             ...(err?.dispatchId ? { dispatchId: err.dispatchId } : {}),
             ...(err?.workerId ? { workerId: err.workerId } : {}),
+            ...(safeFailure ? { failure: safeFailure } : {}),
             error: safeMsg,
           },
         };
@@ -3958,18 +4034,50 @@ export function createCapabilityWorkflowService({
 
       const resolvedCategory = tNode?.moduleCategory || summary?.moduleCategory || resolveNodeModuleCategory(n, adapterRegistry);
       const outPayload = outputBlock?.payload && isObj(outputBlock.payload) ? outputBlock.payload : null;
+      const failureDiag = tNode?.failure || summary?.failure || tNode?.errorDetails?.failure || null;
+      const errDetails = tNode?.errorDetails || null;
       const neuraDiagnostics = resolvedCategory === 'neura'
         ? redactSecretFields({
-            operation: outPayload?.operation || n.operation || tNode?.operation || null,
-            selectedProvider: outPayload?.providerId || outPayload?.modelSelection?.providerId || outPayload?.selectedModel?.providerId || outPayload?.routing?.provider_id || null,
-            accountAlias: outPayload?.alias || outPayload?.modelSelection?.alias || outPayload?.selectedModel?.alias || outPayload?.routing?.account_alias || null,
-            modelId: outPayload?.model || outPayload?.modelSelection?.modelId || outPayload?.selectedModel?.modelId || outPayload?.routing?.model || null,
+            operation: outPayload?.operation || n.operation || n.input?.operation || tNode?.operation || null,
+            selectedProvider:
+              outPayload?.providerId ||
+              outPayload?.modelSelection?.providerId ||
+              outPayload?.selectedModel?.providerId ||
+              outPayload?.routing?.provider_id ||
+              failureDiag?.providerId ||
+              errDetails?.providerId ||
+              null,
+            accountAlias:
+              outPayload?.alias ||
+              outPayload?.modelSelection?.alias ||
+              outPayload?.selectedModel?.alias ||
+              outPayload?.routing?.account_alias ||
+              failureDiag?.accountAlias ||
+              errDetails?.alias ||
+              null,
+            modelId:
+              outPayload?.model ||
+              outPayload?.modelSelection?.modelId ||
+              outPayload?.selectedModel?.modelId ||
+              outPayload?.routing?.model ||
+              failureDiag?.modelId ||
+              errDetails?.model ||
+              null,
             readiness: outPayload?.readiness || outPayload?.modelSelection?.readiness || outPayload?.selectedModel?.readiness || null,
-            httpStatus: outPayload?.httpStatus ?? null,
+            httpStatus: outPayload?.httpStatus ?? failureDiag?.httpStatus ?? null,
             tokenUsage: outPayload?.tokenUsage || outPayload?.observability?.tokenUsage || null,
-            failoverChain: outPayload?.failoverChain || outPayload?.observability?.failoverChain || outPayload?.routing?.failover_chain || [],
+            failoverChain:
+              outPayload?.failoverChain ||
+              outPayload?.observability?.failoverChain ||
+              outPayload?.routing?.failover_chain ||
+              (Array.isArray(tNode?.failoverChain) && tNode.failoverChain.length > 0 ? tNode.failoverChain : null) ||
+              (Array.isArray(errDetails?.failoverChain) && errDetails.failoverChain.length > 0 ? errDetails.failoverChain : null) ||
+              [],
             workingBrainId: outPayload?.workingBrainId || null,
-            failure: tNode?.failure || null,
+            failureStage: failureDiag?.stage || errDetails?.stage || null,
+            errorCode: failureDiag?.code || tNode?.errorCode || null,
+            retryable: typeof failureDiag?.retryable === 'boolean' ? failureDiag.retryable : null,
+            failure: failureDiag,
           })
         : undefined;
 
