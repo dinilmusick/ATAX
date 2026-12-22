@@ -1011,3 +1011,103 @@ test('17. Supabase Edge Functions are excluded for heavy workflow execution, lon
   );
   assert.equal(dHeavy.ok, false, 'Heavy workflow payloads/durations must be rejected on Supabase Edge Functions');
 });
+
+// ---------------------------------------------------------------------------
+// 18. Non-repo CI adapter parameter contract & Hydra heavy backup outbox drain
+// ---------------------------------------------------------------------------
+test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/forbidGitHubCi and drains Hydra B2 backup outbox', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const capturedCalls = [];
+  const ciAdapter = createNonRepoCiTargetAdapter({
+    dispatchStore,
+    dispatchArtifact: async (params) => {
+      capturedCalls.push(params);
+      return { ok: true, dispatched: true, provider: params.preferredCiProviders[0], capability: params.capability };
+    },
+  });
+
+  // Shared pool with NO online Remote workers so Hydra heavy backup routes to non-repo CI (CircleCI/Semaphore/Buildkite/AppVeyor)
+  const offlineRemotePool = {
+    accounts: [
+      { provider: 'circleci', alias: 'CI_MAIN', enabled: true, health: { ok: true, authVerified: true } },
+      { provider: 'github', alias: 'DINILMUSICK', enabled: true, health: { ok: true, authVerified: true } },
+      { provider: 'codespaces', alias: 'CS_BAD', enabled: true, health: { ok: true, authVerified: true } },
+    ],
+    remoteWorkers: [],
+    deployments: [],
+  };
+
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: offlineRemotePool,
+    adapters: { non_repo_ci: ciAdapter },
+    nowProvider: () => NOW,
+  });
+
+  // Admit a durable Hydra heavy-repo B2 backup job for dinilmusick/ATAX
+  const ack = await dispatcher.admitAndDecomposeRun({
+    db: null,
+    principal: { id: 'owner-1' },
+    run: { id: 'run_hydra_atax_b2_1' },
+    workflow: {
+      id: 'wf_hydra_scheduled_b2_backup',
+      revision: 1,
+      definition: {
+        nodes: [
+          {
+            id: 'hydra_b2_backup_atax',
+            kind: 'capability_endpoint',
+            capabilityId: 'module-hydra',
+            endpointId: 'atax_hydra_sync_b2_backup',
+            placement: { mode: 'remote_preferred', gravityProfile: 'hydra_sync', heavyExecution: true },
+          },
+        ],
+        edges: [],
+      },
+    },
+    inputs: {
+      driveId: 'hdrv_test',
+      repository: 'dinilmusick/ATAX',
+      githubAccount: 'DINILMUSICK',
+      b2Bucket: 'atax-github-backups',
+      artifactSlug: 'hydra-repo-b2-backup-circleci',
+    },
+    idempotencyKey: 'hydra_b2_backup:dinilmusick/ATAX:2026-12-22',
+  });
+
+  assert.equal(ack.admission.admitted, true);
+  assert.equal(ack.dispatches.length, 1);
+  assert.equal(ack.dispatches[0].targetClass, 'non_repo_ci');
+  assert.equal(ack.dispatches[0].selectedProvider, 'circleci');
+  assert.equal(ack.dispatches[0].gravityProfileId, 'hydra.sync.v1');
+
+  // Drain pending outbox events as the coordinator cron consumer
+  const drain = await dispatcher.drainPendingOutboxDispatches({
+    db: null,
+    consumerId: 'atax-worker-cron-consumer',
+    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    limit: 5,
+    nowMs: NOW,
+  });
+
+  assert.equal(drain.polled, 2); // workflow.admitted + dispatch.ready
+  assert.equal(drain.processedCount, 1);
+  assert.equal(drain.skippedCount, 1);
+  assert.equal(drain.failedCount, 0);
+  assert.equal(capturedCalls.length, 1);
+  assert.equal(capturedCalls[0].capability, 'module-hydra');
+  assert.equal(capturedCalls[0].artifactSlug, 'hydra-repo-b2-backup-circleci');
+  assert.equal(capturedCalls[0].repository, 'dinilmusick/ATAX');
+  assert.equal(capturedCalls[0].forbidGitHubCi, true);
+  assert.equal(capturedCalls[0].preferredCiProviders[0], 'circleci');
+
+  // Second drain finds 0 pending events because the outbox event was acked
+  const drain2 = await dispatcher.drainPendingOutboxDispatches({
+    db: null,
+    consumerId: 'atax-worker-cron-consumer',
+    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    limit: 5,
+    nowMs: NOW + 1000,
+  });
+  assert.equal(drain2.polled, 0);
+});
