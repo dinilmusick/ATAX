@@ -25,6 +25,9 @@ import {
   dispatchCapabilityArtifactToCi,
   NON_REPO_CI_PROVIDERS,
 } from '../capability-artifact-dispatcher.mjs';
+import {
+  routeHydraSyncViaGravity,
+} from '../gravity-resource-sources.mjs';
 
 /**
  * First-class Hydra / Hydrive Capability Workflow tools for ATAX MCP.
@@ -1927,7 +1930,22 @@ async function hydraSync(args, db, principal, rawCtx) {
   // inject Hydrive variables, and dispatch to non-repo CI (CircleCI/Semaphore/Buildkite/AppVeyor)
   // so the Cloudflare Worker never loops over repositories or hits the 50-subrequest limit.
   const executionMode = String(args?.execution_mode || '').trim().toLowerCase();
-  if (executionMode === 'external_ci' || args?.dispatch_external_ci === true) {
+  if (executionMode === 'external_ci' || executionMode === 'gravity' || args?.dispatch_external_ci === true) {
+    const gravitySyncDecision = await routeHydraSyncViaGravity(
+      {
+        accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
+        remoteWorkers: Array.isArray(ctx?.remoteWorkers) ? ctx.remoteWorkers : [],
+      },
+      {
+        capability: 'ci_cd',
+        preferredProviders: Array.isArray(args?.preferred_ci_providers)
+          ? args.preferred_ci_providers
+          : NON_REPO_CI_PROVIDERS,
+      },
+    );
+    const preferredFromGravity = gravitySyncDecision?.selected?.provider && NON_REPO_CI_PROVIDERS.includes(gravitySyncDecision.selected.provider)
+      ? [gravitySyncDecision.selected.provider, ...NON_REPO_CI_PROVIDERS.filter((p) => p !== gravitySyncDecision.selected.provider)]
+      : (Array.isArray(args?.preferred_ci_providers) ? args.preferred_ci_providers : NON_REPO_CI_PROVIDERS);
     const ciDispatch = await dispatchCapabilityArtifactToCi({
       db: ctx?.db || null,
       accounts: Array.isArray(ctx?.ciAccounts) ? ctx.ciAccounts : [],
@@ -1936,9 +1954,7 @@ async function hydraSync(args, db, principal, rawCtx) {
       artifactSlug: args?.ci_artifact_slug || null,
       repository: args?.mirror_repository || 'dinilmusick/ATAX',
       ref: args?.ref || 'main',
-      preferredCiProviders: Array.isArray(args?.preferred_ci_providers)
-        ? args.preferred_ci_providers
-        : NON_REPO_CI_PROVIDERS,
+      preferredCiProviders: preferredFromGravity,
       forbidGitHubCi: Boolean(args?.forbid_github_ci),
       workloadType: 'hydra_sync',
       variables: {
@@ -1960,6 +1976,7 @@ async function hydraSync(args, db, principal, rawCtx) {
       startedAt,
       completedAt: new Date().toISOString(),
       providerIndependence: independence,
+      gravityRouting: gravitySyncDecision,
       ciDispatch,
     };
   }

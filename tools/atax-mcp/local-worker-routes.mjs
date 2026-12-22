@@ -2030,6 +2030,27 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       assertWorkerIdentity(workerId);
       const receipt = body.receipt && typeof body.receipt === 'object' ? body.receipt : body;
       const fencingToken = body.fenceToken ?? body.fencingToken ?? receipt.fenceToken;
+      const workflowService = env?.__workflowService || null;
+      const existingDispatch = await dispatchStore.getDispatch(dispatchDb, { dispatchId: dispatchReceiptMatch[1] });
+      if (
+        workflowService &&
+        typeof workflowService.reconcileWorkflowDispatchReceipt === 'function' &&
+        existingDispatch?.workflowId &&
+        existingDispatch?.runId &&
+        existingDispatch?.ownerId
+      ) {
+        const res = await workflowService.reconcileWorkflowDispatchReceipt({
+          db: dispatchDb,
+          principal: { id: existingDispatch.ownerId, scopes: ['atax:read', 'atax:write'] },
+          workflowId: existingDispatch.workflowId,
+          runId: existingDispatch.runId,
+          workerId,
+          dispatchId: dispatchReceiptMatch[1],
+          fencingToken,
+          receipt,
+        });
+        return json(res, res.accepted ? 200 : 409);
+      }
       const res = await dispatchStore.completeDispatch(dispatchDb, {
         workerId,
         dispatchId: dispatchReceiptMatch[1],
@@ -2037,6 +2058,33 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         receipt,
       });
       return json(res, res.accepted ? 200 : 409);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/dispatches/outbox/poll') {
+      const body = await readJson(req);
+      const consumerId = String(body.consumerId || body.workerId || authResult.boundWorkerId || '').trim();
+      if (!consumerId) return json({ error: 'consumerId is required' }, 400);
+      assertWorkerIdentity(consumerId);
+      const events = await dispatchStore.pollOutboxEvents(dispatchDb, {
+        consumerId,
+        targetClasses: Array.isArray(body.targetClasses) ? body.targetClasses : null,
+        limit: body.limit,
+        leaseSeconds: body.leaseSeconds,
+      });
+      return json({ ok: true, events });
+    }
+
+    const outboxAckMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/outbox\/([a-zA-Z0-9_-]+)\/ack$/);
+    if (req.method === 'POST' && outboxAckMatch) {
+      const body = await readJson(req);
+      const consumerId = String(body.consumerId || body.workerId || authResult.boundWorkerId || '').trim();
+      if (!consumerId) return json({ error: 'consumerId is required' }, 400);
+      assertWorkerIdentity(consumerId);
+      const res = await dispatchStore.ackOutboxEvent(dispatchDb, {
+        consumerId,
+        eventId: outboxAckMatch[1],
+      });
+      return json(res, res.acked ? 200 : 409);
     }
 
     const dispatchGetMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)$/);

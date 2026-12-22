@@ -17,6 +17,7 @@ import {
   createAtaxGravityEngine,
   createAtaxGravityProfileRegistry,
   evaluateGravityHardExclusions,
+  isForbiddenComputeProvider,
 } from '../../shared/gravity-policy.mjs';
 import {
   FMRL_STATUS,
@@ -160,6 +161,9 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
   const reasons = [];
   if (!account || !account.provider || !account.alias) {
     return { eligible: false, reasons: ['invalid_account_record'], fitScore: 0, usage: null };
+  }
+  if (isForbiddenComputeProvider(account.provider)) {
+    return { eligible: false, reasons: ['codespaces_categorically_forbidden'], fitScore: 0, usage: null };
   }
 
   const manifest = getProviderManifest(account.provider);

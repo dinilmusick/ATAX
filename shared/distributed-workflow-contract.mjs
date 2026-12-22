@@ -21,6 +21,21 @@ export const TARGET_CLASSES = Object.freeze([
   'remote_device',
   'atax_deployment',
   'cloud_remote',
+  'non_repo_ci',
+  'cloud_sandbox',
+  'cloudflare_worker',
+  'persistent_hosting',
+]);
+
+export const OUTBOX_EVENT_TYPES = Object.freeze([
+  'workflow.admitted',
+  'dispatch.ready',
+  'dispatch.completed',
+  'dispatch.failed',
+  'dispatch.expired',
+  'workflow.completed',
+  'workflow.failed',
+  'workflow.cancelled',
 ]);
 
 export const PLACEMENT_MODES = Object.freeze([
@@ -455,6 +470,7 @@ export function createExecutionEnvelope({
   nodeSpec = {},
   policy = {},
   fmrl = null,
+  gravity = null,
   ownerSubject = null,
   nowMs = Date.now(),
 }) {
@@ -507,6 +523,18 @@ export function createExecutionEnvelope({
       leaseSeconds,
     },
     fmrl: fmrl || null,
+    ...(isObj(gravity)
+      ? {
+          gravity: {
+            profileId: gravity.profileId ? String(gravity.profileId) : null,
+            provider: gravity.provider ? String(gravity.provider) : null,
+            account: gravity.account ? String(gravity.account) : null,
+            resourceId: gravity.resourceId ? String(gravity.resourceId) : null,
+            targetClass: gravity.targetClass ? String(gravity.targetClass) : null,
+            decisionId: gravity.decisionId ? String(gravity.decisionId) : null,
+          },
+        }
+      : {}),
     ...(ownerSubject ? { ownerSubject: String(ownerSubject) } : {}),
   };
 
@@ -597,6 +625,7 @@ export function createExecutionReceipt({
   evidence = [],
   children = [],
   fmrlReceipt = null,
+  gravity = null,
 }) {
   const safeStatus = RECEIPT_STATUSES.includes(status) ? status : 'failed';
   const redactedOutput = output === undefined ? null : redactSecretFields(output);
@@ -633,6 +662,18 @@ export function createExecutionReceipt({
     evidence: (Array.isArray(evidence) ? evidence : []).slice(0, MAX_EVIDENCE_ITEMS),
     children: (Array.isArray(children) ? children : []).slice(0, MAX_CHILD_RECEIPTS),
     ...(fmrlReceipt ? { fmrlReceipt } : {}),
+    ...(isObj(gravity)
+      ? {
+          gravity: {
+            profileId: gravity.profileId ? String(gravity.profileId) : null,
+            provider: gravity.provider ? String(gravity.provider) : null,
+            account: gravity.account ? String(gravity.account) : null,
+            resourceId: gravity.resourceId ? String(gravity.resourceId) : null,
+            targetClass: gravity.targetClass ? String(gravity.targetClass) : null,
+            decisionId: gravity.decisionId ? String(gravity.decisionId) : null,
+          },
+        }
+      : {}),
   };
 }
 
@@ -882,5 +923,53 @@ export function selectExecutionPlacement({
       ? 'No eligible remote target available; falling back to local execution per policy.'
       : 'Automatic placement selected local execution (no eligible remote target).',
     rejectedCandidates,
+  };
+}
+
+
+/**
+ * Builds a compact transactional outbox wake-up reference.
+ * Strictly carries small identifiers (runId, dispatchId, nodeId, targetClass,
+ * gravityProfileId, correlationId) — NEVER full workflow definitions or large payloads.
+ */
+export function createOutboxEventRef({
+  eventId = createDispatchId('evt_'),
+  ownerId,
+  eventType,
+  workflowId,
+  runId,
+  dispatchId = null,
+  nodeId = null,
+  targetClass = null,
+  gravityProfileId = null,
+  correlationId = null,
+  idempotencyKey = null,
+  nowMs = Date.now(),
+}) {
+  if (!OUTBOX_EVENT_TYPES.includes(eventType)) {
+    throw new Error(`Unsupported outbox eventType "${eventType}".`);
+  }
+  const safeIdem =
+    typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim()
+      : `${eventType}:${runId}:${dispatchId || nodeId || 'root'}`;
+  return {
+    eventId: String(eventId),
+    ownerId: String(ownerId || ''),
+    eventType,
+    workflowId: String(workflowId || ''),
+    runId: String(runId || ''),
+    dispatchId: dispatchId ? String(dispatchId) : null,
+    nodeId: nodeId ? String(nodeId) : null,
+    targetClass: targetClass && TARGET_CLASSES.includes(targetClass) ? targetClass : null,
+    gravityProfileId: gravityProfileId ? String(gravityProfileId) : null,
+    correlationId: correlationId ? String(correlationId) : null,
+    idempotencyKey: safeIdem,
+    status: 'pending',
+    claimedBy: null,
+    leaseExpiresAt: null,
+    deliveryAttempts: 0,
+    createdAt: new Date(nowMs).toISOString(),
+    processedAt: null,
   };
 }

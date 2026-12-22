@@ -47,7 +47,7 @@ import {
 } from './github-codespaces.mjs';
 
 test('Gravity hard exclusions forbid repo-host CI for general Techne compute and retire FMRL as general router', () => {
-  assert.equal(GRAVITY_ENGINE_VERSION, '3.0.0');
+  assert.equal(GRAVITY_ENGINE_VERSION, '3.1.0');
   assert.equal(GRAVITY_HARD_EXCLUSIONS.forbidRepoHostCiForGeneralTechneCompute, true);
   assert.equal(GRAVITY_HARD_EXCLUSIONS.forbidFmrlAsGeneralRouter, true);
   assert.equal(GRAVITY_HARD_EXCLUSIONS.requireExplicitUserApprovalForFmrlFallback, true);
@@ -55,7 +55,7 @@ test('Gravity hard exclusions forbid repo-host CI for general Techne compute and
   assert.equal(GRAVITY_HARD_EXCLUSIONS.preserveAccountIsolation, true);
 
   assert.equal(isRepoHostCiProvider('github_actions'), true);
-  assert.equal(isRepoHostCiProvider('circleci'), true);
+  assert.equal(isRepoHostCiProvider('circleci'), false);
   assert.equal(isRepoHostCiProvider('cloudflare_workers'), false);
   assert.equal(isFmrlProvider('fmrl_disposable_public_bridge'), true);
   assert.equal(isFmrlProvider('buildkite'), false);
@@ -226,7 +226,7 @@ test('Existing Codespace 72h and FMRL 7d + 2,000-PR-run retention protections re
   assert.equal(CODESPACE_MIN_DELETE_AGE_DAYS, 3);
   assert.equal(CODESPACE_MIN_DELETE_AGE_HOURS, 72);
   assert.equal(CODESPACE_MIN_DELETE_AGE_MINUTES, 4320);
-  assert.equal(GRAVITY_RETENTION_PROTECTIONS.codespaceMinDeleteAgeHours, 72);
+  assert.equal(GRAVITY_RETENTION_PROTECTIONS.fmrlPoolMinRetentionHours, 168);
   assert.equal(MIN_POOL_RETENTION_HOURS, 168);
   assert.equal(MIN_POOL_PR_RUNS_BEFORE_DELETE, 2000);
 
@@ -261,5 +261,5 @@ test('Existing Codespace 72h and FMRL 7d + 2,000-PR-run retention protections re
 
   const profile = resolveGravityRoutingProfile('terra_burrow');
   assert.equal(profile.engine, 'gravity');
-  assert.equal(profile.retentionProtections.codespaceMinDeleteAgeHours, 72);
+  assert.equal(profile.retentionProtections.fmrlPoolMinRetentionHours, 168);
 });

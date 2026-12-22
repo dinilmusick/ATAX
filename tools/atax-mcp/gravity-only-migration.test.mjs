@@ -33,9 +33,12 @@ test('proof 1: all five ATAX domain profiles are registered on canonical runtime
   assert.deepEqual(Object.keys(ATAX_GRAVITY_DOMAIN_BINDINGS).sort(), [
     'ferna_furnace',
     'hydra_storage',
+    'hydra_sync',
     'neura_inference',
     'neura_intelligence',
+    'techne_workflow',
     'terra_burrow',
+    'terra_transient',
   ]);
   assert.equal(ATAX_GRAVITY_DOMAIN_BINDINGS.ferna_furnace.domain, GRAVITY_DOMAINS.COMPUTE);
   assert.equal(ATAX_GRAVITY_DOMAIN_BINDINGS.terra_burrow.domain, GRAVITY_DOMAINS.HOSTING);

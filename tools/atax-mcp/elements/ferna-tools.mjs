@@ -137,7 +137,7 @@ export const fernaTools = [
       {
         furnaceId: { type: 'string', description: 'Target Furnace ID.' },
         category: { type: 'string', enum: ['ci', 'container', 'worker'] },
-        provider: { type: 'string', description: 'Provider ID (e.g. github_actions, circleci, docker, codespaces, e2b, atax_remote).' },
+        provider: { type: 'string', description: 'Provider ID (e.g. atax_remote, circleci, semaphore, buildkite, daytona, e2b, docker).' },
         providerAccountId: { type: 'string' },
         remoteWorkerId: { type: 'string' },
         label: { type: 'string' },
@@ -146,6 +146,7 @@ export const fernaTools = [
     ),
     async (args, db, _principal, ctx) => {
       const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      if (isForbiddenComputeProvider(args?.provider)) return { ok: false, error: 'GitHub Codespaces is categorically forbidden for Ferna Furnaces and ATAX compute.' };
       const check = validateFernaShardInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
       return callFernaApi(runtimeCtx, `/api/ferna/furnaces/${encodeURIComponent(args.furnaceId)}/shards`, {

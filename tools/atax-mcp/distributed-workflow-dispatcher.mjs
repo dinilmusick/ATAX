@@ -16,11 +16,14 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   DISTRIBUTED_WORKFLOW_PROTOCOL,
   MAX_ALLOWED_ATTEMPTS,
+  TARGET_CLASSES,
   TERMINAL_DISPATCH_STATUSES,
   buildIdempotencyKey,
   buildLogicalIdempotencyKey,
   createDispatchId,
   createExecutionEnvelope,
+  createExecutionReceipt,
+  createOutboxEventRef,
   normalizeExecutionTarget,
   selectExecutionPlacement,
   validateExecutionEnvelope,
@@ -32,6 +35,13 @@ import {
   createRecursiveEnvelope,
   spawnChildEnvelope,
 } from './fmrl-recursive-envelope.mjs';
+import {
+  isAtaxRemoteProvider,
+  isForbiddenComputeProvider,
+  isGeneralCiComputeProvider,
+} from '../../shared/gravity-policy.mjs';
+import { routeUnifiedComputeViaGravity } from './gravity-resource-sources.mjs';
+import { dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -60,6 +70,13 @@ function normalizeDbDispatchRow(row) {
     receipt: row.receipt ?? null,
     fmrlCorrelationId: row.fmrlCorrelationId ?? row.fmrl_correlation_id ?? null,
     fmrlDepth: Number(row.fmrlDepth ?? row.fmrl_depth ?? 0),
+    gravityProfileId: row.gravityProfileId ?? row.gravity_profile_id ?? row.envelope?.gravity?.profileId ?? null,
+    selectedProvider: row.selectedProvider ?? row.selected_provider ?? row.envelope?.gravity?.provider ?? null,
+    selectedAccount: row.selectedAccount ?? row.selected_account ?? row.envelope?.gravity?.account ?? null,
+    selectedResourceId: row.selectedResourceId ?? row.selected_resource_id ?? row.envelope?.gravity?.resourceId ?? null,
+    executionEvidence: Array.isArray(row.executionEvidence ?? row.execution_evidence)
+      ? cloneJson(row.executionEvidence ?? row.execution_evidence)
+      : [],
     cancelRequested: Boolean(row.cancelRequested ?? row.cancel_requested ?? false),
     cancelReason: row.cancelReason ?? row.cancel_reason ?? null,
     errorCode: row.errorCode ?? row.error_code ?? null,
@@ -79,6 +96,10 @@ function normalizeDbDispatchRow(row) {
 export function createWorkflowDispatchStore() {
   const byDispatchId = new Map();
   const idByIdempotencyKey = new Map();
+  const outboxByEventId = new Map();
+  const outboxIdByIdempotencyKey = new Map();
+  const admittedRunsById = new Map();
+  const admittedRunIdByIdempotencyKey = new Map();
   const listeners = new Set();
 
   function emit(event) {
@@ -463,6 +484,306 @@ export function createWorkflowDispatchStore() {
       }
       return count;
     },
+
+    async claimDispatchForConsumer(
+      db,
+      { consumerId, targetClasses = null, dispatchId = null, leaseSeconds = DEFAULT_LEASE_SECONDS, nowMs = Date.now() }
+    ) {
+      if (!consumerId) throw new Error('consumerId is required to claim a dispatch.');
+      const clampedLease = Math.min(900, Math.max(10, Math.floor(Number(leaseSeconds) || DEFAULT_LEASE_SECONDS)));
+      const allowedClasses = Array.isArray(targetClasses) && targetClasses.length > 0
+        ? targetClasses.map((c) => String(c).trim()).filter(Boolean)
+        : null;
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_claim_for_consumer_v1', {
+        consumer_id_in: consumerId,
+        target_classes_in: allowedClasses,
+        dispatch_id_in: dispatchId,
+        lease_seconds_in: clampedLease,
+      });
+      if (rpcRes.supported) {
+        if (!rpcRes.value) return null;
+        const norm = normalizeDbDispatchRow(rpcRes.value);
+        byDispatchId.set(norm.dispatchId, cloneJson(norm));
+        emit({ type: 'dispatch.claimed', dispatch: cloneJson(norm) });
+        return norm;
+      }
+
+      const matchesConsumer = (d) =>
+        d.status === 'pending' &&
+        !d.cancelRequested &&
+        (!d.targetWorkerId || d.targetWorkerId === consumerId) &&
+        (!allowedClasses || allowedClasses.includes(d.targetClass));
+
+      let candidate = null;
+      if (dispatchId) {
+        const d = byDispatchId.get(dispatchId);
+        if (d && matchesConsumer(d)) candidate = d;
+      } else {
+        const pending = Array.from(byDispatchId.values())
+          .filter(matchesConsumer)
+          .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+        candidate = pending[0] || null;
+      }
+      if (!candidate) return null;
+
+      const nowIso = new Date(nowMs).toISOString();
+      candidate.status = 'accepted';
+      candidate.targetWorkerId = consumerId;
+      candidate.fencingToken = Number(candidate.fencingToken || 1) + 1;
+      candidate.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+      candidate.acceptedAt = candidate.acceptedAt || nowIso;
+      candidate.heartbeatAt = nowIso;
+      candidate.updatedAt = nowIso;
+      if (isObj(candidate.envelope)) {
+        candidate.envelope.fenceToken = candidate.fencingToken;
+      }
+      emit({ type: 'dispatch.claimed', dispatch: cloneJson(candidate) });
+      return cloneJson(candidate);
+    },
+
+    async enqueueOutboxEvent(db, eventRef, { nowMs = Date.now() } = {}) {
+      const normalized = createOutboxEventRef({ ...eventRef, nowMs });
+      const existingId = outboxIdByIdempotencyKey.get(normalized.idempotencyKey);
+      if (existingId && outboxByEventId.has(existingId)) {
+        return { enqueued: false, duplicate: true, event: cloneJson(outboxByEventId.get(existingId)) };
+      }
+      outboxByEventId.set(normalized.eventId, cloneJson(normalized));
+      outboxIdByIdempotencyKey.set(normalized.idempotencyKey, normalized.eventId);
+      emit({ type: 'outbox.enqueued', event: cloneJson(normalized) });
+      return { enqueued: true, duplicate: false, event: cloneJson(normalized) };
+    },
+
+    async pollOutboxEvents(
+      db,
+      { consumerId, targetClasses = null, limit = 10, leaseSeconds = 30, nowMs = Date.now() } = {}
+    ) {
+      if (!consumerId) throw new Error('consumerId is required to poll outbox events.');
+      const allowedClasses = Array.isArray(targetClasses) && targetClasses.length > 0
+        ? targetClasses.map((c) => String(c).trim()).filter(Boolean)
+        : null;
+      const clampedLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)));
+      const clampedLease = Math.min(300, Math.max(5, Math.floor(Number(leaseSeconds) || 30)));
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_outbox_poll_v1', {
+        consumer_id_in: consumerId,
+        target_classes_in: allowedClasses,
+        limit_in: clampedLimit,
+        lease_seconds_in: clampedLease,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        return rpcRes.value.map((r) => ({
+          eventId: r.eventId || r.event_id,
+          ownerId: r.ownerId || r.owner_subject,
+          eventType: r.eventType || r.event_type,
+          workflowId: r.workflowId || r.workflow_id,
+          runId: r.runId || r.run_id,
+          dispatchId: r.dispatchId ?? r.dispatch_id ?? null,
+          nodeId: r.nodeId ?? r.node_id ?? null,
+          targetClass: r.targetClass ?? r.target_class ?? null,
+          gravityProfileId: r.gravityProfileId ?? r.gravity_profile_id ?? null,
+          correlationId: r.correlationId ?? r.correlation_id ?? null,
+          idempotencyKey: r.idempotencyKey || r.idempotency_key,
+          status: r.status || 'claimed',
+          claimedBy: r.claimedBy ?? r.claimed_by ?? consumerId,
+          leaseExpiresAt: r.leaseExpiresAt ?? r.lease_expires_at ?? null,
+          deliveryAttempts: Number(r.deliveryAttempts ?? r.delivery_attempts ?? 1),
+          createdAt: r.createdAt || r.created_at,
+          processedAt: r.processedAt ?? r.processed_at ?? null,
+        }));
+      }
+
+      const claimed = [];
+      const candidates = Array.from(outboxByEventId.values())
+        .filter((e) => {
+          const leaseExpired =
+            e.status === 'claimed' &&
+            e.leaseExpiresAt &&
+            Number.isFinite(Date.parse(e.leaseExpiresAt)) &&
+            Date.parse(e.leaseExpiresAt) <= nowMs;
+          const eligibleState = e.status === 'pending' || leaseExpired;
+          const classMatch = !allowedClasses || !e.targetClass || allowedClasses.includes(e.targetClass);
+          return eligibleState && classMatch;
+        })
+        .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
+        .slice(0, clampedLimit);
+
+      for (const evt of candidates) {
+        evt.status = 'claimed';
+        evt.claimedBy = consumerId;
+        evt.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+        evt.deliveryAttempts = Number(evt.deliveryAttempts || 0) + 1;
+        claimed.push(cloneJson(evt));
+      }
+      return claimed;
+    },
+
+    async ackOutboxEvent(db, { consumerId, eventId, nowMs = Date.now() }) {
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_outbox_ack_v1', {
+        consumer_id_in: consumerId,
+        event_id_in: eventId,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        return rpcRes.value;
+      }
+      const evt = outboxByEventId.get(eventId);
+      if (!evt) return { acked: false, eventId };
+      if (evt.claimedBy && evt.claimedBy !== consumerId) return { acked: false, eventId };
+      evt.status = 'processed';
+      evt.processedAt = new Date(nowMs).toISOString();
+      return { acked: true, eventId, status: evt.status };
+    },
+
+    async listOutboxEventsForRun(db, { ownerId, runId }) {
+      const out = [];
+      for (const e of outboxByEventId.values()) {
+        if ((!ownerId || e.ownerId === ownerId) && e.runId === runId) {
+          out.push(cloneJson(e));
+        }
+      }
+      out.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+      return out;
+    },
+
+    async admitRunAtomically(
+      db,
+      {
+        ownerId,
+        runId,
+        workflowId,
+        workflowRevision = 1,
+        definitionSnapshot = {},
+        correlationId = null,
+        idempotencyKey = null,
+        inputsSnapshot = {},
+        budgets = {},
+        dispatches = [],
+        outboxEvents = [],
+        expiresAt = null,
+        executionMode = 'event_driven',
+        status = 'admitted',
+        nowMs = Date.now(),
+      }
+    ) {
+      if (!ownerId || !runId || !workflowId) {
+        throw new Error('ownerId, runId, and workflowId are required for atomic workflow admission.');
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_admit_v1', {
+        owner_subject_in: ownerId,
+        payload: {
+          runId,
+          workflowId,
+          workflowRevision,
+          definitionSnapshot,
+          correlationId,
+          idempotencyKey,
+          inputsSnapshot,
+          budgets,
+          dispatches,
+          outboxEvents,
+          expiresAt,
+          executionMode,
+          status,
+        },
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        // Mirror created dispatches & outbox refs into local cache for immediate inspection
+        for (const d of dispatches) {
+          const norm = normalizeDbDispatchRow({ ...d, ownerId, workflowId, runId });
+          if (norm) {
+            byDispatchId.set(norm.dispatchId, cloneJson(norm));
+            idByIdempotencyKey.set(norm.idempotencyKey, norm.dispatchId);
+          }
+        }
+        for (const e of outboxEvents) {
+          const normEvt = createOutboxEventRef({ ...e, ownerId, workflowId, runId, correlationId, nowMs });
+          outboxByEventId.set(normEvt.eventId, cloneJson(normEvt));
+          outboxIdByIdempotencyKey.set(normEvt.idempotencyKey, normEvt.eventId);
+        }
+        return rpcRes.value;
+      }
+
+      // Transactional in-memory fallback with idempotent admission
+      const idemScopeKey = idempotencyKey ? `${ownerId}:${workflowId}:${idempotencyKey}` : null;
+      if (idemScopeKey && admittedRunIdByIdempotencyKey.has(idemScopeKey)) {
+        const existingRunId = admittedRunIdByIdempotencyKey.get(idemScopeKey);
+        const existing = admittedRunsById.get(existingRunId);
+        if (existing) {
+          return {
+            admitted: true,
+            idempotentReplay: true,
+            runId: existing.runId,
+            workflowId: existing.workflowId,
+            workflowRevision: existing.workflowRevision,
+            correlationId: existing.correlationId,
+            idempotencyKey: existing.idempotencyKey,
+            status: existing.status,
+            admittedAt: existing.admittedAt,
+          };
+        }
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      const admittedRecord = {
+        runId,
+        workflowId,
+        workflowRevision,
+        ownerId,
+        definitionSnapshot: cloneJson(definitionSnapshot),
+        correlationId,
+        idempotencyKey,
+        inputsSnapshot: cloneJson(inputsSnapshot),
+        budgets: cloneJson(budgets),
+        executionMode,
+        status,
+        expiresAt,
+        admittedAt: nowIso,
+      };
+      admittedRunsById.set(runId, admittedRecord);
+      if (idemScopeKey) admittedRunIdByIdempotencyKey.set(idemScopeKey, runId);
+
+      const createdDispatches = [];
+      for (const d of dispatches) {
+        const created = await this.createDispatch(
+          null,
+          { ...d, ownerId, workflowId, runId },
+          { nowMs }
+        );
+        createdDispatches.push(created);
+      }
+
+      const createdEvents = [];
+      for (const e of outboxEvents) {
+        const res = await this.enqueueOutboxEvent(
+          null,
+          { ...e, ownerId, workflowId, runId, correlationId },
+          { nowMs }
+        );
+        createdEvents.push(res.event);
+      }
+
+      return {
+        admitted: true,
+        idempotentReplay: false,
+        runId,
+        workflowId,
+        workflowRevision,
+        correlationId,
+        idempotencyKey,
+        status,
+        dispatchesCreated: createdDispatches.length,
+        outboxEventsCreated: createdEvents.length,
+        admittedAt: nowIso,
+      };
+    },
+
+    getAdmittedRun(ownerId, runId) {
+      const rec = admittedRunsById.get(runId) || null;
+      if (!rec) return null;
+      if (ownerId && rec.ownerId !== ownerId) return null;
+      return cloneJson(rec);
+    },
   };
 }
 
@@ -708,6 +1029,590 @@ export function createHttpPushTargetAdapter({
 }
 
 /**
+ * Deterministically resolves the canonical Gravity consumer profile binding key
+ * for a Techne workflow node without any LLM involvement.
+ */
+export function resolveNodeGravityProfile(node = {}, policy = {}) {
+  const explicit =
+    node?.gravityProfile ||
+    node?.placement?.gravityProfile ||
+    policy?.gravityProfile ||
+    null;
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim();
+  }
+
+  const kind = String(node?.kind || 'capability_endpoint').trim().toLowerCase();
+  const category = String(node?.moduleCategory || node?.capabilityCategory || '').trim().toLowerCase();
+  const capabilityId = String(node?.capabilityId || '').trim().toLowerCase();
+  const endpointId = String(node?.endpointId || node?.operation || '').trim().toLowerCase();
+  const workloadClass = String(node?.placement?.workloadClass || node?.workloadClass || '').trim().toLowerCase();
+
+  if (kind === 'ferna_furnace' || category === 'ferna' || capabilityId.includes('ferna') || endpointId.includes('furnace')) {
+    return 'ferna_furnace';
+  }
+  if (
+    kind === 'terra_burrow' ||
+    workloadClass === 'persistent_hosting' ||
+    endpointId.includes('burrow_deploy') ||
+    endpointId.includes('terra_deploy')
+  ) {
+    return 'terra_burrow';
+  }
+  if (category === 'terra' || capabilityId.includes('terra') || workloadClass === 'transient_cli') {
+    return 'terra_transient';
+  }
+  if (
+    kind === 'hydra_drive' ||
+    category === 'hydra' ||
+    capabilityId.includes('hydra') ||
+    endpointId.includes('hydra_sync')
+  ) {
+    return 'hydra_sync';
+  }
+  if (category === 'neura' || capabilityId.includes('neura') || workloadClass === 'inference') {
+    return 'neura_inference';
+  }
+  return 'techne_workflow';
+}
+
+/**
+ * Maps a Gravity-selected resource descriptor to a canonical dispatch target class.
+ * Categorically rejects forbidden compute providers (GitHub Codespaces) at the
+ * dispatch boundary as defense-in-depth.
+ */
+export function mapGravityResourceToTargetClass(resource = null) {
+  if (!isObj(resource)) return 'remote_device';
+  const provider = String(resource.provider || '').trim().toLowerCase();
+  if (isForbiddenComputeProvider(provider)) {
+    const err = new Error(`Provider "${provider}" is categorically forbidden for ATAX compute or hosting.`);
+    err.code = 'FORBIDDEN_PROVIDER';
+    throw err;
+  }
+  const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
+  if (TARGET_CLASSES.includes(metaTargetClass)) {
+    return metaTargetClass;
+  }
+  if (isAtaxRemoteProvider(provider) || resource.resourceKind === 'remote_worker') {
+    return 'remote_device';
+  }
+  if (isGeneralCiComputeProvider(provider)) {
+    return 'non_repo_ci';
+  }
+  if (provider === 'cloudflare' && (resource.metadata?.runtime === 'cloudflare-worker' || resource.resourceKind === 'atax_deployment')) {
+    return resource.resourceKind === 'atax_deployment' ? 'atax_deployment' : 'cloudflare_worker';
+  }
+  if (resource.metadata?.persistentHosting === true && resource.metadata?.ephemeralCompute !== true) {
+    return 'persistent_hosting';
+  }
+  if (['daytona', 'e2b', 'modal', 'fly', 'render', 'railway', 'vercel', 'cloudflare'].includes(provider)) {
+    return resource.metadata?.persistentHosting === true ? 'persistent_hosting' : 'cloud_sandbox';
+  }
+  return 'cloud_remote';
+}
+
+/**
+ * Pure, deterministic DAG decomposition operating strictly on the persisted
+ * immutable workflow definition snapshot. Never invokes an LLM.
+ *
+ * Computes:
+ *  - Node dependency graph & dependents
+ *  - Deterministic parallelizable topological waves
+ *  - Ready nodes (only unlocked once ALL upstream nodes are durably committed)
+ *  - Required Gravity consumer profile, capabilities, budgets, security
+ *    restrictions, and side-effect confirmation state per node.
+ */
+export function decomposeWorkflowGraph({
+  workflow = null,
+  definitionSnapshot = null,
+  runId = null,
+  workflowRevision = 1,
+  inputs = {},
+  completedOutputs = {},
+  existingDispatches = [],
+  confirmed = false,
+  nowMs = Date.now(),
+} = {}) {
+  const definition = isObj(definitionSnapshot)
+    ? definitionSnapshot
+    : isObj(workflow?.definition)
+      ? workflow.definition
+      : { nodes: [], edges: [] };
+
+  const nodes = Array.isArray(definition.nodes) ? definition.nodes : [];
+  const edges = Array.isArray(definition.edges) ? definition.edges : [];
+  const policy = isObj(definition.policy) ? definition.policy : {};
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  // Build deterministic dependency & dependent maps
+  const depsByNode = new Map();
+  const dependentsByNode = new Map();
+  for (const n of nodes) {
+    depsByNode.set(n.id, new Set());
+    dependentsByNode.set(n.id, new Set());
+  }
+  for (const edge of edges) {
+    if (depsByNode.has(edge.target) && nodeById.has(edge.source)) {
+      depsByNode.get(edge.target).add(edge.source);
+      dependentsByNode.get(edge.source).add(edge.target);
+    }
+  }
+  for (const n of nodes) {
+    if (isObj(n.inputBindings)) {
+      for (const binding of Object.values(n.inputBindings)) {
+        if (isObj(binding) && typeof binding.fromNode === 'string' && nodeById.has(binding.fromNode)) {
+          depsByNode.get(n.id).add(binding.fromNode);
+          dependentsByNode.get(binding.fromNode).add(n.id);
+        }
+      }
+    }
+  }
+
+  // Compute deterministic topological waves (Kahn's algorithm, lexicographically sorted)
+  const inDegree = new Map();
+  for (const [nId, deps] of depsByNode.entries()) {
+    inDegree.set(nId, deps.size);
+  }
+  const waves = [];
+  const placed = new Set();
+  while (placed.size < nodes.length) {
+    const wave = Array.from(inDegree.entries())
+      .filter(([nId, deg]) => !placed.has(nId) && deg === 0)
+      .map(([nId]) => nId)
+      .sort((a, b) => a.localeCompare(b));
+    if (wave.length === 0) {
+      const err = new Error('Cannot deterministically decompose cyclic workflow graph.');
+      err.code = 'WORKFLOW_CYCLE_DETECTED';
+      throw err;
+    }
+    waves.push(wave);
+    for (const nId of wave) {
+      placed.add(nId);
+      for (const depOf of dependentsByNode.get(nId) || []) {
+        inDegree.set(depOf, Math.max(0, (inDegree.get(depOf) || 0) - 1));
+      }
+    }
+  }
+
+  // Index existing durable dispatches per node
+  const dispatchesByNode = new Map();
+  for (const d of Array.isArray(existingDispatches) ? existingDispatches : []) {
+    if (!d?.nodeId) continue;
+    if (!dispatchesByNode.has(d.nodeId)) dispatchesByNode.set(d.nodeId, []);
+    dispatchesByNode.get(d.nodeId).push(d);
+  }
+
+  const completedMap = completedOutputs instanceof Map
+    ? completedOutputs
+    : new Map(Object.entries(isObj(completedOutputs) ? completedOutputs : {}));
+
+  // Also treat any node with a durably succeeded dispatch receipt as completed
+  for (const [nId, list] of dispatchesByNode.entries()) {
+    const okDispatch = list.find((d) => d.status === 'succeeded' && isObj(d.receipt));
+    if (okDispatch && !completedMap.has(nId)) {
+      const val =
+        isObj(okDispatch.receipt.output) && Object.prototype.hasOwnProperty.call(okDispatch.receipt.output, 'value')
+          ? okDispatch.receipt.output.value
+          : okDispatch.receipt.output;
+      completedMap.set(nId, val);
+    }
+  }
+
+  const plannedNodes = [];
+  const readyNodes = [];
+  let anyCancelled = false;
+  let anyTerminalFailure = false;
+
+  for (let waveIndex = 0; waveIndex < waves.length; waveIndex += 1) {
+    for (const nodeId of waves[waveIndex]) {
+      const node = nodeById.get(nodeId);
+      const dependencies = Array.from(depsByNode.get(nodeId) || []).sort();
+      const dependents = Array.from(dependentsByNode.get(nodeId) || []).sort();
+      const nodeDispatches = (dispatchesByNode.get(nodeId) || []).slice().sort((a, b) => (a.attempt || 1) - (b.attempt || 1));
+      const latestDispatch = nodeDispatches[nodeDispatches.length - 1] || null;
+      const maxAttempts = Math.min(
+        MAX_ALLOWED_ATTEMPTS,
+        Math.max(1, Number(node?.placement?.maxAttempts ?? policy?.placement?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS)
+      );
+      const timeoutMs = Math.max(500, Number(node?.timeoutMs ?? policy?.nodeTimeoutMs ?? 30_000) || 30_000);
+      const leaseSeconds = Math.max(10, Math.min(900, Number(node?.placement?.leaseSeconds ?? policy?.placement?.leaseSeconds ?? DEFAULT_LEASE_SECONDS) || DEFAULT_LEASE_SECONDS));
+      const gravityProfile = resolveNodeGravityProfile(node, policy);
+      const requiredCapabilities = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(node?.placement?.requiredCapabilities) ? node.placement.requiredCapabilities : []),
+            ...(Array.isArray(node?.requiredCapabilities) ? node.requiredCapabilities : []),
+          ]
+            .map((c) => String(c || '').trim())
+            .filter(Boolean)
+        )
+      ).sort();
+      const confirmationRequired = Boolean(node?.confirmationRequired || node?.sideEffects === true);
+      const confirmationSatisfied = !confirmationRequired || Boolean(confirmed || node?.confirmed === true);
+
+      let state = 'blocked_upstream';
+      const allDepsCompleted = dependencies.every((depId) => completedMap.has(depId));
+      const anyDepFailed = dependencies.some((depId) => {
+        const depList = dispatchesByNode.get(depId) || [];
+        const depLatest = depList[depList.length - 1];
+        return depLatest && (depLatest.status === 'failed' || depLatest.status === 'cancelled' || depLatest.status === 'timed_out') && !completedMap.has(depId);
+      });
+
+      if (completedMap.has(nodeId)) {
+        state = 'completed';
+      } else if (latestDispatch?.status === 'cancelled' || latestDispatch?.cancelRequested) {
+        state = 'cancelled';
+        anyCancelled = true;
+      } else if (latestDispatch && (latestDispatch.status === 'pending' || latestDispatch.status === 'accepted' || latestDispatch.status === 'running')) {
+        state = 'in_flight';
+      } else if (
+        latestDispatch &&
+        (latestDispatch.status === 'failed' || latestDispatch.status === 'timed_out' || latestDispatch.status === 'rejected' || latestDispatch.status === 'expired') &&
+        ((latestDispatch.attempt || 1) >= maxAttempts || (latestDispatch.receipt?.error?.retryable === false))
+      ) {
+        state = 'failed';
+        anyTerminalFailure = true;
+      } else if (anyDepFailed) {
+        state = 'blocked_upstream_failure';
+      } else if (allDepsCompleted) {
+        state = confirmationSatisfied ? 'ready' : 'awaiting_confirmation';
+      }
+
+      const planEntry = {
+        nodeId,
+        kind: node.kind || 'capability_endpoint',
+        waveIndex,
+        dependencies,
+        dependents,
+        gravityProfile,
+        requiredCapabilities,
+        budgets: {
+          timeoutMs,
+          leaseSeconds,
+          maxAttempts,
+          attemptCount: nodeDispatches.length,
+        },
+        securityRestrictions: {
+          forbidCodespaces: true,
+          forbidRepoCiGeneralCompute: true,
+          forbidHeavySupabaseEdge: true,
+          secretFreeEnvelope: true,
+        },
+        confirmationRequired,
+        confirmationSatisfied,
+        state,
+        latestDispatchId: latestDispatch?.dispatchId || null,
+        latestDispatchStatus: latestDispatch?.status || null,
+      };
+      plannedNodes.push(planEntry);
+      if (state === 'ready') {
+        readyNodes.push(planEntry);
+      }
+    }
+  }
+
+  const allCompleted = plannedNodes.length > 0 && plannedNodes.every((n) => n.state === 'completed');
+  const terminalState = anyCancelled
+    ? 'cancelled'
+    : allCompleted
+      ? 'completed'
+      : anyTerminalFailure
+        ? 'failed'
+        : 'in_progress';
+
+  return {
+    deterministic: true,
+    decomposedAt: new Date(nowMs).toISOString(),
+    workflowId: workflow?.id || null,
+    workflowRevision: Number(workflowRevision || workflow?.revision || 1),
+    runId: runId || null,
+    totalNodes: plannedNodes.length,
+    waves,
+    nodes: plannedNodes,
+    readyNodes,
+    parallelizableNodeIds: readyNodes.map((n) => n.nodeId),
+    completedNodeIds: plannedNodes.filter((n) => n.state === 'completed').map((n) => n.nodeId),
+    terminalState,
+    hasInputs: isObj(inputs) && Object.keys(inputs).length > 0,
+  };
+}
+
+/**
+ * Unified adapter for non-repository external CI providers
+ * (CircleCI, Semaphore, Buildkite, AppVeyor) reusing PR #2049's
+ * `dispatchCapabilityArtifactToCi`. Rejects repo-hosted CI and Codespaces.
+ */
+export function createNonRepoCiTargetAdapter({
+  dispatchStore = defaultWorkflowDispatchStore,
+  dispatchArtifact = dispatchCapabilityArtifactToCi,
+  env = {},
+  fetcher = globalThis.fetch,
+} = {}) {
+  return {
+    targetClass: 'non_repo_ci',
+
+    async execute({ db, target, dispatch, envelope, nowProvider = () => Date.now() }) {
+      const provider = String(
+        dispatch?.selectedProvider || envelope?.gravity?.provider || target?.provider || ''
+      ).trim().toLowerCase();
+      if (isForbiddenComputeProvider(provider)) {
+        const err = new Error(`Provider "${provider}" is forbidden for workflow execution.`);
+        err.code = 'FORBIDDEN_PROVIDER';
+        throw err;
+      }
+      if (!isGeneralCiComputeProvider(provider)) {
+        const err = new Error(
+          `Provider "${provider || 'unknown'}" is not an eligible non-repository CI provider (allowed: circleci, semaphore, buildkite, appveyor).`
+        );
+        err.code = 'INELIGIBLE_CI_PROVIDER';
+        throw err;
+      }
+
+      const claimed = await dispatchStore.claimDispatchForConsumer(db, {
+        consumerId: target?.workerId || `${provider}:ci`,
+        targetClasses: ['non_repo_ci'],
+        dispatchId: dispatch.dispatchId,
+        leaseSeconds: envelope.policy?.leaseSeconds || DEFAULT_LEASE_SECONDS,
+        nowMs: nowProvider(),
+      });
+      const activeDispatch = claimed || dispatch;
+      const startedAt = new Date(nowProvider()).toISOString();
+
+      const ciResult = await dispatchArtifact({
+        db,
+        env,
+        fetcher,
+        capabilitySlug: envelope?.nodeSpec?.capabilityId || 'module-techne',
+        providerOrder: [provider],
+        variables: {
+          RUN_ID: envelope.runId,
+          DISPATCH_ID: activeDispatch.dispatchId,
+          NODE_ID: envelope.nodeId,
+          WORKFLOW_ID: envelope.workflowId,
+          GRAVITY_PROFILE_ID: envelope?.gravity?.profileId || 'techne.workflow.v1',
+        },
+        inputs: envelope?.inputs?.value || {},
+      });
+
+      const ok = Boolean(ciResult?.ok !== false && ciResult?.status !== 'failed');
+      const receipt = createExecutionReceipt({
+        dispatchId: activeDispatch.dispatchId,
+        workflowId: envelope.workflowId,
+        runId: envelope.runId,
+        nodeId: envelope.nodeId,
+        workerId: activeDispatch.targetWorkerId || target?.workerId || `${provider}:ci`,
+        status: ok ? 'succeeded' : 'failed',
+        attempt: activeDispatch.attempt,
+        fenceToken: activeDispatch.fencingToken,
+        startedAt,
+        completedAt: new Date(nowProvider()).toISOString(),
+        output: ok ? ciResult : null,
+        error: ok
+          ? null
+          : {
+              code: ciResult?.errorCode || 'CI_DISPATCH_FAILED',
+              message: ciResult?.error || `Non-repo CI provider "${provider}" failed.`,
+              retryable: ciResult?.retryable !== false,
+            },
+        evidence: [`provider:${provider}`, `adapter:non_repo_ci`, `dispatch:${activeDispatch.dispatchId}`],
+        gravity: envelope.gravity || null,
+      });
+
+      const completed = await dispatchStore.completeDispatch(db, {
+        workerId: activeDispatch.targetWorkerId || target?.workerId || `${provider}:ci`,
+        dispatchId: activeDispatch.dispatchId,
+        fencingToken: activeDispatch.fencingToken,
+        receipt,
+        nowMs: nowProvider(),
+      });
+      return completed.dispatch || { ...activeDispatch, status: receipt.status, receipt };
+    },
+  };
+}
+
+/**
+ * Unified adapter for bounded Cloudflare Worker execution under the same
+ * atomic claim, fencing, and receipt lifecycle contract.
+ */
+export function createCloudflareWorkerTargetAdapter({
+  dispatchStore = defaultWorkflowDispatchStore,
+  executeBoundedWork = null,
+} = {}) {
+  return {
+    targetClass: 'cloudflare_worker',
+
+    async execute({ db, target, dispatch, envelope, nowProvider = () => Date.now() }) {
+      const consumerId = target?.workerId || 'cloudflare-worker-local';
+      const claimed = await dispatchStore.claimDispatchForConsumer(db, {
+        consumerId,
+        targetClasses: ['cloudflare_worker'],
+        dispatchId: dispatch.dispatchId,
+        leaseSeconds: envelope.policy?.leaseSeconds || DEFAULT_LEASE_SECONDS,
+        nowMs: nowProvider(),
+      });
+      const activeDispatch = claimed || dispatch;
+      const startedAt = new Date(nowProvider()).toISOString();
+
+      try {
+        const result = typeof executeBoundedWork === 'function'
+          ? await executeBoundedWork({ dispatch: activeDispatch, envelope, target })
+          : { ok: true, executedBy: consumerId, nodeId: envelope.nodeId };
+
+        const receipt = createExecutionReceipt({
+          dispatchId: activeDispatch.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: consumerId,
+          status: 'succeeded',
+          attempt: activeDispatch.attempt,
+          fenceToken: activeDispatch.fencingToken,
+          startedAt,
+          completedAt: new Date(nowProvider()).toISOString(),
+          output: result,
+          evidence: [`adapter:cloudflare_worker`, `consumer:${consumerId}`],
+          gravity: envelope.gravity || null,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return completed.dispatch || { ...activeDispatch, status: 'succeeded', receipt };
+      } catch (err) {
+        const receipt = createExecutionReceipt({
+          dispatchId: activeDispatch.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: consumerId,
+          status: 'failed',
+          attempt: activeDispatch.attempt,
+          fenceToken: activeDispatch.fencingToken,
+          startedAt,
+          completedAt: new Date(nowProvider()).toISOString(),
+          error: {
+            code: err?.code || 'CLOUDFLARE_WORKER_EXECUTION_FAILED',
+            message: err?.message || 'Bounded Cloudflare Worker execution failed.',
+            retryable: err?.retryable !== false,
+          },
+          evidence: [`adapter:cloudflare_worker`, `consumer:${consumerId}`],
+          gravity: envelope.gravity || null,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return completed.dispatch || { ...activeDispatch, status: 'failed', receipt };
+      }
+    },
+  };
+}
+
+/**
+ * Unified adapter for cloud sandboxes (`cloud_sandbox`) and persistent hosting
+ * deployments (`persistent_hosting`). Enforces exact provider match against the
+ * Gravity routing decision and categorically blocks Codespaces.
+ */
+export function createGenericComputeTargetAdapter({
+  targetClass = 'cloud_sandbox',
+  dispatchStore = defaultWorkflowDispatchStore,
+  executor = null,
+} = {}) {
+  return {
+    targetClass,
+
+    async execute({ db, target, dispatch, envelope, nowProvider = () => Date.now() }) {
+      const selectedProvider = String(
+        dispatch?.selectedProvider || envelope?.gravity?.provider || target?.provider || ''
+      ).trim().toLowerCase();
+      if (isForbiddenComputeProvider(selectedProvider)) {
+        const err = new Error(`Provider "${selectedProvider}" is categorically forbidden.`);
+        err.code = 'FORBIDDEN_PROVIDER';
+        throw err;
+      }
+
+      const consumerId = target?.workerId || `${selectedProvider || targetClass}:consumer`;
+      const claimed = await dispatchStore.claimDispatchForConsumer(db, {
+        consumerId,
+        targetClasses: [targetClass],
+        dispatchId: dispatch.dispatchId,
+        leaseSeconds: envelope.policy?.leaseSeconds || DEFAULT_LEASE_SECONDS,
+        nowMs: nowProvider(),
+      });
+      const activeDispatch = claimed || dispatch;
+      const startedAt = new Date(nowProvider()).toISOString();
+
+      try {
+        if (typeof executor !== 'function') {
+          const err = new Error(`No executor configured for targetClass "${targetClass}" (provider=${selectedProvider}).`);
+          err.code = 'TARGET_EXECUTOR_MISSING';
+          err.retryable = true;
+          throw err;
+        }
+        const out = await executor({ target, dispatch: activeDispatch, envelope, provider: selectedProvider });
+        const receipt = createExecutionReceipt({
+          dispatchId: activeDispatch.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: consumerId,
+          status: 'succeeded',
+          attempt: activeDispatch.attempt,
+          fenceToken: activeDispatch.fencingToken,
+          startedAt,
+          completedAt: new Date(nowProvider()).toISOString(),
+          output: out,
+          evidence: [`provider:${selectedProvider}`, `adapter:${targetClass}`, `dispatch:${activeDispatch.dispatchId}`],
+          gravity: envelope.gravity || null,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return completed.dispatch || { ...activeDispatch, status: 'succeeded', receipt };
+      } catch (err) {
+        const receipt = createExecutionReceipt({
+          dispatchId: activeDispatch.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: consumerId,
+          status: 'failed',
+          attempt: activeDispatch.attempt,
+          fenceToken: activeDispatch.fencingToken,
+          startedAt,
+          completedAt: new Date(nowProvider()).toISOString(),
+          error: {
+            code: err?.code || 'PROVIDER_EXECUTION_FAILED',
+            message: err?.message || `Provider "${selectedProvider}" execution failed.`,
+            retryable: err?.retryable !== false,
+          },
+          evidence: [`provider:${selectedProvider}`, `adapter:${targetClass}`],
+          gravity: envelope.gravity || null,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return completed.dispatch || { ...activeDispatch, status: 'failed', receipt };
+      }
+    },
+  };
+}
+
+/**
  * Main coordinator-side Distributed Workflow Dispatcher.
  * Integrates fleet placement, Recursive FMRL v2.1, durable dispatch records,
  * reconciliation before retry, and target adapters.
@@ -719,6 +1624,9 @@ export function createDistributedWorkflowDispatcher({
   localWorkerStore = null,
   listDeployments = null,
   cloudRemoteTargets = [],
+  gravityPool = null,
+  routeCompute = null,
+  env = {},
   fetcher = globalThis.fetch,
   getAuthHeader = null,
   pollIntervalMs = 25,
@@ -729,6 +1637,10 @@ export function createDistributedWorkflowDispatcher({
     createRemoteDeviceTargetAdapter({ dispatchStore, pollIntervalMs }),
     createHttpPushTargetAdapter({ targetClass: 'atax_deployment', fetcher, getAuthHeader, dispatchStore }),
     createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
+    createNonRepoCiTargetAdapter({ dispatchStore, env, fetcher }),
+    createCloudflareWorkerTargetAdapter({ dispatchStore }),
+    createGenericComputeTargetAdapter({ targetClass: 'cloud_sandbox', dispatchStore }),
+    createGenericComputeTargetAdapter({ targetClass: 'persistent_hosting', dispatchStore }),
   ];
   for (const a of defaultAdapters) {
     adapterByClass.set(a.targetClass, a);
@@ -862,6 +1774,18 @@ export function createDistributedWorkflowDispatcher({
         .map((d) => d.targetWorkerId)
         .filter(Boolean)
     );
+    const failedProviders = new Set(
+      existingForNode
+        .filter((d) => d.status === 'failed' || d.status === 'expired' || d.status === 'rejected')
+        .map((d) => d.selectedProvider)
+        .filter(Boolean)
+    );
+    const failedResourceIds = new Set(
+      existingForNode
+        .filter((d) => d.status === 'failed' || d.status === 'expired' || d.status === 'rejected')
+        .map((d) => d.selectedResourceId || d.targetWorkerId)
+        .filter(Boolean)
+    );
 
     let lastFailure = null;
     let startAttempt = existingForNode.length > 0
@@ -912,15 +1836,70 @@ export function createDistributedWorkflowDispatcher({
     }
 
     for (let attempt = startAttempt + 1; attempt <= maxAttempts; attempt += 1) {
+      // Workstream 5: When a unified Gravity pool or router is configured,
+      // obtain a real Gravity decision and re-evaluate on retries instead of
+      // blindly retrying the same failed provider.
+      let gravityMeta = null;
+      let gravityTargetOverride = null;
+      if (gravityPool || typeof routeCompute === 'function') {
+        let gDecision = await selectComputeViaGravity({
+          node: { ...node, placement: effectivePlacement },
+          workflow,
+          policy: workflow?.definition?.policy || {},
+          excludeResourceIds: Array.from(failedResourceIds),
+          excludeProviders: Array.from(failedProviders),
+          estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+        });
+        if (!gDecision?.ok && failedProviders.size > 0) {
+          gDecision = await selectComputeViaGravity({
+            node: { ...node, placement: effectivePlacement },
+            workflow,
+            policy: workflow?.definition?.policy || {},
+            excludeResourceIds: Array.from(failedResourceIds),
+            excludeProviders: [],
+            estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+          });
+        }
+        if (gDecision?.ok && gDecision.selected) {
+          const gTargetClass = mapGravityResourceToTargetClass(gDecision.selected);
+          const gWorkerId = gDecision.selected.workerId || gDecision.selected.metadata?.workerId || gDecision.selected.resourceId || gDecision.selected.id;
+          gravityMeta = {
+            profileId: gDecision.profileId || resolveNodeGravityProfile(node, workflow?.definition?.policy || {}),
+            provider: gDecision.selected.provider || null,
+            account: gDecision.selected.account || gDecision.selected.accountId || gDecision.selected.metadata?.accountAlias || null,
+            resourceId: gDecision.selected.resourceId || gDecision.selected.id || null,
+            targetClass: gTargetClass,
+            decisionId: gDecision.decisionId || null,
+          };
+          gravityTargetOverride = {
+            workerId: gWorkerId,
+            targetClass: gTargetClass,
+            provider: gDecision.selected.provider || null,
+            platform: gDecision.selected.metadata?.platform || null,
+            appUrl: gDecision.selected.metadata?.appUrl || null,
+            endpointIdentity: gDecision.selected.metadata?.endpointIdentity || `gravity://${gWorkerId}`,
+          };
+        }
+      }
+
       const currentTargets = attempt === startAttempt + 1 ? targets : await resolveTargets();
-      const placementResult = selectExecutionPlacement({
-        placement: { ...effectivePlacement, mode },
-        targets: currentTargets,
-        ownerSubject: principal.id,
-        estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
-        excludeWorkerIds: Array.from(failedWorkerIds),
-        nowMs: nowProvider(),
-      });
+      const placementResult = gravityTargetOverride
+        ? {
+            ok: true,
+            location: 'remote',
+            mode,
+            target: currentTargets.find((t) => t.workerId === gravityTargetOverride.workerId) || gravityTargetOverride,
+            score: 0,
+            reason: `gravity_selected:${gravityMeta.provider}:${gravityMeta.resourceId}`,
+          }
+        : selectExecutionPlacement({
+            placement: { ...effectivePlacement, mode },
+            targets: currentTargets,
+            ownerSubject: principal.id,
+            estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+            excludeWorkerIds: Array.from(failedWorkerIds),
+            nowMs: nowProvider(),
+          });
 
       // If no alternative worker remained after exclusions, retry without exclusions if still allowed
       let selected = placementResult;
@@ -1005,6 +1984,7 @@ export function createDistributedWorkflowDispatcher({
           leaseSeconds,
         },
         fmrl: childFmrl.envelope,
+        gravity: gravityMeta,
         ownerSubject: principal.id,
         nowMs: nowProvider(),
       });
@@ -1038,6 +2018,14 @@ export function createDistributedWorkflowDispatcher({
           envelope,
           fmrlCorrelationId: childFmrl.envelope.rootRunId,
           fmrlDepth: childFmrl.envelope.depth,
+          ...(gravityMeta
+            ? {
+                gravityProfileId: gravityMeta.profileId,
+                selectedProvider: gravityMeta.provider,
+                selectedAccount: gravityMeta.account,
+                selectedResourceId: gravityMeta.resourceId,
+              }
+            : {}),
         },
         { nowMs: nowProvider() }
       );
@@ -1074,6 +2062,7 @@ export function createDistributedWorkflowDispatcher({
             score: selected.score ?? null,
             attempt,
             fencingToken: reconciled.fencingToken,
+            ...(gravityMeta ? { gravity: gravityMeta } : {}),
           },
         };
       }
@@ -1115,6 +2104,8 @@ export function createDistributedWorkflowDispatcher({
       };
 
       failedWorkerIds.add(target.workerId);
+      if (gravityMeta?.provider) failedProviders.add(gravityMeta.provider);
+      if (gravityMeta?.resourceId) failedResourceIds.add(gravityMeta.resourceId);
       if (!retryable || attempt >= maxAttempts) {
         break;
       }
@@ -1137,10 +2128,766 @@ export function createDistributedWorkflowDispatcher({
     });
   }
 
+  async function resolveGravityPool() {
+    if (typeof gravityPool === 'function') {
+      return (await gravityPool()) || {};
+    }
+    if (isObj(gravityPool)) {
+      return gravityPool;
+    }
+    return null;
+  }
+
+  /**
+   * Obtains a real Gravity compute routing decision for a workflow node using
+   * the canonical unified compute pool. Supports exclusion lists so retries
+   * re-evaluate through Gravity rather than blindly retrying a failed provider.
+   */
+  async function selectComputeViaGravity({
+    node,
+    workflow = null,
+    policy = {},
+    excludeResourceIds = [],
+    excludeProviders = [],
+    estimatedDurationSeconds = null,
+    payloadBytes = null,
+  }) {
+    const profileKey = resolveNodeGravityProfile(node, policy);
+    const request = {
+      profile: profileKey,
+      workloadKind: node?.kind || 'workflow_node',
+      requiredCapabilities: Array.isArray(node?.placement?.requiredCapabilities)
+        ? node.placement.requiredCapabilities
+        : [],
+      platform: node?.placement?.platform || null,
+      region: node?.placement?.region || null,
+      excludeResourceIds,
+      excludeProviders,
+      estimatedDurationSeconds: estimatedDurationSeconds ?? Math.ceil((Number(node?.timeoutMs) || 30_000) / 1000),
+      payloadBytes: payloadBytes ?? 0,
+      allowDatabaseEdge: node?.placement?.allowDatabaseEdge === true,
+    };
+
+    if (typeof routeCompute === 'function') {
+      return routeCompute({ node, workflow, profileKey, request, nowMs: nowProvider() });
+    }
+
+    const pool = await resolveGravityPool();
+    if (!pool) return null;
+
+    return routeUnifiedComputeViaGravity({
+      ...pool,
+      profile: profileKey,
+      request,
+      nowMs: nowProvider(),
+    });
+  }
+
+  /**
+   * Workstream 2 & 3: Deterministically decomposes the immutable workflow graph
+   * snapshot, routes ready nodes through Gravity (when pool is configured),
+   * and atomically persists the run + initial dispatches + compact outbox
+   * wake-up events BEFORE acknowledging durable admission.
+   */
+  async function admitAndDecomposeRun({
+    db,
+    principal,
+    workflow,
+    run,
+    inputs = {},
+    confirmed = false,
+    correlationId = null,
+    idempotencyKey = null,
+    nowMs = nowProvider(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required for workflow admission.');
+    const definitionSnapshot = cloneJson(run?.definitionSnapshot || workflow?.definition || { nodes: [], edges: [] });
+    const decomposition = decomposeWorkflowGraph({
+      workflow,
+      definitionSnapshot,
+      runId: run.id,
+      workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+      inputs,
+      completedOutputs: {},
+      existingDispatches: [],
+      confirmed,
+      nowMs,
+    });
+
+    const nodeById = new Map((definitionSnapshot.nodes || []).map((n) => [n.id, n]));
+    const policy = isObj(definitionSnapshot.policy) ? definitionSnapshot.policy : {};
+    const rootFmrl = createRecursiveEnvelope({
+      runId: run.id,
+      parentRunId: 'root',
+      rootRunId: run.id,
+      depth: 0,
+      maxDepth: Number.isInteger(policy.maxDepth) ? policy.maxDepth : FMRL_DEFAULT_MAX_DEPTH,
+      cycleGuard: [workflow.id],
+      budgetRemaining: Number(policy.budgetRemaining ?? 100),
+      scarcityTierCap: policy.scarcityTierCap || 'tier_4_local_worker',
+    });
+
+    const dispatches = [];
+    const outboxEvents = [
+      createOutboxEventRef({
+        ownerId: principal.id,
+        eventType: 'workflow.admitted',
+        workflowId: workflow.id,
+        runId: run.id,
+        correlationId: correlationId || run.id,
+        idempotencyKey: `workflow.admitted:${run.id}`,
+        nowMs,
+      }),
+    ];
+
+    for (const planNode of decomposition.readyNodes) {
+      const node = nodeById.get(planNode.nodeId);
+      const gravityDecision = await selectComputeViaGravity({
+        node,
+        workflow,
+        policy,
+        estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
+      });
+
+      const selectedRes = gravityDecision?.selected || null;
+      const targetClass = selectedRes
+        ? mapGravityResourceToTargetClass(selectedRes)
+        : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass)
+            ? node.placement.targetClass
+            : 'remote_device');
+      const targetWorkerId =
+        selectedRes?.workerId ||
+        selectedRes?.metadata?.workerId ||
+        selectedRes?.resourceId ||
+        selectedRes?.id ||
+        node?.placement?.workerId ||
+        null;
+
+      const dispatchId = createDispatchId();
+      const attempt = 1;
+      const childFmrl = spawnChildEnvelope(rootFmrl, {
+        subtaskKey: `${workflow.id}:${node.id}`,
+        childRunId: `${run.id}:${node.id}`,
+      });
+
+      const gravityMeta = selectedRes
+        ? {
+            profileId: gravityDecision.profileId || planNode.gravityProfile,
+            provider: selectedRes.provider || null,
+            account: selectedRes.account || selectedRes.accountId || selectedRes.metadata?.accountAlias || null,
+            resourceId: selectedRes.resourceId || selectedRes.id || null,
+            targetClass,
+            decisionId: gravityDecision.decisionId || null,
+          }
+        : {
+            profileId: planNode.gravityProfile,
+            provider: null,
+            account: null,
+            resourceId: null,
+            targetClass,
+            decisionId: null,
+          };
+
+      const envelope = createExecutionEnvelope({
+        dispatchId,
+        workflowId: workflow.id,
+        workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+        runId: run.id,
+        nodeId: node.id,
+        executionKind: node.kind === 'sub_workflow' ? 'sub_workflow' : 'workflow_node',
+        target: {
+          class: targetClass,
+          workerId: targetWorkerId || `${targetClass}:any`,
+        },
+        attempt,
+        fenceToken: 1,
+        timeoutMs: planNode.budgets.timeoutMs,
+        inputs: isObj(inputs) ? inputs : {},
+        nodeSpec: {
+          kind: node.kind || 'capability_endpoint',
+          capabilityCategory: node.capabilityCategory || node.category || 'stock',
+          capabilityId: node.capabilityId || null,
+          endpointId: node.endpointId || null,
+          label: node.label || node.id,
+          timeoutMs: planNode.budgets.timeoutMs,
+        },
+        policy: {
+          confirmationSatisfied: planNode.confirmationSatisfied,
+          maxAttempts: planNode.budgets.maxAttempts,
+          leaseSeconds: planNode.budgets.leaseSeconds,
+        },
+        fmrl: childFmrl.ok ? childFmrl.envelope : null,
+        gravity: gravityMeta,
+        ownerSubject: principal.id,
+        nowMs,
+      });
+
+      const envCheck = validateExecutionEnvelope(envelope, {
+        parentFmrl: rootFmrl,
+        ownerSubject: principal.id,
+      });
+      if (!envCheck.valid) {
+        const err = new Error(`Invalid decomposed envelope for node "${node.id}": ${envCheck.errors.join(' ')}`);
+        err.code = 'INVALID_ENVELOPE';
+        throw err;
+      }
+
+      dispatches.push({
+        dispatchId,
+        workflowId: workflow.id,
+        runId: run.id,
+        nodeId: node.id,
+        ownerId: principal.id,
+        attempt,
+        idempotencyKey: buildIdempotencyKey(run.id, node.id, attempt),
+        logicalKey: buildLogicalIdempotencyKey(run.id, node.id),
+        targetClass,
+        targetWorkerId: targetWorkerId || null,
+        status: 'pending',
+        fencingToken: 1,
+        envelope,
+        fmrlCorrelationId: rootFmrl.rootRunId,
+        fmrlDepth: childFmrl.ok ? childFmrl.envelope.depth : 1,
+        gravityProfileId: gravityMeta.profileId,
+        selectedProvider: gravityMeta.provider,
+        selectedAccount: gravityMeta.account,
+        selectedResourceId: gravityMeta.resourceId,
+        executionEvidence: [],
+      });
+
+      outboxEvents.push(
+        createOutboxEventRef({
+          ownerId: principal.id,
+          eventType: 'dispatch.ready',
+          workflowId: workflow.id,
+          runId: run.id,
+          dispatchId,
+          nodeId: node.id,
+          targetClass,
+          gravityProfileId: gravityMeta.profileId,
+          correlationId: correlationId || run.id,
+          idempotencyKey: `dispatch.ready:${dispatchId}`,
+          nowMs,
+        })
+      );
+    }
+
+    const admission = await dispatchStore.admitRunAtomically(db, {
+      ownerId: principal.id,
+      runId: run.id,
+      workflowId: workflow.id,
+      workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+      definitionSnapshot,
+      correlationId: correlationId || run.id,
+      idempotencyKey: idempotencyKey || run.idempotencyKey || null,
+      inputsSnapshot: isObj(inputs) ? inputs : {},
+      budgets: {
+        maxTotalNodes: policy.maxTotalNodes ?? 64,
+        maxDepth: policy.maxDepth ?? FMRL_DEFAULT_MAX_DEPTH,
+        runTimeoutMs: policy.runTimeoutMs ?? 60_000,
+      },
+      dispatches,
+      outboxEvents,
+      expiresAt: workflow.expiresAt ?? null,
+      executionMode: 'event_driven',
+      status: 'admitted',
+      nowMs,
+    });
+
+    return {
+      admission,
+      decomposition,
+      dispatches,
+      outboxEvents,
+    };
+  }
+
+  /**
+   * Workstream 4 & 5: Competing consumer claim-and-execute step.
+   * Multiple Worker replicas, ATAX Remote workers, CI consumers, or sandboxes
+   * compete via atomic `claimDispatchForConsumer`; only one consumer wins.
+   */
+  async function claimAndExecuteNextDispatch({
+    db,
+    consumerId,
+    targetClasses = null,
+    dispatchId = null,
+    leaseSeconds = DEFAULT_LEASE_SECONDS,
+    executor = null,
+    nowMs = nowProvider(),
+  }) {
+    const claimed = await dispatchStore.claimDispatchForConsumer(db, {
+      consumerId,
+      targetClasses,
+      dispatchId,
+      leaseSeconds,
+      nowMs,
+    });
+    if (!claimed) {
+      return { claimed: false, dispatch: null };
+    }
+
+    if (typeof executor === 'function') {
+      const startedAt = new Date(nowMs).toISOString();
+      try {
+        const result = await executor({ dispatch: claimed, envelope: claimed.envelope, consumerId });
+        const receipt = isObj(result) && result.protocol === DISTRIBUTED_WORKFLOW_PROTOCOL
+          ? result
+          : createExecutionReceipt({
+              dispatchId: claimed.dispatchId,
+              workflowId: claimed.workflowId,
+              runId: claimed.runId,
+              nodeId: claimed.nodeId,
+              workerId: consumerId,
+              status: 'succeeded',
+              attempt: claimed.attempt,
+              fenceToken: claimed.fencingToken,
+              startedAt,
+              completedAt: new Date(nowProvider()).toISOString(),
+              output: result,
+              evidence: [`consumer:${consumerId}`, `targetClass:${claimed.targetClass}`],
+              gravity: claimed.envelope?.gravity || null,
+            });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: claimed.dispatchId,
+          fencingToken: claimed.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return { claimed: true, dispatch: completed.dispatch || claimed, receipt, completion: completed };
+      } catch (err) {
+        const receipt = createExecutionReceipt({
+          dispatchId: claimed.dispatchId,
+          workflowId: claimed.workflowId,
+          runId: claimed.runId,
+          nodeId: claimed.nodeId,
+          workerId: consumerId,
+          status: 'failed',
+          attempt: claimed.attempt,
+          fenceToken: claimed.fencingToken,
+          startedAt,
+          completedAt: new Date(nowProvider()).toISOString(),
+          error: {
+            code: err?.code || 'CONSUMER_EXECUTION_FAILED',
+            message: err?.message || 'Consumer execution failed.',
+            retryable: err?.retryable !== false,
+          },
+          evidence: [`consumer:${consumerId}`, `targetClass:${claimed.targetClass}`],
+          gravity: claimed.envelope?.gravity || null,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: consumerId,
+          dispatchId: claimed.dispatchId,
+          fencingToken: claimed.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        return { claimed: true, dispatch: completed.dispatch || claimed, receipt, completion: completed };
+      }
+    }
+
+    return { claimed: true, dispatch: claimed };
+  }
+
+  /**
+   * Workstream 6: Durable Result Reconciliation.
+   * 1. Authenticates execution source & owner
+   * 2. Verifies dispatch correlation & fencing token
+   * 3. Validates receipt output & bounds
+   * 4. Commits dispatch receipt (releasing consumer capacity)
+   * 5. On retryable failure, re-evaluates through Gravity (excluding failed provider/resource)
+   * 6. Unlocks newly ready downstream nodes deterministically
+   * 7. Emits compact outbox wake-up events & computes terminal root workflow status
+   */
+  async function reconcileDispatchReceipt({
+    db,
+    principal,
+    workflow,
+    run,
+    workerId,
+    dispatchId,
+    fencingToken,
+    receipt,
+    inputs = {},
+    confirmed = false,
+    nowMs = nowProvider(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required for reconciliation.');
+    const existing = await dispatchStore.getDispatch(db, { dispatchId, ownerId: principal.id });
+    if (!existing) {
+      return { accepted: false, reason: 'not_found' };
+    }
+
+    // Complete & validate receipt (checks protocol, correlation, workerId, fencingToken, bounds, no secrets)
+    const completed = await dispatchStore.completeDispatch(db, {
+      workerId,
+      dispatchId,
+      fencingToken,
+      receipt,
+      nowMs,
+    });
+    if (!completed.accepted) {
+      return {
+        accepted: false,
+        reason: completed.reason,
+        errors: completed.errors || [],
+        currentFencingToken: completed.currentFencingToken ?? existing.fencingToken,
+      };
+    }
+
+    // Duplicate delivery of an already-committed receipt is idempotent
+    if (completed.duplicate) {
+      return {
+        accepted: true,
+        duplicate: true,
+        dispatch: completed.dispatch,
+        unlockedDispatches: [],
+        retriedDispatch: null,
+        outboxEvents: [],
+      };
+    }
+
+    const committed = completed.dispatch;
+    const allDispatches = await dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId: run.id,
+    });
+    const definitionSnapshot = run?.definitionSnapshot || workflow?.definition || { nodes: [], edges: [] };
+    const nodeById = new Map((definitionSnapshot.nodes || []).map((n) => [n.id, n]));
+    const policy = isObj(definitionSnapshot.policy) ? definitionSnapshot.policy : {};
+    const emittedOutbox = [];
+    let retriedDispatch = null;
+    const unlockedDispatches = [];
+
+    // Retryable failure -> re-evaluate through Gravity excluding failed provider/resource
+    const failedNode = nodeById.get(committed.nodeId);
+    const maxAttempts = Math.min(
+      MAX_ALLOWED_ATTEMPTS,
+      Math.max(1, Number(failedNode?.placement?.maxAttempts ?? policy?.placement?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS)
+    );
+    const isRetryableFailure =
+      (committed.status === 'failed' || committed.status === 'expired' || committed.status === 'rejected' || committed.status === 'timed_out') &&
+      committed.receipt?.error?.retryable !== false &&
+      committed.attempt < maxAttempts;
+
+    if (isRetryableFailure && failedNode) {
+      const nodeAttempts = allDispatches.filter((d) => d.nodeId === committed.nodeId);
+      const excludeResourceIds = Array.from(
+        new Set(nodeAttempts.map((d) => d.selectedResourceId || d.targetWorkerId).filter(Boolean))
+      );
+      const excludeProviders = Array.from(
+        new Set(nodeAttempts.map((d) => d.selectedProvider).filter(Boolean))
+      );
+
+      let gravityDecision = await selectComputeViaGravity({
+        node: failedNode,
+        workflow,
+        policy,
+        excludeResourceIds,
+        excludeProviders,
+      });
+      // If excluding providers leaves no candidate, re-evaluate excluding only the failed resource ID
+      if (!gravityDecision?.ok && excludeProviders.length > 0) {
+        gravityDecision = await selectComputeViaGravity({
+          node: failedNode,
+          workflow,
+          policy,
+          excludeResourceIds,
+          excludeProviders: [],
+        });
+      }
+
+      if (gravityDecision?.ok && gravityDecision.selected) {
+        const nextAttempt = committed.attempt + 1;
+        const targetClass = mapGravityResourceToTargetClass(gravityDecision.selected);
+        const targetWorkerId = gravityDecision.selected.workerId || gravityDecision.selected.metadata?.workerId || gravityDecision.selected.resourceId || gravityDecision.selected.id || null;
+        const nextDispatchId = createDispatchId();
+        const gravityMeta = {
+          profileId: gravityDecision.profileId || resolveNodeGravityProfile(failedNode, policy),
+          provider: gravityDecision.selected.provider || null,
+          account: gravityDecision.selected.account || gravityDecision.selected.accountId || gravityDecision.selected.metadata?.accountAlias || null,
+          resourceId: gravityDecision.selected.resourceId || gravityDecision.selected.id || null,
+          targetClass,
+          decisionId: gravityDecision.decisionId || null,
+        };
+        const nextEnvelope = createExecutionEnvelope({
+          dispatchId: nextDispatchId,
+          workflowId: workflow.id,
+          workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+          runId: run.id,
+          nodeId: failedNode.id,
+          executionKind: failedNode.kind === 'sub_workflow' ? 'sub_workflow' : 'workflow_node',
+          target: { class: targetClass, workerId: targetWorkerId || `${targetClass}:any` },
+          attempt: nextAttempt,
+          fenceToken: 1,
+          timeoutMs: Number(failedNode.timeoutMs) || 30_000,
+          inputs: committed.envelope?.inputs?.value ?? inputs ?? {},
+          nodeSpec: committed.envelope?.nodeSpec || { kind: failedNode.kind || 'capability_endpoint' },
+          policy: committed.envelope?.policy || { maxAttempts, leaseSeconds: DEFAULT_LEASE_SECONDS },
+          fmrl: committed.envelope?.fmrl || null,
+          gravity: gravityMeta,
+          ownerSubject: principal.id,
+          nowMs,
+        });
+        retriedDispatch = await dispatchStore.createDispatch(
+          db,
+          {
+            dispatchId: nextDispatchId,
+            workflowId: workflow.id,
+            runId: run.id,
+            nodeId: failedNode.id,
+            ownerId: principal.id,
+            attempt: nextAttempt,
+            idempotencyKey: buildIdempotencyKey(run.id, failedNode.id, nextAttempt),
+            logicalKey: buildLogicalIdempotencyKey(run.id, failedNode.id),
+            targetClass,
+            targetWorkerId,
+            status: 'pending',
+            fencingToken: 1,
+            envelope: nextEnvelope,
+            fmrlCorrelationId: committed.fmrlCorrelationId,
+            fmrlDepth: committed.fmrlDepth,
+            gravityProfileId: gravityMeta.profileId,
+            selectedProvider: gravityMeta.provider,
+            selectedAccount: gravityMeta.account,
+            selectedResourceId: gravityMeta.resourceId,
+            executionEvidence: [`rerouted_from:${committed.selectedProvider || committed.targetWorkerId || 'unknown'}`],
+          },
+          { nowMs }
+        );
+        const evtRes = await dispatchStore.enqueueOutboxEvent(
+          db,
+          {
+            ownerId: principal.id,
+            eventType: 'dispatch.ready',
+            workflowId: workflow.id,
+            runId: run.id,
+            dispatchId: retriedDispatch.dispatchId,
+            nodeId: failedNode.id,
+            targetClass,
+            gravityProfileId: gravityMeta.profileId,
+            correlationId: run.correlationId || run.id,
+            idempotencyKey: `dispatch.ready:${retriedDispatch.dispatchId}`,
+          },
+          { nowMs }
+        );
+        emittedOutbox.push(evtRes.event);
+      }
+    }
+
+    // Re-run deterministic decomposition to unlock downstream nodes whose upstream dependencies are now ALL committed
+    const refreshedDispatches = await dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId: run.id,
+    });
+    const decomposition = decomposeWorkflowGraph({
+      workflow,
+      definitionSnapshot,
+      runId: run.id,
+      workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+      inputs,
+      completedOutputs: {},
+      existingDispatches: refreshedDispatches,
+      confirmed,
+      nowMs,
+    });
+
+    for (const readyNode of decomposition.readyNodes) {
+      const node = nodeById.get(readyNode.nodeId);
+      if (!node) continue;
+      // Avoid creating duplicate dispatch if already created above
+      if (refreshedDispatches.some((d) => d.nodeId === node.id && (d.status === 'pending' || d.status === 'accepted' || d.status === 'running' || d.status === 'succeeded'))) {
+        continue;
+      }
+      const gravityDecision = await selectComputeViaGravity({
+        node,
+        workflow,
+        policy,
+        estimatedDurationSeconds: Math.ceil(readyNode.budgets.timeoutMs / 1000),
+      });
+      const selectedRes = gravityDecision?.selected || null;
+      const targetClass = selectedRes
+        ? mapGravityResourceToTargetClass(selectedRes)
+        : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass)
+            ? node.placement.targetClass
+            : 'remote_device');
+      const targetWorkerId = selectedRes?.workerId || selectedRes?.metadata?.workerId || selectedRes?.resourceId || selectedRes?.id || node?.placement?.workerId || null;
+      const nextDispatchId = createDispatchId();
+      const attempt = refreshedDispatches.filter((d) => d.nodeId === node.id).length + 1;
+      const gravityMeta = {
+        profileId: gravityDecision?.profileId || readyNode.gravityProfile,
+        provider: selectedRes?.provider || null,
+        account: selectedRes?.account || selectedRes?.accountId || selectedRes?.metadata?.accountAlias || null,
+        resourceId: selectedRes?.resourceId || selectedRes?.id || null,
+        targetClass,
+        decisionId: gravityDecision?.decisionId || null,
+      };
+
+      // Gather committed upstream outputs for this downstream node
+      const upstreamOutputs = {};
+      for (const depId of readyNode.dependencies) {
+        const depOk = refreshedDispatches.find((d) => d.nodeId === depId && d.status === 'succeeded' && isObj(d.receipt));
+        if (depOk) {
+          upstreamOutputs[depId] =
+            isObj(depOk.receipt.output) && Object.prototype.hasOwnProperty.call(depOk.receipt.output, 'value')
+              ? depOk.receipt.output.value
+              : depOk.receipt.output;
+        }
+      }
+
+      const envelope = createExecutionEnvelope({
+        dispatchId: nextDispatchId,
+        workflowId: workflow.id,
+        workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+        runId: run.id,
+        nodeId: node.id,
+        executionKind: node.kind === 'sub_workflow' ? 'sub_workflow' : 'workflow_node',
+        target: { class: targetClass, workerId: targetWorkerId || `${targetClass}:any` },
+        attempt,
+        fenceToken: 1,
+        timeoutMs: readyNode.budgets.timeoutMs,
+        inputs: { ...(isObj(inputs) ? inputs : {}), upstream: upstreamOutputs },
+        nodeSpec: {
+          kind: node.kind || 'capability_endpoint',
+          capabilityCategory: node.capabilityCategory || node.category || 'stock',
+          capabilityId: node.capabilityId || null,
+          endpointId: node.endpointId || null,
+          label: node.label || node.id,
+          timeoutMs: readyNode.budgets.timeoutMs,
+        },
+        policy: {
+          confirmationSatisfied: readyNode.confirmationSatisfied,
+          maxAttempts: readyNode.budgets.maxAttempts,
+          leaseSeconds: readyNode.budgets.leaseSeconds,
+        },
+        gravity: gravityMeta,
+        ownerSubject: principal.id,
+        nowMs,
+      });
+
+      const created = await dispatchStore.createDispatch(
+        db,
+        {
+          dispatchId: nextDispatchId,
+          workflowId: workflow.id,
+          runId: run.id,
+          nodeId: node.id,
+          ownerId: principal.id,
+          attempt,
+          idempotencyKey: buildIdempotencyKey(run.id, node.id, attempt),
+          logicalKey: buildLogicalIdempotencyKey(run.id, node.id),
+          targetClass,
+          targetWorkerId,
+          status: 'pending',
+          fencingToken: 1,
+          envelope,
+          gravityProfileId: gravityMeta.profileId,
+          selectedProvider: gravityMeta.provider,
+          selectedAccount: gravityMeta.account,
+          selectedResourceId: gravityMeta.resourceId,
+          executionEvidence: [],
+        },
+        { nowMs }
+      );
+      unlockedDispatches.push(created);
+
+      const evtRes = await dispatchStore.enqueueOutboxEvent(
+        db,
+        {
+          ownerId: principal.id,
+          eventType: 'dispatch.ready',
+          workflowId: workflow.id,
+          runId: run.id,
+          dispatchId: created.dispatchId,
+          nodeId: node.id,
+          targetClass,
+          gravityProfileId: gravityMeta.profileId,
+          correlationId: run.correlationId || run.id,
+          idempotencyKey: `dispatch.ready:${created.dispatchId}`,
+        },
+        { nowMs }
+      );
+      emittedOutbox.push(evtRes.event);
+    }
+
+    // Emit terminal workflow event if run reached a terminal state
+    let rootReceipt = null;
+    if (decomposition.terminalState === 'completed' || decomposition.terminalState === 'failed' || decomposition.terminalState === 'cancelled') {
+      const finalEventType =
+        decomposition.terminalState === 'completed'
+          ? 'workflow.completed'
+          : decomposition.terminalState === 'cancelled'
+            ? 'workflow.cancelled'
+            : 'workflow.failed';
+      const evtRes = await dispatchStore.enqueueOutboxEvent(
+        db,
+        {
+          ownerId: principal.id,
+          eventType: finalEventType,
+          workflowId: workflow.id,
+          runId: run.id,
+          correlationId: run.correlationId || run.id,
+          idempotencyKey: `${finalEventType}:${run.id}`,
+        },
+        { nowMs }
+      );
+      emittedOutbox.push(evtRes.event);
+
+      const outputNodeId =
+        definitionSnapshot.outputNodeId ||
+        decomposition.waves[decomposition.waves.length - 1]?.[0] ||
+        committed.nodeId;
+      const terminalDispatch = refreshedDispatches.find(
+        (d) => d.nodeId === outputNodeId && d.status === 'succeeded' && isObj(d.receipt)
+      );
+      rootReceipt = {
+        workflowId: workflow.id,
+        workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+        runId: run.id,
+        status: decomposition.terminalState,
+        completedNodeIds: decomposition.completedNodeIds,
+        finalOutput: terminalDispatch
+          ? (isObj(terminalDispatch.receipt.output) && Object.prototype.hasOwnProperty.call(terminalDispatch.receipt.output, 'value')
+              ? terminalDispatch.receipt.output.value
+              : terminalDispatch.receipt.output)
+          : null,
+        dispatches: refreshedDispatches.map((d) => ({
+          dispatchId: d.dispatchId,
+          nodeId: d.nodeId,
+          attempt: d.attempt,
+          status: d.status,
+          targetClass: d.targetClass,
+          workerId: d.targetWorkerId,
+          gravityProfileId: d.gravityProfileId,
+          selectedProvider: d.selectedProvider,
+          selectedAccount: d.selectedAccount,
+          selectedResourceId: d.selectedResourceId,
+        })),
+        completedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    return {
+      accepted: true,
+      duplicate: false,
+      dispatch: committed,
+      retriedDispatch,
+      unlockedDispatches,
+      outboxEvents: emittedOutbox,
+      decomposition,
+      rootReceipt,
+    };
+  }
+
   return {
     dispatchStore,
     resolveTargets,
+    selectComputeViaGravity,
     dispatchNode,
+    admitAndDecomposeRun,
+    claimAndExecuteNextDispatch,
+    reconcileDispatchReceipt,
     cancelRunDispatches,
   };
 }

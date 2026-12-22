@@ -10,9 +10,20 @@
  */
 
 import {
+  ATAX_GRAVITY_DOMAIN_BINDINGS,
   GRAVITY_DOMAINS,
   createAtaxGravityRuntime,
 } from '../../shared/gravity/atax-runtime.mjs';
+import {
+  GRAVITY_DATABASE_EDGE_LIMITS,
+  GRAVITY_DOMAIN_PROFILE_IDS,
+  isAtaxRemoteProvider,
+  isDatabaseEdgeFunctionProvider,
+  isForbiddenComputeProvider,
+  isGeneralCiComputeProvider,
+  isRepoHostCiProvider,
+  normalizeGravityProviderKey,
+} from '../../shared/gravity-policy.mjs';
 import { getAccountUsage } from './resource-telemetry.mjs';
 import { getProviderManifest } from './provider-manifests.mjs';
 
@@ -60,8 +71,19 @@ export function createInferenceResourceSource({
       const descriptors = [];
       for (const acc of Array.isArray(accounts) ? accounts : []) {
         const provider = String(acc.providerId || acc.provider || '').toLowerCase();
-        const alias = String(acc.alias || '').toUpperCase();
-        if (!provider || !alias) continue;
+        const alias = String(acc.alias || acc.account_alias || acc.account || acc.id || '').toUpperCase();
+        if (!provider || !alias || acc.enabled === false) continue;
+        if (isForbiddenComputeProvider(provider)) continue;
+
+        const manifest = getProviderManifest(provider);
+        const caps = Array.isArray(acc.capabilities)
+          ? acc.capabilities
+          : Array.isArray(manifest?.capabilities)
+            ? manifest.capabilities
+            : [];
+        if (caps.length > 0 && !caps.includes('inference') && !caps.includes('ai_inference')) {
+          continue;
+        }
 
         const endpoint = providerEndpoints[provider] || {};
         const stats = getAccountUsage(provider, alias);
@@ -155,8 +177,9 @@ export function createAccountPoolResourceSource({
       const descriptors = [];
       for (const acc of Array.isArray(accounts) ? accounts : []) {
         const provider = String(acc.providerId || acc.provider || '').toLowerCase();
-        const alias = String(acc.alias || '').toUpperCase();
+        const alias = String(acc.alias || acc.account_alias || acc.account || acc.id || '').toUpperCase();
         if (!provider || !alias || acc.enabled === false) continue;
+        if (isForbiddenComputeProvider(provider)) continue;
 
         const manifest = getProviderManifest(provider);
         const caps = Array.isArray(acc.capabilities)
@@ -548,4 +571,545 @@ export async function routeCapabilityViaGravity(accounts = [], capability = 'com
     })),
     evaluatedAt: new Date(nowMs).toISOString(),
   };
+}
+
+const PERSISTENT_HOSTING_PROVIDERS = new Set([
+  'cloudflare_workers',
+  'cloudflare_pages',
+  'cloudflare',
+  'vercel',
+  'railway',
+  'fly_io',
+  'fly',
+  'render',
+  'deno_deploy',
+  'cloud_run',
+  'snapdeploy',
+]);
+
+const PERSISTENT_HOSTING_ONLY_PROVIDERS = new Set([
+  'vercel',
+  'cloudflare_pages',
+  'render',
+  'railway',
+]);
+
+const DEFAULT_HEARTBEAT_STALE_SECONDS = 90;
+
+/**
+ * Normalizes Vault/provider accounts, live ATAX Remote workers, and peer ATAX
+ * deployments into ONE canonical secret-free Gravity ResourceSource catalogue.
+ *
+ * Consumer profiles (Ferna Furnace, Terra Burrow persistent hosting, Terra
+ * transient CLI/backend, Techne workflow nodes, Hydra sync, Neura inference)
+ * query this same pool with their own workload requirements.
+ */
+export function createUnifiedComputePoolResourceSource({
+  id = 'atax-unified-compute-pool',
+  domain = GRAVITY_DOMAINS.COMPUTE,
+  accounts = [],
+  remoteWorkers = [],
+  localWorkers = [],
+  deployments = [],
+  capability = 'compute',
+  heartbeatStaleSeconds = DEFAULT_HEARTBEAT_STALE_SECONDS,
+  nowMs = Date.now(),
+} = {}) {
+  const targetDomain = domain || GRAVITY_DOMAINS.COMPUTE;
+  return {
+    id,
+    domains: [targetDomain],
+    discover: () => {
+      const descriptors = [];
+
+      // 1. Live ATAX Remote workers (preferred general compute through Gravity when healthy & available)
+      const allRemoteWorkers = [
+        ...(Array.isArray(remoteWorkers) ? remoteWorkers : []),
+        ...(Array.isArray(localWorkers) ? localWorkers : []),
+      ];
+      for (const rawWorker of allRemoteWorkers) {
+        const workerId = String(rawWorker.workerId || rawWorker.worker_id || rawWorker.id || '').trim();
+        if (!workerId) continue;
+
+        const provider = 'atax_remote';
+        const availabilityState = String(rawWorker.availabilityState || rawWorker.availability_state || rawWorker.status || 'available').toLowerCase();
+        const lastHb = rawWorker.lastHeartbeatAt || rawWorker.last_heartbeat_at || rawWorker.last_seen_at || null;
+        const hbMs = lastHb ? Date.parse(lastHb) : nowMs;
+        const hbAgeSec = Number.isFinite(hbMs) ? Math.max(0, (nowMs - hbMs) / 1000) : Infinity;
+        const isStale = hbAgeSec > heartbeatStaleSeconds;
+        const isDrainingOrSuspended =
+          availabilityState === 'offline' ||
+          availabilityState === 'draining' ||
+          availabilityState === 'suspended' ||
+          availabilityState === 'paused' ||
+          rawWorker.enabled === false ||
+          rawWorker.backgroundRestricted === true ||
+          rawWorker.background_restricted === true;
+
+        const maxConcurrency = Math.max(1, Number(rawWorker.maxConcurrency ?? rawWorker.max_concurrency ?? 2));
+        const activeInvocations = Math.max(0, Number(rawWorker.activeInvocations ?? rawWorker.active_invocations ?? 0));
+        const remainingConcurrency = Math.max(0, maxConcurrency - activeInvocations);
+
+        const healthState = (isStale || isDrainingOrSuspended)
+          ? 'unhealthy'
+          : availabilityState === 'degraded'
+            ? 'degraded'
+            : 'healthy';
+
+        const platform = String(rawWorker.platform || rawWorker.os || 'linux').toLowerCase();
+        const arch = String(rawWorker.arch || rawWorker.architecture || 'x64').toLowerCase();
+        const caps = Array.isArray(rawWorker.capabilities) && rawWorker.capabilities.length > 0
+          ? rawWorker.capabilities
+          : ['compute', 'shell', 'git', 'workflow_node', 'hydra_sync'];
+
+        const loadRatio = maxConcurrency > 0 ? activeInvocations / maxConcurrency : 1;
+        const preferenceScore = healthState === 'healthy' && remainingConcurrency > 0
+          ? Math.max(0.85, Math.min(0.99, 0.98 - loadRatio * 0.1))
+          : 0.01;
+
+        descriptors.push(assertNoSecretsInDescriptor({
+          id: buildResourceId(targetDomain, provider, workerId),
+          domain: targetDomain,
+          provider,
+          account: String(rawWorker.ownerId || rawWorker.owner_subject || workerId).toUpperCase(),
+          capabilities: caps,
+          health: {
+            state: healthState,
+            lastCheckedAt: lastHb || new Date(nowMs).toISOString(),
+            stale: isStale,
+            reason: isStale
+              ? 'heartbeat_stale'
+              : isDrainingOrSuspended
+                ? `worker_${availabilityState}`
+                : null,
+          },
+          load: {
+            active: activeInvocations,
+            recentDispatches: activeInvocations,
+          },
+          quota: {
+            total: maxConcurrency,
+            used: activeInvocations,
+            remaining: remainingConcurrency,
+            unit: 'concurrent_slots',
+            activeConcurrency: activeInvocations,
+            maxConcurrency,
+          },
+          tier: 'free',
+          cost: {
+            tier: 'free',
+            freeTierRemaining: remainingConcurrency,
+          },
+          specs: targetDomain === GRAVITY_DOMAINS.HOSTING
+            ? {
+                runtimes: [String(rawWorker.runtime || 'node'), 'linux', 'docker'],
+                customDomain: false,
+                edge: false,
+                persistence: (rawWorker.persistentHosting === true || caps.includes('persistent_hosting')) ? 'persistent' : 'ephemeral',
+                executionClass: 'atax_remote',
+                targetClass: rawWorker.targetClass || rawWorker.target_class || 'remote_device',
+                workerId,
+              }
+            : {
+                platforms: [platform, 'linux'],
+                architectures: [arch, 'x64', 'arm64'],
+                cpuCores: Number(rawWorker.cpuCores ?? rawWorker.cpu_cores ?? 4),
+                memoryGb: Number(rawWorker.memoryGb ?? rawWorker.memory_gb ?? 8),
+                ephemeral: false,
+                persistence: 'persistent_worker',
+                persistentHostingOnly: false,
+                gpu: Boolean(rawWorker.gpu),
+                executionClass: 'atax_remote',
+                targetClass: rawWorker.targetClass || rawWorker.target_class || 'remote_device',
+                workerId,
+              },
+          preference: preferenceScore,
+          tags: ['atax_remote', 'preferred_general_compute', platform],
+          metadata: {
+            providerId: provider,
+            workerId,
+            alias: workerId.toUpperCase(),
+            ownerSubject: rawWorker.ownerId || rawWorker.owner_subject || null,
+            availabilityState,
+            targetClass: rawWorker.targetClass || rawWorker.target_class || 'remote_device',
+            runtime: rawWorker.runtime || 'node',
+            maxPayloadBytes: Number(rawWorker.maxPayloadBytes ?? rawWorker.max_payload_bytes ?? 32768),
+            supportsSubWorkflows: Boolean(rawWorker.supportsSubWorkflows ?? rawWorker.supports_sub_workflows ?? false),
+            heartbeatAgeSeconds: Number.isFinite(hbAgeSec) ? Math.round(hbAgeSec) : null,
+          },
+        }));
+      }
+
+      // 2. Peer ATAX / Cloudflare Worker deployments (explicitly bounded workloads only)
+      for (const dep of Array.isArray(deployments) ? deployments : []) {
+        const depId = String(dep.workerId || dep.worker_id || dep.id || dep.scriptId || '').trim();
+        if (!depId) continue;
+        const provider = normalizeGravityProviderKey(dep.provider || 'cloudflare_workers');
+        if (isForbiddenComputeProvider(provider)) continue;
+
+        const healthState = dep.healthy === false || dep.status === 'offline' ? 'unhealthy' : 'healthy';
+        const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? 8));
+        const active = Math.max(0, Number(dep.activeInvocations ?? 0));
+
+        descriptors.push(assertNoSecretsInDescriptor({
+          id: buildResourceId(targetDomain, provider, depId),
+          domain: targetDomain,
+          provider,
+          account: String(dep.account || dep.alias || depId).toUpperCase(),
+          capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'http'],
+          health: {
+            state: healthState,
+            lastCheckedAt: dep.lastCheckedAt || new Date(nowMs).toISOString(),
+          },
+          load: { active, recentDispatches: active },
+          quota: {
+            total: maxConcurrency,
+            used: active,
+            remaining: Math.max(0, maxConcurrency - active),
+            unit: 'concurrent_slots',
+            activeConcurrency: active,
+            maxConcurrency,
+          },
+          tier: 'free',
+          cost: { tier: 'free', freeTierRemaining: 1000 },
+          specs: targetDomain === GRAVITY_DOMAINS.HOSTING
+            ? {
+                runtimes: ['cloudflare_worker', 'node', 'edge'],
+                customDomain: true,
+                edge: true,
+                persistence: 'persistent',
+                executionClass: 'persistent_hosting',
+                targetClass: dep.targetClass || 'atax_deployment',
+                workerId: depId,
+              }
+            : {
+                platforms: ['linux', 'edge'],
+                architectures: ['x64', 'arm64'],
+                cpuCores: 1,
+                memoryGb: 0.5,
+                ephemeral: true,
+                persistence: 'ephemeral',
+                persistentHostingOnly: false,
+                boundedWorkflowOnly: true,
+                maxDurationSeconds: 25,
+                executionClass: 'cloudflare_worker',
+                targetClass: dep.targetClass || 'cloudflare_worker',
+                workerId: depId,
+              },
+          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.45,
+          tags: ['cloudflare_worker', 'bounded_compute'],
+          metadata: {
+            providerId: provider,
+            workerId: depId,
+            alias: String(dep.account || dep.alias || depId).toUpperCase(),
+            appUrl: dep.appUrl || dep.endpointUrl || null,
+            targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloudflare_worker'),
+          },
+        }));
+      }
+
+      // 3. Vault/provider accounts (non-repo CI, cloud sandboxes, persistent hosting, database edge, etc.)
+      for (const acc of Array.isArray(accounts) ? accounts : []) {
+        const providerRaw = String(acc.providerId || acc.provider || '').toLowerCase();
+        const provider = normalizeGravityProviderKey(providerRaw);
+        const alias = String(acc.alias || acc.account_alias || acc.account || acc.id || '').toUpperCase();
+        if (!provider || !alias || acc.enabled === false) continue;
+        // Categorically exclude Codespaces from even entering the pool (Gravity also hard-excludes at final eligibility)
+        if (isForbiddenComputeProvider(provider)) continue;
+
+        const manifest = getProviderManifest(providerRaw) || getProviderManifest(provider);
+        const caps = Array.isArray(acc.capabilities)
+          ? acc.capabilities
+          : Array.isArray(manifest?.capabilities)
+            ? manifest.capabilities
+            : [];
+
+        const isNonRepoCi = isGeneralCiComputeProvider(provider);
+        const isRepoCi = isRepoHostCiProvider(provider);
+        const isDbEdge = isDatabaseEdgeFunctionProvider(provider);
+        const isPersistentHost = PERSISTENT_HOSTING_PROVIDERS.has(provider) || caps.includes('deploy') || caps.includes('hosting');
+        const isPersistentOnly = PERSISTENT_HOSTING_ONLY_PROVIDERS.has(provider) && !caps.includes('compute') && !caps.includes('sandbox');
+
+        // Keep descriptors aligned with domain semantics
+        if (targetDomain === GRAVITY_DOMAINS.HOSTING && !isPersistentHost && !isDbEdge && !isAtaxRemoteProvider(provider) && !caps.includes('containers') && !caps.includes('sandbox')) {
+          continue;
+        }
+
+        const stats = getAccountUsage(provider, alias);
+        const inCooldown = stats.cooldownUntil > nowMs;
+        const snap = acc.usageSnapshots?.[capability] || acc.usageSnapshots?.ci_cd || acc.usageSnapshots?.compute || acc.usage || null;
+        const quotaTotal = typeof snap?.quota_total === 'number' && Number.isFinite(snap.quota_total) ? snap.quota_total : 1000;
+        const quotaUsed = typeof snap?.quota_used === 'number' && Number.isFinite(snap.quota_used) ? snap.quota_used : 0;
+        const quotaRemaining = typeof snap?.quota_remaining === 'number' && Number.isFinite(snap.quota_remaining)
+          ? snap.quota_remaining
+          : Math.max(0, quotaTotal - quotaUsed);
+
+        if (quotaTotal > 0 && quotaRemaining <= 0) continue;
+
+        const healthState =
+          acc.health?.ok === false || acc.health?.state === 'unhealthy' || inCooldown
+            ? 'unhealthy'
+            : stats.consecutiveErrors >= 2 || acc.health?.state === 'degraded'
+              ? 'degraded'
+              : 'healthy';
+
+        const baseWeight = typeof acc.weight === 'number' && Number.isFinite(acc.weight) && acc.weight > 0 ? acc.weight : 1;
+        const remFrac = quotaTotal > 0 ? Math.max(0.05, quotaRemaining / quotaTotal) : 1;
+        const usageSpread = 1 / (1 + stats.totalCalls * 0.25);
+        const errorPenalty = 1 / (1 + stats.consecutiveErrors);
+
+        let roleBoost = 0.72;
+        if (targetDomain === GRAVITY_DOMAINS.HOSTING && isPersistentHost) roleBoost = 0.9;
+        else if (isAtaxRemoteProvider(provider)) roleBoost = 0.96;
+        else if (isNonRepoCi) roleBoost = 0.8;
+        else if (isDbEdge) roleBoost = 0.25;
+
+        const executionClass = isAtaxRemoteProvider(provider)
+          ? 'atax_remote'
+          : isNonRepoCi
+            ? 'non_repo_ci'
+            : isRepoCi
+              ? 'repo_host_ci'
+              : isDbEdge
+                ? 'database_edge_function'
+                : isPersistentHost && targetDomain === GRAVITY_DOMAINS.HOSTING
+                  ? 'persistent_hosting'
+                  : 'cloud_sandbox';
+
+        const targetClass = isAtaxRemoteProvider(provider)
+          ? 'remote_device'
+          : isNonRepoCi
+            ? 'non_repo_ci'
+            : targetDomain === GRAVITY_DOMAINS.HOSTING
+              ? 'persistent_hosting'
+              : 'cloud_sandbox';
+
+        descriptors.push(assertNoSecretsInDescriptor({
+          id: buildResourceId(targetDomain, provider, alias),
+          domain: targetDomain,
+          provider,
+          account: alias,
+          capabilities: caps.length > 0 ? caps : [executionClass],
+          health: {
+            state: healthState,
+            cooldownUntil: inCooldown ? new Date(stats.cooldownUntil).toISOString() : null,
+            consecutiveFailures: stats.consecutiveErrors,
+            lastCheckedAt: snap?.observed_at || new Date(nowMs).toISOString(),
+          },
+          load: { active: 0, recentDispatches: stats.totalCalls },
+          quota: {
+            total: quotaTotal,
+            used: quotaUsed,
+            remaining: quotaRemaining,
+            unit: snap?.unit || manifest?.quota_unit || 'units',
+            resetAt: snap?.reset_at || null,
+            maxConcurrency: Number(acc.maxConcurrency ?? 4),
+            activeConcurrency: Number(acc.activeConcurrency ?? 0),
+          },
+          tier: isDbEdge ? 'low' : 'free',
+          cost: { tier: 'free', freeTierRemaining: quotaRemaining },
+          specs: targetDomain === GRAVITY_DOMAINS.HOSTING
+            ? {
+                runtimes: manifest?.compute_runtime_environments || ['node', 'docker', 'edge'],
+                customDomain: provider !== 'e2b',
+                edge: isDbEdge || provider === 'cloudflare' || provider === 'cloudflare_workers' || provider === 'deno_deploy',
+                persistence: isPersistentHost ? 'persistent' : 'ephemeral',
+                persistentHostingOnly: isPersistentOnly,
+                executionClass,
+                targetClass,
+              }
+            : {
+                platforms: ['linux'],
+                architectures: ['x64', 'arm64'],
+                cpuCores: isDbEdge ? 1 : provider === 'daytona' ? 4 : 2,
+                memoryGb: isDbEdge ? 0.5 : provider === 'daytona' ? 8 : 4,
+                ephemeral: !isPersistentOnly,
+                persistence: isPersistentOnly ? 'persistent' : 'ephemeral',
+                persistentHostingOnly: isPersistentOnly,
+                gpu: Boolean(acc.gpu),
+                executionClass,
+                targetClass,
+                ...(isDbEdge ? {
+                  maxDurationSeconds: GRAVITY_DATABASE_EDGE_LIMITS.maxDurationSeconds,
+                  maxPayloadBytes: GRAVITY_DATABASE_EDGE_LIMITS.maxPayloadBytes,
+                } : {}),
+              },
+          preference: Math.min(0.95, Math.max(0.05, roleBoost * baseWeight * remFrac * usageSpread * errorPenalty)),
+          tags: [
+            executionClass,
+            ...(isNonRepoCi ? ['non_repo_ci'] : []),
+            ...(isRepoCi ? ['repo_host_ci'] : []),
+            ...(isDbEdge ? ['low_resource_edge_fallback', 'database_edge_function'] : []),
+            ...(isPersistentHost ? ['persistent_hosting'] : []),
+          ],
+          metadata: {
+            providerId: provider,
+            alias,
+            identity: acc.identity ?? null,
+            targetClass,
+            executionClass,
+            quotaRemaining,
+            unit: snap?.unit || manifest?.quota_unit || 'units',
+            totalCalls: stats.totalCalls,
+            consecutiveErrors: stats.consecutiveErrors,
+          },
+        }));
+      }
+
+      return descriptors;
+    },
+  };
+}
+
+/**
+ * Routes any ATAX consumer profile through the canonical unified Gravity compute pool.
+ */
+export async function routeUnifiedComputeViaGravity({
+  profile = 'techne_workflow',
+  accounts = [],
+  remoteWorkers = [],
+  localWorkers = [],
+  deployments = [],
+  request = {},
+  nowMs = Date.now(),
+} = {}) {
+  const profileKey = String(profile || 'techne_workflow').trim().toLowerCase();
+  const binding = ATAX_GRAVITY_DOMAIN_BINDINGS[profileKey];
+  if (!binding) {
+    throw new Error(`Unknown unified Gravity consumer profile: "${profileKey}"`);
+  }
+
+  const runtime = createAtaxGravityRuntime();
+  runtime.discovery.registerSource(
+    createUnifiedComputePoolResourceSource({
+      id: `atax-unified-pool-${profileKey}`,
+      domain: binding.domain,
+      accounts,
+      remoteWorkers: [...(Array.isArray(remoteWorkers) ? remoteWorkers : []), ...(Array.isArray(localWorkers) ? localWorkers : [])],
+      deployments,
+      capability: request.capability || (binding.domain === GRAVITY_DOMAINS.HOSTING ? 'deploy' : 'compute'),
+      nowMs,
+    }),
+  );
+
+  const req = request && typeof request === 'object' ? request : {};
+  const excludedIds = Array.isArray(req.excludeResourceIds) ? req.excludeResourceIds : [];
+  const excludedProviders = Array.isArray(req.excludeProviders) ? req.excludeProviders : [];
+
+  const gravityReq = {
+    requirements: {
+      ...(req.platform ? { platform: req.platform } : {}),
+      ...(req.arch ? { arch: req.arch } : {}),
+      ...(typeof req.minCpuCores === 'number' ? { minCpuCores: req.minCpuCores } : {}),
+      ...(typeof req.minMemoryGb === 'number' ? { minMemoryGb: req.minMemoryGb } : {}),
+      ...(req.gpuRequired === true ? { gpuRequired: true } : {}),
+      ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
+      ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
+      ...(req.heavyExecution === true ? { heavyExecution: true } : {}),
+      ...(req.isWorkflowOrchestration === true ? { isWorkflowOrchestration: true } : {}),
+      ...(req.lightweightOnly === true ? { lightweightOnly: true } : {}),
+      ...(req.allowLowResourceEdgeFallback === true ? { allowLowResourceEdgeFallback: true } : {}),
+      ...(req.disallowLowResourceEdgeFallback === true ? { disallowLowResourceEdgeFallback: true } : {}),
+      ...(req.requireShellOrRepoCheckout === true ? { requireShellOrRepoCheckout: true } : {}),
+      ...(req.isGeneralTechneCompute === true || profileKey === 'techne_workflow' ? { isGeneralTechneCompute: true } : {}),
+      ...(Array.isArray(req.preferredProviders) && req.preferredProviders.length > 0 ? { preferredProviders: req.preferredProviders } : {}),
+    },
+    ...(excludedProviders.length > 0 || excludedIds.length > 0
+      ? {
+          exclusions: {
+            ...(excludedProviders.length > 0 ? { excludedProviders } : {}),
+            ...(excludedIds.length > 0 ? { excludedResourceIds: excludedIds } : {}),
+          },
+        }
+      : {}),
+    ...(req.explicitAccount
+      ? {
+          pin: {
+            provider: normalizeGravityProviderKey(req.explicitAccount.provider),
+            account: String(req.explicitAccount.alias || req.explicitAccount.account || '').toUpperCase(),
+          },
+        }
+      : {}),
+  };
+
+  const decision = await runtime.route(profileKey, gravityReq, { nowMs });
+  const selectedRes = decision.selected?.resource || null;
+
+  return {
+    ok: Boolean(selectedRes),
+    engine: 'gravity',
+    contractVersion: runtime.contractVersion,
+    domain: binding.domain,
+    profileKey,
+    profileId: binding.profileId,
+    status: decision.status,
+    selected: selectedRes
+      ? {
+          resourceId: selectedRes.id,
+          provider: selectedRes.provider,
+          account: selectedRes.account,
+          workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
+          executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
+          gravityScore: decision.selected.gravityScore,
+          reason: `Gravity ${binding.profileId} selected ${selectedRes.provider}:${selectedRes.account} (score ${decision.selected.gravityScore.toFixed(3)}).`,
+        }
+      : null,
+    rankedCandidates: (decision.rankedCandidates || []).map((rc) => ({
+      resourceId: rc.resource.id,
+      provider: rc.resource.provider,
+      account: rc.resource.account,
+      workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
+      executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
+      gravityScore: rc.gravityScore,
+    })),
+    excludedCandidates: decision.excludedCandidates || [],
+    reason: decision.reason || null,
+    evaluatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+export function routeTechneWorkflowNodeViaGravity(pool = {}, request = {}, nowMs = Date.now()) {
+  return routeUnifiedComputeViaGravity({
+    profile: 'techne_workflow',
+    accounts: pool.accounts || [],
+    remoteWorkers: [...(pool.remoteWorkers || []), ...(pool.localWorkers || [])],
+    deployments: pool.deployments || [],
+    request: { isGeneralTechneCompute: true, ...request },
+    nowMs,
+  });
+}
+
+export function routeTerraBurrowViaGravity(pool = {}, request = {}, nowMs = Date.now()) {
+  return routeUnifiedComputeViaGravity({
+    profile: 'terra_burrow',
+    accounts: pool.accounts || [],
+    remoteWorkers: [...(pool.remoteWorkers || []), ...(pool.localWorkers || [])],
+    deployments: pool.deployments || [],
+    request,
+    nowMs,
+  });
+}
+
+export function routeTerraTransientViaGravity(pool = {}, request = {}, nowMs = Date.now()) {
+  return routeUnifiedComputeViaGravity({
+    profile: 'terra_transient',
+    accounts: pool.accounts || [],
+    remoteWorkers: [...(pool.remoteWorkers || []), ...(pool.localWorkers || [])],
+    deployments: pool.deployments || [],
+    request,
+    nowMs,
+  });
+}
+
+export function routeHydraSyncViaGravity(pool = {}, request = {}, nowMs = Date.now()) {
+  return routeUnifiedComputeViaGravity({
+    profile: 'hydra_sync',
+    accounts: pool.accounts || [],
+    remoteWorkers: [...(pool.remoteWorkers || []), ...(pool.localWorkers || [])],
+    deployments: pool.deployments || [],
+    request,
+    nowMs,
+  });
 }

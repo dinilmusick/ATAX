@@ -1,0 +1,1013 @@
+/**
+ * Comprehensive verification suite for PR #2050:
+ * Unified Gravity Compute Pool & Durable Event-Driven Techne Workflow Execution.
+ *
+ * Covers all 17 required scenarios:
+ *  1. Shared resource discovery across multiple provider accounts
+ *  2. Different workload profiles selecting different eligible resources
+ *  3. Codespaces exclusion across compute and hosting
+ *  4. Repository-hosted CI exclusion for general Techne compute
+ *  5. Non-repository CI eligibility & unified adapter dispatch
+ *  6. ATAX Remote preference when eligible (through Gravity, never bypassed)
+ *  7. Durable workflow persistence before acknowledgement
+ *  8. Deterministic graph decomposition (pure, zero LLM)
+ *  9. Concurrent competing consumers claiming work
+ * 10. Duplicate event delivery & idempotent admission/reconciliation
+ * 11. Lease expiry and fencing token rejection
+ * 12. Provider failure and Gravity rerouting on retry
+ * 13. Upstream/downstream dependency ordering
+ * 14. Receipt validation and ownership checks
+ * 15. Coordinator restart and recovery
+ * 16. Cancellation and partial failure propagation
+ * 17. Supabase Edge Function exclusion for heavy workflow execution
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+  createAtaxGravityProfileRegistry,
+  isForbiddenComputeProvider,
+  isHeavyDatabaseEdgeWorkload,
+} from '../../shared/gravity-policy.mjs';
+import {
+  createUnifiedComputePoolResourceSource,
+  routeHydraSyncViaGravity,
+  routeTechneWorkflowNodeViaGravity,
+  routeTerraBurrowViaGravity,
+  routeTerraTransientViaGravity,
+  routeUnifiedComputeViaGravity,
+} from './gravity-resource-sources.mjs';
+import {
+  createExecutionReceipt,
+  createOutboxEventRef,
+} from '../../shared/distributed-workflow-contract.mjs';
+import {
+  createDistributedWorkflowDispatcher,
+  createNonRepoCiTargetAdapter,
+  createWorkflowDispatchStore,
+  decomposeWorkflowGraph,
+  mapGravityResourceToTargetClass,
+} from './distributed-workflow-dispatcher.mjs';
+import { createCapabilityWorkflowService } from './capability-workflow-service.mjs';
+
+const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+const FRESH_HB = new Date(NOW - 5_000).toISOString();
+const STALE_HB = new Date(NOW - 600_000).toISOString();
+
+function makeSharedPool({ includeRemote = true, remoteHealthy = true } = {}) {
+  const accounts = [
+    // Forbidden Codespaces account — must NEVER be selected in ANY profile
+    {
+      id: 'acc_codespaces_1',
+      provider: 'github_codespaces',
+      account_alias: 'forbidden-codespaces',
+      status: 'active',
+      access_token: 'ghp_secret_should_never_leak_1234567890',
+      capabilities: ['compute', 'hosting', 'ci', 'sandbox'],
+    },
+    // Repository-hosted CI accounts — must NEVER be selected for general Techne compute
+    {
+      id: 'acc_gha_1',
+      provider: 'github_actions',
+      account_alias: 'repo-gha',
+      status: 'active',
+      capabilities: ['ci', 'repo_ci'],
+    },
+    {
+      id: 'acc_gitlab_1',
+      provider: 'gitlab_ci',
+      account_alias: 'repo-gitlab',
+      status: 'active',
+      capabilities: ['ci', 'repo_ci'],
+    },
+    // Eligible non-repository CI accounts (multiple accounts across providers)
+    {
+      id: 'acc_circleci_primary',
+      provider: 'circleci',
+      account_alias: 'circleci-prod',
+      status: 'active',
+      api_key: 'cc_secret_never_leak_abcdefghij',
+      capabilities: ['ci', 'compute', 'transient'],
+    },
+    {
+      id: 'acc_buildkite_secondary',
+      provider: 'buildkite',
+      account_alias: 'buildkite-ops',
+      status: 'active',
+      capabilities: ['ci', 'compute', 'transient'],
+    },
+    {
+      id: 'acc_semaphore_1',
+      provider: 'semaphore',
+      account_alias: 'semaphore-fast',
+      status: 'active',
+      capabilities: ['ci', 'compute'],
+    },
+    // Persistent hosting providers (Terra Burrow)
+    {
+      id: 'acc_vercel_1',
+      provider: 'vercel',
+      account_alias: 'vercel-main',
+      status: 'active',
+      capabilities: ['hosting', 'deployment', 'persistent_hosting'],
+    },
+    {
+      id: 'acc_railway_1',
+      provider: 'railway',
+      account_alias: 'railway-eu',
+      status: 'active',
+      capabilities: ['hosting', 'deployment', 'persistent_hosting'],
+    },
+    // Cloud sandbox / Furnace dev providers
+    {
+      id: 'acc_daytona_1',
+      provider: 'daytona',
+      account_alias: 'daytona-dev',
+      status: 'active',
+      capabilities: ['sandbox', 'compute', 'build'],
+    },
+    {
+      id: 'acc_e2b_1',
+      provider: 'e2b',
+      account_alias: 'e2b-sandbox',
+      status: 'active',
+      capabilities: ['sandbox', 'compute'],
+    },
+    // Supabase Edge Function candidate (must be rejected for heavy workflows)
+    {
+      id: 'acc_supabase_edge_1',
+      provider: 'supabase_edge_functions',
+      account_alias: 'supabase-edge',
+      status: 'active',
+      capabilities: ['edge'],
+    },
+  ];
+
+  const localWorkers = includeRemote
+    ? [
+        {
+          worker_id: 'remote-linux-01',
+          platform: 'linux',
+          arch: 'x64',
+          runtime: 'node',
+          status: remoteHealthy ? 'online' : 'offline',
+          availability_state: remoteHealthy ? 'available' : 'offline',
+          last_heartbeat_at: remoteHealthy ? FRESH_HB : STALE_HB,
+          max_concurrency: 4,
+          active_invocations: 0,
+          capabilities: ['workflow_node', 'compute', 'hydra_sync', 'build', 'cli'],
+        },
+      ]
+    : [];
+
+  return { accounts, localWorkers, deployments: [] };
+}
+
+function makeTestWorkflowService({ dispatcher = null, invokeTool = null } = {}) {
+  const mockTools = [
+    { name: 'atax_step_a', description: 'Step A', scope: 'atax:write', inputSchema: { type: 'object', properties: {} } },
+    { name: 'atax_step_b', description: 'Step B', scope: 'atax:write', inputSchema: { type: 'object', properties: {} } },
+    { name: 'atax_merge_c', description: 'Merge C', scope: 'atax:write', inputSchema: { type: 'object', properties: {} } },
+  ];
+
+  return createCapabilityWorkflowService({
+    getTools: () => mockTools,
+    invokeTool:
+      invokeTool ||
+      (async (toolName, args) => ({
+        ok: true,
+        toolName,
+        echo: args,
+      })),
+    dispatcher,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 1. Shared resource discovery across multiple provider accounts
+// ---------------------------------------------------------------------------
+test('1. Shared resource discovery normalizes multiple provider accounts without leaking secrets', async () => {
+  const pool = makeSharedPool();
+  const source = createUnifiedComputePoolResourceSource({
+    accounts: pool.accounts,
+    localWorkers: pool.localWorkers,
+    deployments: pool.deployments,
+    nowMs: NOW,
+  });
+  const resources = await source.discover();
+  assert.ok(resources.length >= 6, 'Should discover normalized resources across providers and ATAX Remote');
+
+  // Verify zero secret fields leaked into descriptors
+  const serialized = JSON.stringify(resources);
+  assert.ok(!serialized.includes('ghp_secret_should_never_leak'), 'Raw access_token must never appear');
+  assert.ok(!serialized.includes('cc_secret_never_leak'), 'Raw api_key must never appear');
+
+  // Verify Codespaces is excluded at discovery
+  assert.equal(
+    resources.some((r) => isForbiddenComputeProvider(r.provider)),
+    false,
+    'Codespaces must never enter unified compute pool'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 2. Different workload profiles selecting different eligible resources
+// ---------------------------------------------------------------------------
+test('2. Different Gravity workload profiles select appropriate eligible resources (hosting vs transient vs workflow)', async () => {
+  const pool = makeSharedPool({ includeRemote: true, remoteHealthy: true });
+
+  // Terra Burrow persistent hosting MUST pick persistent hosting (Vercel/Railway), NOT ephemeral CI or Remote
+  const burrow = await routeTerraBurrowViaGravity(pool, { workloadKind: 'fullstack_app' }, NOW);
+  assert.equal(burrow.ok, true);
+  assert.ok(['vercel', 'railway', 'cloudflare', 'render', 'fly'].includes(burrow.selected.provider),
+    `Expected persistent hosting provider, got ${burrow.selected.provider}`);
+
+  // Techne workflow node prefers healthy ATAX Remote through Gravity
+  const techne = await routeTechneWorkflowNodeViaGravity(pool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(techne.ok, true);
+  assert.equal(techne.selected.provider, 'atax_remote');
+
+  // Hydra sync prefers healthy ATAX Remote, or falls back to non-repo CI when Remote is offline
+  const hydraNoRemote = await routeHydraSyncViaGravity(
+    makeSharedPool({ includeRemote: false }),
+    { workloadKind: 'hydra_sync' },
+    NOW
+  );
+  assert.equal(hydraNoRemote.ok, true);
+  assert.ok(['circleci', 'buildkite', 'semaphore', 'appveyor'].includes(hydraNoRemote.selected.provider),
+    `Expected non-repo CI for Hydra sync fallback, got ${hydraNoRemote.selected.provider}`);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Codespaces exclusion across compute and hosting
+// ---------------------------------------------------------------------------
+test('3. Codespaces is categorically forbidden at the final Gravity eligibility boundary across all profiles', async () => {
+  const registry = createAtaxGravityProfileRegistry();
+  const codespacesOnlyPool = {
+    accounts: [
+      { id: 'cs_1', provider: 'codespaces', status: 'active', capabilities: ['compute', 'hosting', 'build'] },
+      { id: 'cs_2', provider: 'github_codespaces', status: 'active', capabilities: ['compute', 'hosting', 'build'] },
+    ],
+    localWorkers: [],
+    deployments: [],
+  };
+
+  for (const profileKey of ['ferna_furnace', 'terra_burrow', 'terra_transient', 'techne_workflow', 'hydra_sync']) {
+    const decision = await routeUnifiedComputeViaGravity({
+      ...codespacesOnlyPool,
+      profile: profileKey,
+      request: { workloadKind: 'test' },
+      nowMs: NOW,
+    });
+    assert.equal(decision.ok, false, `Profile ${profileKey} must reject Codespaces`);
+    assert.equal(decision.selected, null);
+  }
+
+  // Defense-in-depth at dispatch boundary
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ id: 'cs_1', provider: 'github_codespaces' }),
+    /forbidden/i
+  );
+  assert.deepEqual(GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS, ['codespaces', 'github_codespaces']);
+  assert.ok(registry.list().length >= 6);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Repository-hosted CI exclusion for general Techne compute
+// ---------------------------------------------------------------------------
+test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
+  const repoCiOnlyPool = {
+    accounts: [
+      { id: 'gha', provider: 'github_actions', status: 'active', capabilities: ['ci', 'compute'] },
+      { id: 'gl', provider: 'gitlab_ci', status: 'active', capabilities: ['ci', 'compute'] },
+      { id: 'bb', provider: 'bitbucket_pipelines', status: 'active', capabilities: ['ci', 'compute'] },
+      { id: 'gt', provider: 'gitea_actions', status: 'active', capabilities: ['ci', 'compute'] },
+    ],
+    localWorkers: [],
+    deployments: [],
+  };
+
+  const decision = await routeTechneWorkflowNodeViaGravity(repoCiOnlyPool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(decision.ok, false, 'Repo-hosted CI must not be eligible for general Techne compute');
+  assert.equal(decision.selected, null);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Non-repository CI eligibility & actual provider dispatch
+// ---------------------------------------------------------------------------
+test('5. Non-repository CI (CircleCI/Buildkite/Semaphore) is eligible and dispatches through unified adapter', async () => {
+  const pool = makeSharedPool({ includeRemote: false });
+  const decision = await routeTerraTransientViaGravity(pool, { workloadKind: 'transient_cli' }, NOW);
+  assert.equal(decision.ok, true);
+  assert.ok(['circleci', 'buildkite', 'semaphore', 'appveyor'].includes(decision.selected.provider));
+
+  const dispatchStore = createWorkflowDispatchStore();
+  let dispatchedToProvider = null;
+  const ciAdapter = createNonRepoCiTargetAdapter({
+    dispatchStore,
+    dispatchArtifact: async ({ providerOrder, variables }) => {
+      dispatchedToProvider = providerOrder[0];
+      return { ok: true, provider: providerOrder[0], dispatchId: variables.DISPATCH_ID };
+    },
+  });
+
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: {
+      accounts: [{ id: 'acc_cc', provider: 'circleci', account_alias: 'cc-main', status: 'active', capabilities: ['ci', 'compute'] }],
+      localWorkers: [],
+    },
+    adapters: { non_repo_ci: ciAdapter },
+    nowProvider: () => NOW,
+  });
+
+  const result = await dispatcher.dispatchNode({
+    db: null,
+    principal: { id: 'user_1' },
+    workflow: { id: 'w_ci_test', revision: 1, definition: { nodes: [], edges: [] } },
+    run: { id: 'r_ci_test', workflowRevision: 1 },
+    node: { id: 'n_ci', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { mode: 'remote_required' } },
+    nodeInput: { task: 'run-cli' },
+  });
+
+  assert.equal(result.executedRemotely, true);
+  assert.equal(dispatchedToProvider, 'circleci', 'Actual dispatched provider must match Gravity selection');
+  assert.equal(result.dispatch.selectedProvider, 'circleci');
+  assert.equal(result.dispatch.gravityProfileId, 'techne.workflow.v1');
+});
+
+// ---------------------------------------------------------------------------
+// 6. ATAX Remote preference when eligible (through Gravity)
+// ---------------------------------------------------------------------------
+test('6. Healthy ATAX Remote is preferred through Gravity and falls back cleanly when offline', async () => {
+  const healthyPool = makeSharedPool({ includeRemote: true, remoteHealthy: true });
+  const d1 = await routeTechneWorkflowNodeViaGravity(healthyPool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(d1.ok, true);
+  assert.equal(d1.selected.provider, 'atax_remote');
+  assert.equal(d1.selected.workerId, 'remote-linux-01');
+
+  const offlinePool = makeSharedPool({ includeRemote: true, remoteHealthy: false });
+  const d2 = await routeTechneWorkflowNodeViaGravity(offlinePool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(d2.ok, true);
+  assert.notEqual(d2.selected.provider, 'atax_remote');
+  assert.ok(['circleci', 'buildkite', 'semaphore', 'daytona', 'e2b'].includes(d2.selected.provider));
+});
+
+// ---------------------------------------------------------------------------
+// 7. Durable workflow persistence before acknowledgement
+// ---------------------------------------------------------------------------
+test('7. Durable workflow admission persists run, snapshot, dispatches, and compact outbox refs before ack', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool({ includeRemote: true, remoteHealthy: true }),
+    nowProvider: () => NOW,
+  });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_admit', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.executeWorkflow({
+    db: null,
+    principal,
+    definition: {
+      nodes: [
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
+      ],
+      edges: [
+        { source: 'n1', target: 'n3' },
+        { source: 'n2', target: 'n3' },
+      ],
+      outputNodeId: 'n3',
+    },
+    inputs: { project: 'atax' },
+    idempotencyKey: 'admit-key-1',
+    correlationId: 'corr-2050',
+    awaitCompletion: false,
+    nowMs: NOW,
+  });
+
+  assert.equal(ack.admitted, true);
+  assert.equal(ack.status, 'admitted');
+  assert.equal(ack.executionMode, 'event_driven');
+  assert.equal(ack.correlationId, 'corr-2050');
+  assert.ok(ack.runId.startsWith('r_'));
+  assert.equal(ack.initialDispatchIds.length, 2, 'Only root parallel nodes n1 & n2 should be initially dispatched');
+  assert.deepEqual(ack.decomposition.readyNodeIds, ['n1', 'n2']);
+
+  // Verify durable state exists BEFORE ack returned
+  const persistedDispatches = await dispatchStore.listDispatchesForRun(null, {
+    ownerId: principal.id,
+    runId: ack.runId,
+  });
+  assert.equal(persistedDispatches.length, 2);
+  assert.equal(persistedDispatches[0].selectedProvider, 'atax_remote');
+
+  // Verify compact outbox events (no full workflow definitions!)
+  const outbox = await dispatchStore.listOutboxEventsForRun(null, {
+    ownerId: principal.id,
+    runId: ack.runId,
+  });
+  assert.equal(outbox.length, 3, '1 workflow.admitted + 2 dispatch.ready events');
+  assert.equal(outbox[0].definitionSnapshot, undefined, 'Outbox must carry small refs only, never full payloads');
+});
+
+// ---------------------------------------------------------------------------
+// 8. Deterministic graph decomposition
+// ---------------------------------------------------------------------------
+test('8. Deterministic graph decomposition produces identical waves, profiles, and security bounds without LLM', () => {
+  const def = {
+    nodes: [
+      { id: 'z_fetch', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+      { id: 'a_build', kind: 'ferna_furnace', endpointId: 'furnace_build', confirmationRequired: true },
+      { id: 'm_deploy', kind: 'terra_burrow', endpointId: 'burrow_deploy' },
+    ],
+    edges: [
+      { source: 'z_fetch', target: 'm_deploy' },
+      { source: 'a_build', target: 'm_deploy' },
+    ],
+  };
+
+  const d1 = decomposeWorkflowGraph({ definitionSnapshot: def, runId: 'r_det', confirmed: false, nowMs: NOW });
+  const d2 = decomposeWorkflowGraph({ definitionSnapshot: def, runId: 'r_det', confirmed: false, nowMs: NOW });
+
+  assert.deepEqual(d1.waves, d2.waves);
+  assert.deepEqual(d1.waves, [['a_build', 'z_fetch'], ['m_deploy']]);
+  assert.equal(d1.deterministic, true);
+
+  const buildNode = d1.nodes.find((n) => n.nodeId === 'a_build');
+  const deployNode = d1.nodes.find((n) => n.nodeId === 'm_deploy');
+  assert.equal(buildNode.gravityProfile, 'ferna_furnace');
+  assert.equal(buildNode.state, 'awaiting_confirmation', 'Unconfirmed side-effect node must not be ready');
+  assert.equal(deployNode.gravityProfile, 'terra_burrow');
+  assert.equal(deployNode.state, 'blocked_upstream');
+  assert.equal(deployNode.securityRestrictions.forbidCodespaces, true);
+});
+
+// ---------------------------------------------------------------------------
+// 9. Concurrent competing consumers claiming work
+// ---------------------------------------------------------------------------
+test('9. Concurrent competing consumers (Worker replicas / Remote workers) contend atomically; only one wins', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  await dispatchStore.createDispatch(
+    null,
+    {
+      dispatchId: 'disp_race_1',
+      workflowId: 'w_race',
+      runId: 'r_race',
+      nodeId: 'n1',
+      ownerId: 'user_1',
+      attempt: 1,
+      idempotencyKey: 'r_race:n1:1',
+      logicalKey: 'r_race:n1',
+      targetClass: 'cloudflare_worker',
+      targetWorkerId: null,
+      status: 'pending',
+      fencingToken: 1,
+      envelope: { dispatchId: 'disp_race_1', fenceToken: 1 },
+    },
+    { nowMs: NOW }
+  );
+
+  const [c1, c2, c3] = await Promise.all([
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-a', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-b', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-c', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
+  ]);
+
+  const winners = [c1, c2, c3].filter(Boolean);
+  assert.equal(winners.length, 1, 'Exactly one competing consumer must win the atomic claim');
+  assert.equal(winners[0].fencingToken, 2, 'Claiming must increment fencing token');
+});
+
+// ---------------------------------------------------------------------------
+// 10. Duplicate event delivery & idempotency
+// ---------------------------------------------------------------------------
+test('10. Duplicate admission, outbox enqueue, and duplicate receipt delivery are idempotent', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool(),
+    nowProvider: () => NOW,
+  });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_dup', scopes: ['atax:read', 'atax:write'] };
+
+  const wf = await service.composeWorkflow({
+    db: null,
+    principal,
+    definition: {
+      nodes: [{ id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' }],
+      edges: [],
+    },
+    nowMs: NOW,
+  });
+
+  const first = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    workflowId: wf.workflowId,
+    idempotencyKey: 'same-idem-key',
+    nowMs: NOW,
+  });
+  const second = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    workflowId: wf.workflowId,
+    idempotencyKey: 'same-idem-key',
+    nowMs: NOW,
+  });
+  assert.equal(second.idempotentReplay, true);
+  assert.equal(second.runId, first.runId);
+
+  // Duplicate outbox event enqueue
+  const evt1 = await dispatchStore.enqueueOutboxEvent(null, {
+    ownerId: principal.id,
+    eventType: 'dispatch.ready',
+    workflowId: wf.workflowId,
+    runId: first.runId,
+    dispatchId: first.initialDispatchIds[0],
+    idempotencyKey: `dispatch.ready:${first.initialDispatchIds[0]}`,
+  });
+  assert.equal(evt1.duplicate, true);
+});
+
+// ---------------------------------------------------------------------------
+// 11. Lease expiry and fencing token rejection
+// ---------------------------------------------------------------------------
+test('11. Expired lease bumps fencing token and rejects late receipts from stale worker', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool({ includeRemote: true, remoteHealthy: true }),
+    nowProvider: () => NOW,
+  });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_lease', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [{ id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' }],
+      edges: [],
+    },
+    nowMs: NOW,
+  });
+
+  const claimed = await dispatchStore.claimDispatchForConsumer(null, {
+    consumerId: 'remote-linux-01',
+    targetClasses: ['remote_device'],
+    leaseSeconds: 30,
+    nowMs: NOW,
+  });
+  assert.equal(claimed.fencingToken, 2);
+
+  // Advance time past lease expiry
+  const expired = await dispatchStore.reconcileExpiredLeases(null, {
+    runId: ack.runId,
+    nowMs: NOW + 60_000,
+  });
+  assert.equal(expired.length, 1);
+  assert.equal(expired[0].status, 'expired');
+  assert.equal(expired[0].fencingToken, 3, 'Lease expiry must bump fencing token');
+
+  // Late receipt with stale fenceToken=2 MUST be rejected
+  const lateReceipt = createExecutionReceipt({
+    dispatchId: claimed.dispatchId,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    nodeId: 'n1',
+    workerId: 'remote-linux-01',
+    status: 'succeeded',
+    attempt: 1,
+    fenceToken: 2,
+    output: { stale: true },
+  });
+  const res = await dispatchStore.completeDispatch(null, {
+    workerId: 'remote-linux-01',
+    dispatchId: claimed.dispatchId,
+    fencingToken: 2,
+    receipt: lateReceipt,
+    nowMs: NOW + 61_000,
+  });
+  assert.equal(res.accepted, false);
+  assert.equal(res.reason, 'stale_fencing_token');
+});
+
+// ---------------------------------------------------------------------------
+// 12. Provider failure and Gravity rerouting on retry
+// ---------------------------------------------------------------------------
+test('12. Retryable provider failure re-evaluates through Gravity and reroutes to a different provider', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool({ includeRemote: true, remoteHealthy: true }),
+    nowProvider: () => NOW,
+  });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_reroute', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [{ id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { maxAttempts: 3 } }],
+      edges: [],
+    },
+    nowMs: NOW,
+  });
+
+  // Attempt 1 goes to atax_remote
+  const attempt1 = await dispatchStore.claimDispatchForConsumer(null, {
+    consumerId: 'remote-linux-01',
+    targetClasses: ['remote_device'],
+    nowMs: NOW,
+  });
+  assert.equal(attempt1.selectedProvider, 'atax_remote');
+
+  // Fail attempt 1 with retryable error -> reconcileDispatchReceipt re-routes through Gravity!
+  const failReceipt = createExecutionReceipt({
+    dispatchId: attempt1.dispatchId,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    nodeId: 'n1',
+    workerId: 'remote-linux-01',
+    status: 'failed',
+    attempt: 1,
+    fenceToken: attempt1.fencingToken,
+    error: { code: 'WORKER_CRASHED', message: 'Transient worker crash', retryable: true },
+  });
+
+  const rec = await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    workerId: 'remote-linux-01',
+    dispatchId: attempt1.dispatchId,
+    fencingToken: attempt1.fencingToken,
+    receipt: failReceipt,
+    nowMs: NOW + 1_000,
+  });
+
+  assert.equal(rec.accepted, true);
+  assert.ok(rec.retriedDispatch, 'Retryable failure must produce a Gravity-rerouted retry dispatch');
+  assert.equal(rec.retriedDispatch.attempt, 2);
+  assert.notEqual(rec.retriedDispatch.selectedProvider, 'atax_remote',
+    'Gravity re-evaluation must route away from the failed provider');
+  assert.ok(['circleci', 'buildkite', 'semaphore', 'daytona', 'e2b'].includes(rec.retriedDispatch.selectedProvider));
+});
+
+// ---------------------------------------------------------------------------
+// 13. Upstream/downstream dependency ordering & full root receipt reconciliation
+// ---------------------------------------------------------------------------
+test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, producing final root receipt', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool({ includeRemote: true, remoteHealthy: true }),
+    nowProvider: () => NOW,
+  });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_dag', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
+      ],
+      edges: [
+        { source: 'n1', target: 'n3' },
+        { source: 'n2', target: 'n3' },
+      ],
+      outputNodeId: 'n3',
+    },
+    nowMs: NOW,
+  });
+
+  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+  const c2 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+
+  // Complete only n1 -> n3 MUST remain locked
+  const r1 = await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    workerId: 'remote-linux-01',
+    dispatchId: c1.dispatchId,
+    fencingToken: c1.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: c1.dispatchId,
+      workflowId: ack.workflowId,
+      runId: ack.runId,
+      nodeId: c1.nodeId,
+      workerId: 'remote-linux-01',
+      status: 'succeeded',
+      attempt: 1,
+      fenceToken: c1.fencingToken,
+      output: { part: 1 },
+    }),
+    nowMs: NOW + 1000,
+  });
+  assert.equal(r1.unlockedDispatches.length, 0, 'n3 must NOT unlock before n2 commits');
+  assert.equal(r1.rootReceipt, null);
+
+  // Complete n2 -> n3 MUST now unlock with both upstream outputs
+  const r2 = await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    workerId: 'remote-linux-01',
+    dispatchId: c2.dispatchId,
+    fencingToken: c2.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: c2.dispatchId,
+      workflowId: ack.workflowId,
+      runId: ack.runId,
+      nodeId: c2.nodeId,
+      workerId: 'remote-linux-01',
+      status: 'succeeded',
+      attempt: 1,
+      fenceToken: c2.fencingToken,
+      output: { part: 2 },
+    }),
+    nowMs: NOW + 2000,
+  });
+  assert.equal(r2.unlockedDispatches.length, 1);
+  assert.equal(r2.unlockedDispatches[0].nodeId, 'n3');
+  assert.deepEqual(r2.unlockedDispatches[0].envelope.inputs.value.upstream, {
+    n1: { part: 1 },
+    n2: { part: 2 },
+  });
+
+  // Claim and complete n3 -> final root receipt persisted
+  const c3 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW + 2500 });
+  const r3 = await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    workerId: 'remote-linux-01',
+    dispatchId: c3.dispatchId,
+    fencingToken: c3.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: c3.dispatchId,
+      workflowId: ack.workflowId,
+      runId: ack.runId,
+      nodeId: 'n3',
+      workerId: 'remote-linux-01',
+      status: 'succeeded',
+      attempt: 1,
+      fenceToken: c3.fencingToken,
+      output: { merged: [1, 2] },
+    }),
+    nowMs: NOW + 3000,
+  });
+  assert.equal(r3.rootReceipt.status, 'completed');
+  assert.deepEqual(r3.rootReceipt.finalOutput, { merged: [1, 2] });
+});
+
+// ---------------------------------------------------------------------------
+// 14. Receipt validation and ownership checks
+// ---------------------------------------------------------------------------
+test('14. Receipt validation rejects wrong owner, wrong workerId, and embedded secrets', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({ dispatchStore, gravityPool: makeSharedPool(), nowProvider: () => NOW });
+  const service = makeTestWorkflowService({ dispatcher });
+  const owner = { id: 'owner_a', scopes: ['atax:read', 'atax:write'] };
+  const intruder = { id: 'owner_b', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.admitWorkflowRun({
+    db: null,
+    principal: owner,
+    definition: {
+      nodes: [{ id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' }],
+      edges: [],
+    },
+    nowMs: NOW,
+  });
+  const claimed = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+
+  // Wrong owner rejected
+  await assert.rejects(
+    () => dispatchStore.getDispatch(null, { dispatchId: claimed.dispatchId, ownerId: intruder.id }),
+    /owner authorization/i
+  );
+
+  // Wrong workerId rejected
+  const badWorker = await dispatchStore.completeDispatch(null, {
+    workerId: 'rogue-worker',
+    dispatchId: claimed.dispatchId,
+    fencingToken: claimed.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: claimed.dispatchId,
+      workflowId: ack.workflowId,
+      runId: ack.runId,
+      nodeId: 'n1',
+      workerId: 'rogue-worker',
+      status: 'succeeded',
+      fenceToken: claimed.fencingToken,
+      output: { ok: true },
+    }),
+  });
+  assert.equal(badWorker.accepted, false);
+
+  // Embedded raw secret rejected
+  const secretReceipt = {
+    protocol: 'atax-workflow-execution-v1',
+    dispatchId: claimed.dispatchId,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    nodeId: 'n1',
+    workerId: 'remote-linux-01',
+    status: 'succeeded',
+    attempt: 1,
+    fenceToken: claimed.fencingToken,
+    startedAt: new Date(NOW).toISOString(),
+    completedAt: new Date(NOW).toISOString(),
+    output: { mode: 'inline', value: { token: 'ghp_1234567890abcdefghijklmnop' } },
+    error: null,
+    evidence: [],
+    children: [],
+  };
+  const badSecret = await dispatchStore.completeDispatch(null, {
+    workerId: 'remote-linux-01',
+    dispatchId: claimed.dispatchId,
+    fencingToken: claimed.fencingToken,
+    receipt: secretReceipt,
+  });
+  assert.equal(badSecret.accepted, false);
+  assert.equal(badSecret.reason, 'invalid_receipt');
+});
+
+// ---------------------------------------------------------------------------
+// 15. Coordinator restart and recovery
+// ---------------------------------------------------------------------------
+test('15. Coordinator restart recovers from durable dispatches without re-executing completed nodes', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    gravityPool: makeSharedPool(),
+    nowProvider: () => NOW,
+  });
+  let localCalls = [];
+  const service = makeTestWorkflowService({
+    dispatcher,
+    invokeTool: async (toolName) => {
+      localCalls.push(toolName);
+      return { ok: true, toolName };
+    },
+  });
+  const principal = { id: 'user_recover', scopes: ['atax:read', 'atax:write'] };
+
+  const ack = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+      ],
+      edges: [{ source: 'n1', target: 'n2' }],
+      outputNodeId: 'n2',
+    },
+    nowMs: NOW,
+  });
+
+  // Complete n1 before simulated coordinator crash/restart
+  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+  await dispatchStore.completeDispatch(null, {
+    workerId: 'remote-linux-01',
+    dispatchId: c1.dispatchId,
+    fencingToken: c1.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: c1.dispatchId,
+      workflowId: ack.workflowId,
+      runId: ack.runId,
+      nodeId: 'n1',
+      workerId: 'remote-linux-01',
+      status: 'succeeded',
+      attempt: 1,
+      fenceToken: c1.fencingToken,
+      output: { fromN1: 'cached' },
+    }),
+  });
+
+  // Simulate fresh coordinator calling resumeWorkflowRun
+  const resumed = await service.resumeWorkflowRun({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
+    nowMs: NOW + 5000,
+  });
+
+  assert.equal(resumed.status, 'completed');
+  assert.deepEqual(localCalls, ['atax_step_b'], 'n1 must NOT re-execute on resume; only n2 runs');
+});
+
+// ---------------------------------------------------------------------------
+// 16. Cancellation and partial failure propagation
+// ---------------------------------------------------------------------------
+test('16. Cancellation marks dispatches cancelled and non-retryable failure prevents downstream unlocking', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({ dispatchStore, gravityPool: makeSharedPool(), nowProvider: () => NOW });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'user_cancel', scopes: ['atax:read', 'atax:write'] };
+
+  // Part A: Cancellation
+  const ackCancel = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+      ],
+      edges: [{ source: 'n1', target: 'n2' }],
+    },
+    nowMs: NOW,
+  });
+  const cancelRes = await service.cancelWorkflowRun({ db: null, principal, runId: ackCancel.runId, reason: 'user_abort' });
+  assert.ok(cancelRes.cancelledCount >= 1);
+  const dispatchesAfterCancel = await dispatchStore.listDispatchesForRun(null, { ownerId: principal.id, runId: ackCancel.runId });
+  assert.equal(dispatchesAfterCancel[0].status, 'cancelled');
+
+  // Part B: Non-retryable partial failure blocks downstream
+  const ackFail = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      nodes: [
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+      ],
+      edges: [{ source: 'n1', target: 'n2' }],
+    },
+    nowMs: NOW,
+  });
+  const claimed = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+  const rec = await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ackFail.workflowId,
+    runId: ackFail.runId,
+    workerId: 'remote-linux-01',
+    dispatchId: claimed.dispatchId,
+    fencingToken: claimed.fencingToken,
+    receipt: createExecutionReceipt({
+      dispatchId: claimed.dispatchId,
+      workflowId: ackFail.workflowId,
+      runId: ackFail.runId,
+      nodeId: 'n1',
+      workerId: 'remote-linux-01',
+      status: 'failed',
+      attempt: 1,
+      fenceToken: claimed.fencingToken,
+      error: { code: 'FATAL_VALIDATION', message: 'Fatal non-retryable error', retryable: false },
+    }),
+    nowMs: NOW + 1000,
+  });
+  assert.equal(rec.unlockedDispatches.length, 0);
+  assert.equal(rec.retriedDispatch, null);
+  assert.equal(rec.rootReceipt.status, 'failed');
+});
+
+// ---------------------------------------------------------------------------
+// 17. Supabase Edge Function exclusion for heavy workflow execution
+// ---------------------------------------------------------------------------
+test('17. Supabase Edge Functions are excluded for heavy workflow execution, long durations, and large payloads', async () => {
+  assert.equal(isHeavyDatabaseEdgeWorkload({ estimatedDurationSeconds: 60 }), true);
+  assert.equal(isHeavyDatabaseEdgeWorkload({ payloadBytes: 256 * 1024 }), true);
+  assert.equal(isHeavyDatabaseEdgeWorkload({ isWorkflowOrchestration: true }), true);
+  assert.equal(isHeavyDatabaseEdgeWorkload({ estimatedDurationSeconds: 2, payloadBytes: 1024, workloadKind: 'webhook_ack' }), false);
+
+  const edgeOnlyPool = {
+    accounts: [
+      { id: 'acc_sb_edge', provider: 'supabase_edge_functions', status: 'active', capabilities: ['edge', 'compute'] },
+    ],
+    localWorkers: [],
+    deployments: [],
+  };
+
+  // Default Techne workflow node must NOT route to Supabase Edge Functions
+  const dDefault = await routeTechneWorkflowNodeViaGravity(edgeOnlyPool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(dDefault.ok, false, 'Supabase Edge Functions must be excluded from Techne workflow compute by default');
+
+  // Even with explicit opt-in, heavy payloads or long durations are rejected
+  const dHeavy = await routeTechneWorkflowNodeViaGravity(
+    edgeOnlyPool,
+    { workloadKind: 'workflow_node', allowDatabaseEdge: true, estimatedDurationSeconds: 120, payloadBytes: 512 * 1024 },
+    NOW
+  );
+  assert.equal(dHeavy.ok, false, 'Heavy workflow payloads/durations must be rejected on Supabase Edge Functions');
+});

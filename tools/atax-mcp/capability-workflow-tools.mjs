@@ -108,6 +108,9 @@ export function createCapabilityWorkflowTools(service) {
         confirmed: { type: 'boolean', description: 'Explicit confirmation for endpoints requiring side-effect confirmation' },
         timeout_ms: { type: 'integer', minimum: 500, maximum: 300000, description: 'Optional whole-run timeout in milliseconds' },
         idempotency_key: text('Optional idempotency key to prevent duplicate execution on retries', 160),
+        correlation_id: text('Optional correlation identifier for distributed event tracking', 160),
+        await_completion: { type: 'boolean', description: 'When false, durably admits the workflow and returns runId immediately without waiting for completion.' },
+        execution_mode: { type: 'string', enum: ['sync', 'event_driven'], description: 'Execution mode (default: sync; event_driven admits durably and returns runId immediately).' },
       }),
       async (a, db, p, ctx = {}) => service.executeWorkflow({
         db,
@@ -120,6 +123,9 @@ export function createCapabilityWorkflowTools(service) {
         confirmed: Boolean(a.confirmed),
         timeoutMs: a.timeout_ms,
         idempotencyKey: a.idempotency_key || null,
+        correlationId: a.correlation_id || null,
+        awaitCompletion: a.await_completion !== undefined ? Boolean(a.await_completion) : true,
+        executionMode: a.execution_mode || null,
         context: ctx,
       })
     ),

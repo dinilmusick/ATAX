@@ -156,6 +156,7 @@ export const terraTools = [
     ),
     async (args, db, _principal, ctx) => {
       const runtimeCtx = resolveRuntimeCtx(db, ctx);
+      if (isForbiddenComputeProvider(args?.provider)) return { ok: false, error: 'GitHub Codespaces is categorically forbidden for Terra Burrows and application hosting.' };
       const check = validateTerraShardInput(args || {});
       if (!check.ok) return { ok: false, error: check.errors.join(' ') };
       return callTerraApi(runtimeCtx, `/api/terra/burrows/${encodeURIComponent(args.burrowId)}/shards`, {

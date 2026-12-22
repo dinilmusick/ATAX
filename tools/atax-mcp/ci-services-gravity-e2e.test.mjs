@@ -426,12 +426,18 @@ test('Ferna contract and selectFernaCiTarget recognize Buildkite, Semaphore, App
 // ---------------------------------------------------------------------------
 test('Gravity Engine routes Buildkite, Semaphore, AppVeyor, and Gitea in Ferna while hard-excluding them in Terra and general Techne compute', async () => {
   // Policy registration checks
-  for (const p of ['buildkite', 'semaphore', 'appveyor', 'gitea', 'gitea_actions']) {
-    assert.ok(GRAVITY_REPO_HOST_CI_PROVIDERS.includes(p), `${p} must be in GRAVITY_REPO_HOST_CI_PROVIDERS`);
+  // Non-repository CI providers are eligible for general compute & Ferna, but excluded from Terra Burrow persistent hosting
+  for (const p of ['buildkite', 'semaphore', 'appveyor']) {
+    assert.ok(!GRAVITY_REPO_HOST_CI_PROVIDERS.includes(p), `${p} is non-repo CI, not repo-host CI`);
     assert.ok(GRAVITY_DOMAIN_PROFILES.ferna_furnace.providerPreferenceOrder.includes(p), `${p} must be in ferna_furnace preference order`);
     assert.ok(GRAVITY_DOMAIN_PROFILES.terra_burrow.excludedProviders.includes(p), `${p} must be excluded from terra_burrow`);
-
-    // Hard exclusion for general Techne workflow compute
+    const terraGate = evaluateGravityHardExclusions({ domain: 'terra_burrow', provider: p });
+    assert.equal(terraGate.allowed, false, `${p} must be blocked from terra_burrow`);
+  }
+  // Repository-hosted CI (Gitea / Gitea Actions) is blocked from general Techne compute and Terra Burrow
+  for (const p of ['gitea', 'gitea_actions']) {
+    assert.ok(GRAVITY_REPO_HOST_CI_PROVIDERS.includes(p), `${p} must be in GRAVITY_REPO_HOST_CI_PROVIDERS`);
+    assert.ok(GRAVITY_DOMAIN_PROFILES.terra_burrow.excludedProviders.includes(p), `${p} must be excluded from terra_burrow`);
     const generalComputeGate = evaluateGravityHardExclusions({
       domain: 'ferna_furnace',
       provider: p,
@@ -439,12 +445,7 @@ test('Gravity Engine routes Buildkite, Semaphore, AppVeyor, and Gitea in Ferna w
     });
     assert.equal(generalComputeGate.allowed, false, `${p} must be blocked from general Techne compute`);
     assert.equal(generalComputeGate.code, 'GRAVITY_HARD_EXCLUSION_REPO_HOST_CI');
-
-    // Hard exclusion for Terra Burrow
-    const terraGate = evaluateGravityHardExclusions({
-      domain: 'terra_burrow',
-      provider: p,
-    });
+    const terraGate = evaluateGravityHardExclusions({ domain: 'terra_burrow', provider: p });
     assert.equal(terraGate.allowed, false, `${p} must be blocked from terra_burrow`);
   }
 
