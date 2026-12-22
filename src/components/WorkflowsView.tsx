@@ -75,7 +75,7 @@ import {
 } from './BranchingLogicNodes';
 import { GroupBoxNode, StickyNoteNode } from './GraphAnnotationNodes';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
-import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
 import { IconButton } from './IconButton';
 import { Button } from './ui/Button';
 import { SelectInput, Surface, TextInput } from './ui/Surface';
@@ -2946,6 +2946,8 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [workflowStack, setWorkflowStack] = useState<string[]>([]);
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
+  const [detailWorkflow, setDetailWorkflow] = useState<WorkflowDefinition | null>(null);
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [creating, setCreating] = useState(false);
@@ -3412,9 +3414,10 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
         </Surface>
       ) : (
         <Surface variant="section" className="border-[var(--atax-theme-grid)]">
-          <DndTileGrid
+          <ConstellationTileGrid
             items={workflows.filter(isReusableWorkflow)}
             ariaLabel="Workflow tiles"
+            constellationForItem={(wf) => ({ id: wf.ownerModule || "general", label: wf.ownerModule || "General workflows" })}
             onReorder={(reorderedIds) => {
               const byId = new Map(workflows.map((w) => [w.id, w]));
               const next = reorderedIds
@@ -3444,12 +3447,14 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                 compact: true,
               });
               return (
-                <SortableTile
+                <ConstellationTile
                   key={wf.id}
                   id={wf.id}
                   className="bg-[var(--atax-theme-canvas-panel-strong)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
-                  ariaLabel={`Open workflow ${wf.name}`}
-                  onClick={() => setWorkflowStack([wf.id])}
+                  ariaLabel={`Workflow ${wf.name}`}
+                  selected={selectedWorkflowId === wf.id}
+                  onClick={() => setSelectedWorkflowId(wf.id)}
+                  onDoubleClick={() => setDetailWorkflow(wf)}
                   body={
                     <div className="relative h-full w-full flex flex-row items-center gap-2 px-2 py-1">
                       <span className="absolute top-1 left-1 z-10">
@@ -3513,6 +3518,73 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             }}
           />
         </Surface>
+      )}
+      {detailWorkflow && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setDetailWorkflow(null)}
+        >
+          <Surface
+            variant="panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Workflow details for ${detailWorkflow.name}`}
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto border border-[var(--atax-theme-node-border)]"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[var(--atax-theme-node-border)] px-5 py-4">
+              <div className="min-w-0">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Reusable workflow</div>
+                <h2 className="atax-text-h2 mt-1 text-[var(--atax-theme-text)]">{detailWorkflow.name}</h2>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--atax-theme-text-muted)]">{detailWorkflow.description || 'No description provided.'}</p>
+              </div>
+              <Button variant="secondary" size="iconSm" aria-label="Close workflow details" onClick={() => setDetailWorkflow(null)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <dl className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-2">
+              {[
+                ['Status', detailWorkflow.status],
+                ['Revision', String(detailWorkflow.revision ?? 1)],
+                ['Scope', detailWorkflow.scope || 'workspace'],
+                ['Owner module', detailWorkflow.ownerModule || '—'],
+                ['Kind', detailWorkflow.kind || 'saved'],
+                ['Goal', detailWorkflow.goalTitle || detailWorkflow.goalId || '—'],
+                ['Last run', detailWorkflow.lastRunId || '—'],
+                ['Created', detailWorkflow.createdAt],
+                ['Updated', detailWorkflow.updatedAt],
+                ['Expires', detailWorkflow.expiresAt || '—'],
+              ].map(([label, value]) => (
+                <div key={label} className="min-w-0 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 py-2">
+                  <dt className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">{label}</dt>
+                  <dd className="mt-1 break-words text-xs text-[var(--atax-theme-text)]">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--atax-theme-node-border)] px-5 py-4">
+              <Button variant="secondary" onClick={() => {
+                setInstantiatingSource(detailWorkflow);
+                setInstanceGoalTitle('');
+                setDetailWorkflow(null);
+              }}>
+                <GitFork className="mr-2 h-4 w-4" /> Instantiate for Goal
+              </Button>
+              <Button variant="secondary" onClick={() => {
+                const workflowId = detailWorkflow.id;
+                setDetailWorkflow(null);
+                setWorkflowStack([workflowId]);
+              }}>
+                <Workflow className="mr-2 h-4 w-4" /> Open workflow
+              </Button>
+              <Button variant="ghost" onClick={() => {
+                handleDeleteWorkflow(detailWorkflow.id, { stopPropagation() {} } as React.MouseEvent);
+                setDetailWorkflow(null);
+              }} className="text-rose-400 hover:text-rose-300">
+                <Trash2 className="mr-2 h-4 w-4" /> Delete
+              </Button>
+            </div>
+          </Surface>
+        </div>
       )}
       </section>
     </div>
