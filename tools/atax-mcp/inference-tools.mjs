@@ -709,19 +709,40 @@ export async function callInferenceProvider(
   });
 
   if (res.status >= 300 && res.status < 400) {
-    throw Object.assign(new Error('Inference provider redirect rejected'), { status: res.status });
+    throw Object.assign(new Error('Inference provider redirect rejected'), {
+      status: res.status,
+      httpStatus: res.status,
+      providerId: candidate.providerId,
+      alias: candidate.alias,
+      model: targetModel,
+    });
   }
   const rateMeta = extractRateLimitMetadata(res.headers);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
+    const firstCfErr = Array.isArray(data?.errors) && data.errors.length > 0 ? data.errors[0] : null;
+    const providerErrorCode =
+      data?.error?.code ??
+      firstCfErr?.code ??
+      data?.code ??
+      null;
     const providerErrDetail =
       data?.error?.message ||
+      firstCfErr?.message ||
       (typeof data?.error === 'string' ? data.error : null) ||
       data?.message ||
       '';
-    const detailSuffix = providerErrDetail ? `: ${String(providerErrDetail).slice(0, 180)}` : '';
+    const codePrefix = providerErrorCode !== null && providerErrorCode !== undefined && !String(providerErrDetail).includes(String(providerErrorCode))
+      ? `[${providerErrorCode}] `
+      : '';
+    const detailSuffix = providerErrDetail ? `: ${codePrefix}${String(providerErrDetail).slice(0, 180)}` : (codePrefix ? `: ${codePrefix.trim()}` : '');
     throw Object.assign(new Error(`Inference provider returned HTTP ${res.status}${detailSuffix}`), {
       status: res.status,
+      httpStatus: res.status,
+      providerId: candidate.providerId,
+      alias: candidate.alias,
+      model: targetModel,
+      ...(providerErrorCode !== null && providerErrorCode !== undefined ? { providerErrorCode } : {}),
       rateLimited: res.status === 429,
       ...rateMeta,
     });
@@ -781,7 +802,17 @@ export async function callInferenceProvider(
     inputTokens = Number.isFinite(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
     outputTokens = Number.isFinite(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
   }
-  if (!text && toolCalls.length === 0) throw Object.assign(new Error('Inference provider returned empty completion'), { emptyCompletion: true, retryable: true });
+  if (!text && toolCalls.length === 0) {
+    throw Object.assign(new Error('Inference provider returned empty completion'), {
+      emptyCompletion: true,
+      retryable: true,
+      status: res.status,
+      httpStatus: res.status,
+      providerId: candidate.providerId,
+      alias: candidate.alias,
+      model: targetModel,
+    });
+  }
 
   const cloudflareQuotaFields = spec.format === 'cloudflare'
     ? {
@@ -952,7 +983,13 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
   if (execResult.ok && execResult.result) {
     return execResult.result;
   }
-  throw lastError || new Error(execResult.error || 'All AI inference accounts failed');
+  const finalErr = lastError || new Error(execResult.error || 'All AI inference accounts failed');
+  if (finalErr && typeof finalErr === 'object') {
+    if (!Array.isArray(finalErr.failoverChain) || finalErr.failoverChain.length === 0) {
+      finalErr.failoverChain = failoverChain;
+    }
+  }
+  throw finalErr;
 }
 
 const WORK_SOCKET_TYPE_ENUM = { type: 'string', enum: WORK_SOCKET_TYPES };

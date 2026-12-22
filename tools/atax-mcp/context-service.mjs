@@ -1449,6 +1449,8 @@ export async function executeDelegatedPrompt({
   prompt,
   action_id = null,
   working_brain_id = null,
+  upstream_context = null,
+  upstreamContext = null,
   preferred_capabilities = [],
   provider_id = null,
   model = null,
@@ -1511,13 +1513,36 @@ export async function executeDelegatedPrompt({
     nowMs: now,
   });
 
-  // Step 4: Couple bounded context with untrusted user prompt behind explicit injection boundaries
+  // Step 4: Couple bounded context (including any upstream workflow context) with untrusted user prompt
+  // behind explicit injection boundaries, guaranteeing upstream workflow context is not truncated away
+  // by verbose Working Brain retrieval while keeping total serialized context within contextBudget.
+  const rawUpstreamContext = upstream_context !== null && upstream_context !== undefined
+    ? upstream_context
+    : upstreamContext;
+  const hasUpstreamContext =
+    rawUpstreamContext !== null &&
+    rawUpstreamContext !== undefined &&
+    (typeof rawUpstreamContext !== 'string' || rawUpstreamContext.trim().length > 0) &&
+    (!Array.isArray(rawUpstreamContext) || rawUpstreamContext.length > 0);
+
+  let safeUpstreamText = null;
+  if (hasUpstreamContext) {
+    const upstreamBudget = Math.max(512, Math.floor(contextBudget * 0.6));
+    const serializedUpstream = typeof rawUpstreamContext === 'string'
+      ? rawUpstreamContext
+      : JSON.stringify(rawUpstreamContext);
+    safeUpstreamText = scrubInlineSecrets(serializedUpstream, env).slice(0, upstreamBudget);
+  }
+
+  const contextPayload = {
+    working_brain: retrieved.working_brain?.name,
+    working_brain_id: retrieved.working_brain?.id || envelope.working_brain_id,
+    composite_formula: retrieved.retrieval_spec?.composite_formula,
+    ...(safeUpstreamText !== null ? { upstream_workflow_context: safeUpstreamText } : {}),
+    context: retrieved.context,
+  };
   const safeContextBlock = scrubInlineSecrets(
-    JSON.stringify({
-      working_brain: retrieved.working_brain?.name,
-      composite_formula: retrieved.retrieval_spec?.composite_formula,
-      context: retrieved.context,
-    }),
+    JSON.stringify(contextPayload),
     env,
   ).slice(0, contextBudget);
 
@@ -1638,6 +1663,8 @@ export async function executeDelegatedPrompt({
       cache_hit: Boolean(retrieved.cache?.hit),
       composite_formula: retrieved.retrieval_spec?.composite_formula,
       used_context_chars: retrieved.budget?.used_chars || 0,
+      upstream_context_included: safeUpstreamText !== null,
+      upstream_context_chars: safeUpstreamText ? safeUpstreamText.length : 0,
       max_context_chars: retrieved.budget?.max_context_chars || contextBudget,
     },
     retrieval_spec: retrieved.retrieval_spec,
