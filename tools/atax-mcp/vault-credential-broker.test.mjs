@@ -12,20 +12,20 @@ const MOCK_ENV = {
   APP_URL: 'https://atax.todadjp.workers.dev',
   MCP_SHARED_TOKEN_SHA256: 'a'.repeat(64),
   MCP_SHARED_SUBJECT: 'atax-mcp-operator',
-  GH_KEY_DINILMUSICK: 'ghp_test_vault_github_secret_12345',
-  GITLAB_KEY_TODADJP: 'glpat_test_vault_gitlab_secret_67890',
+  GH_KEY_DINILMUSICK: 'test_vault_github_fixture_12345',
+  GITLAB_KEY_TODADJP: 'test_vault_gitlab_fixture_67890',
   MCP_UNIFIED_ACCOUNTS_JSON: JSON.stringify([
     {
       provider: 'backblaze_b2',
       alias: 'TODADJP',
       accountId: '005testkeyid123456',
-      token: 'K005testappkeysecret987654',
+      token: 'test_vault_b2_app_key_fixture_987654',
       enabled: true,
     },
   ]),
 };
 
-test('1. Mint and single-use redeem hydrates GitHub, GitLab, and B2 credentials strictly from ATAX Vault', async () => {
+test('1. Mint and single-use redeem hydrates GitHub, GitLab, and B2 credentials strictly from ATAX Vault (< 255 chars for CI params)', async () => {
   const consumed = new Map();
   const minted = await mintVaultCredentialLease({
     env: MOCK_ENV,
@@ -42,10 +42,11 @@ test('1. Mint and single-use redeem hydrates GitHub, GitLab, and B2 credentials 
 
   assert.equal(minted.ok, true);
   assert.equal(minted.brokerUrl, 'https://atax.todadjp.workers.dev/api/vault/lease/redeem');
-  assert.ok(minted.leaseToken.startsWith('v1.'));
+  assert.ok(minted.leaseToken.startsWith('v2.'));
+  assert.ok(minted.leaseToken.length < 255, `Expected lease token < 255 chars for CircleCI params, got ${minted.leaseToken.length}`);
   // Zero raw secrets may appear inside the lease token itself
-  assert.equal(minted.leaseToken.includes('ghp_test_vault_github_secret_12345'), false);
-  assert.equal(minted.leaseToken.includes('K005testappkeysecret987654'), false);
+  assert.equal(minted.leaseToken.includes('test_vault_github_fixture_12345'), false);
+  assert.equal(minted.leaseToken.includes('test_vault_b2_app_key_fixture_987654'), false);
 
   const redeemed = await redeemVaultCredentialLease({
     env: MOCK_ENV,
@@ -56,9 +57,9 @@ test('1. Mint and single-use redeem hydrates GitHub, GitLab, and B2 credentials 
 
   assert.equal(redeemed.ok, true);
   assert.equal(redeemed.status, 200);
-  assert.equal(redeemed.credentials.HYDRA_GITHUB_TOKEN, 'ghp_test_vault_github_secret_12345');
+  assert.equal(redeemed.credentials.HYDRA_GITHUB_TOKEN, 'test_vault_github_fixture_12345');
   assert.equal(redeemed.credentials.HYDRA_B2_KEY_ID, '005testkeyid123456');
-  assert.equal(redeemed.credentials.HYDRA_B2_APP_KEY, 'K005testappkeysecret987654');
+  assert.equal(redeemed.credentials.HYDRA_B2_APP_KEY, 'test_vault_b2_app_key_fixture_987654');
 
   // Second redemption of the same single-use lease MUST fail closed with 409
   const replay = await redeemVaultCredentialLease({

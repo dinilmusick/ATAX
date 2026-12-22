@@ -30,6 +30,33 @@ const DEFAULT_BROKER_PATH = '/api/vault/lease/redeem';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const consumedLeaseIds = new Map(); // leaseId -> expiresAtMs (isolate-level replay guard)
 
+const COMPACT_ENV_TO_CODE = {
+  HYDRA_GITHUB_TOKEN: '@GH',
+  HYDRA_GITLAB_TOKEN: '@GL',
+  HYDRA_B2_KEY_ID: '@B2K',
+  HYDRA_B2_APP_KEY: '@B2A',
+};
+const CODE_TO_COMPACT_ENV = Object.fromEntries(Object.entries(COMPACT_ENV_TO_CODE).map(([k, v]) => [v, k]));
+
+const COMPACT_PROV_TO_CODE = {
+  github: 'gh',
+  gitlab: 'gl',
+  backblaze_b2: 'b2',
+  cloudflare: 'cf',
+};
+const CODE_TO_COMPACT_PROV = Object.fromEntries(Object.entries(COMPACT_PROV_TO_CODE).map(([k, v]) => [v, k]));
+
+const COMPACT_FIELD_TO_CODE = {
+  token: 't',
+  accountId: 'a',
+  key_id: 'a',
+  secret: 't',
+};
+const CODE_TO_COMPACT_FIELD = {
+  t: 'token',
+  a: 'accountId',
+};
+
 function toBase64Url(bytes) {
   let binary = '';
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -116,6 +143,48 @@ function pruneConsumedLeases(nowMs) {
   }
 }
 
+function encodeCompactV2Payload({ id, expSec, scope, grants }) {
+  const compactGrants = grants
+    .map((g) => {
+      const e = COMPACT_ENV_TO_CODE[g.envVar] || g.envVar;
+      const p = COMPACT_PROV_TO_CODE[g.provider] || g.provider;
+      const f = COMPACT_FIELD_TO_CODE[g.field] || g.field;
+      return `${e}:${p}:${g.alias}:${f}`;
+    })
+    .join(';');
+  const raw = `${id}|${expSec.toString(36)}|${scope}|${compactGrants}`;
+  return toBase64Url(new TextEncoder().encode(raw));
+}
+
+function decodeCompactV2Payload(b64) {
+  const raw = new TextDecoder().decode(fromBase64Url(b64));
+  const parts = raw.split('|');
+  if (parts.length !== 4) return null;
+  const [id, exp36, scope, grantsStr] = parts;
+  const expSec = parseInt(exp36, 36);
+  if (!id || !Number.isFinite(expSec) || !grantsStr) return null;
+  const grants = [];
+  for (const item of grantsStr.split(';')) {
+    const segs = item.split(':');
+    if (segs.length !== 4) return null;
+    const [eCode, pCode, alias, fCode] = segs;
+    grants.push({
+      envVar: CODE_TO_COMPACT_ENV[eCode] || eCode,
+      provider: CODE_TO_COMPACT_PROV[pCode] || pCode,
+      alias,
+      field: CODE_TO_COMPACT_FIELD[fCode] || fCode,
+    });
+  }
+  return {
+    v: 2,
+    id,
+    scope: scope || 'compute_job',
+    jobId: null,
+    exp: expSec * 1000,
+    grants,
+  };
+}
+
 export function resolveVaultBrokerUrl(env) {
   const explicit = String(env?.ATAX_VAULT_BROKER_URL || '').trim();
   if (explicit) return explicit;
@@ -127,6 +196,7 @@ export function resolveVaultBrokerUrl(env) {
 
 /**
  * Mint a short-lived, single-use, HMAC-SHA256 signed Vault Credential Lease.
+ * Uses compact v2 wire encoding (< 255 chars for CircleCI/CI pipeline parameters).
  * The returned `leaseToken` contains ONLY grant references (provider/alias/field)
  * and NEVER any raw secret values.
  */
@@ -176,32 +246,29 @@ export async function mintVaultCredentialLease({
     VAULT_SOLE_PROVIDER_INVARIANT.minTtlSeconds,
     Math.min(VAULT_SOLE_PROVIDER_INVARIANT.maxTtlSeconds, Math.floor(Number(ttlSeconds) || VAULT_SOLE_PROVIDER_INVARIANT.defaultTtlSeconds))
   );
-  const rand = new Uint8Array(12);
+  const rand = new Uint8Array(8);
   crypto.getRandomValues(rand);
-  const leaseId = `vlease_${toBase64Url(rand)}`;
-  const iat = Math.floor(nowMs);
-  const exp = iat + clampedTtl * 1000;
+  const leaseId = `vl_${toBase64Url(rand)}`;
+  const expSec = Math.floor(nowMs / 1000) + clampedTtl;
+  const exp = expSec * 1000;
+  const cleanScope = String(scope || 'compute_job').replace(/[|:;]/g, '_').slice(0, 32);
 
-  const payload = {
-    v: 1,
+  const payloadB64 = encodeCompactV2Payload({
     id: leaseId,
-    scope: String(scope || 'compute_job').slice(0, 64),
-    jobId: jobId ? String(jobId).slice(0, 128) : null,
-    iat,
-    exp,
+    expSec,
+    scope: cleanScope,
     grants: normalizedGrants,
-  };
-
-  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  const sigB64 = await signHmacSha256(signingSecret, `v1.${payloadB64}`);
-  const leaseToken = `v1.${payloadB64}.${sigB64}`;
+  });
+  const sigB64 = await signHmacSha256(signingSecret, `v2.${payloadB64}`);
+  const leaseToken = `v2.${payloadB64}.${sigB64}`;
 
   return {
     ok: true,
     leaseId,
     leaseToken,
     brokerUrl: resolveVaultBrokerUrl(env),
-    scope: payload.scope,
+    scope: cleanScope,
+    jobId: jobId ? String(jobId).slice(0, 128) : null,
     expiresAt: new Date(exp).toISOString(),
     ttlSeconds: clampedTtl,
     grants: normalizedGrants.map(({ envVar, provider, alias, field }) => ({ envVar, provider, alias, field })),
@@ -209,8 +276,8 @@ export async function mintVaultCredentialLease({
 }
 
 /**
- * Redeem a single-use Vault Credential Lease and hydrate the requested
- * credentials directly from ATAX Vault into the response payload.
+ * Redeem a single-use Vault Credential Lease (v1 or compact v2) and hydrate
+ * the requested credentials directly from ATAX Vault into the response payload.
  */
 export async function redeemVaultCredentialLease({
   env,
@@ -224,18 +291,21 @@ export async function redeemVaultCredentialLease({
   }
   const token = String(leaseToken || '').trim();
   const parts = token.split('.');
-  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2]) {
+  if (parts.length !== 3 || (parts[0] !== 'v1' && parts[0] !== 'v2') || !parts[1] || !parts[2]) {
     return { ok: false, status: 401, errorCode: 'INVALID_LEASE_FORMAT', error: 'Malformed Vault lease token.' };
   }
 
-  const expectedSig = await signHmacSha256(signingSecret, `v1.${parts[1]}`);
+  const version = parts[0];
+  const expectedSig = await signHmacSha256(signingSecret, `${version}.${parts[1]}`);
   if (!constantTimeEqual(expectedSig, parts[2])) {
     return { ok: false, status: 401, errorCode: 'INVALID_LEASE_SIGNATURE', error: 'Invalid Vault lease signature.' };
   }
 
   let payload;
   try {
-    payload = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
+    payload = version === 'v2'
+      ? decodeCompactV2Payload(parts[1])
+      : JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
   } catch {
     return { ok: false, status: 401, errorCode: 'INVALID_LEASE_PAYLOAD', error: 'Corrupt Vault lease payload.' };
   }
