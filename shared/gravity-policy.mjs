@@ -6,23 +6,26 @@
  *   Gravity routing engine and MUST NOT be directly edited with domain or provider
  *   coupling.
  * - All ATAX domain routing — Ferna Furnaces (`ferna.furnace.v1`), Terra Burrows
- *   (`terra.burrow.v1`), Neura AI Inference (`neura.inference.v1`), Neura
- *   Intelligence (`neura.intelligence.v1`), and Hydra Storage (`hydra.storage.v1`)
- *   — is loaded as profiles ON TOP OF `shared/gravity/index.mjs`.
+ *   persistent hosting (`terra.burrow.v1`), Terra transient CLI/backend
+ *   (`terra.transient.v1`), Techne workflow node execution (`techne.workflow.v1`),
+ *   Hydra sync compute (`hydra.sync.v1`), Hydra storage (`hydra.storage.v1`),
+ *   Neura AI Inference (`neura.inference.v1`), and Neura Intelligence
+ *   (`neura.intelligence.v1`) — is loaded as profiles ON TOP OF
+ *   `shared/gravity/index.mjs`.
  *
  * Enforces:
+ * - GitHub Codespaces are categorically forbidden across every compute, hosting,
+ *   deployment, and workflow profile at the final Gravity eligibility boundary.
  * - Repository-host CI providers MUST NEVER be used as general Techne workflow compute.
+ * - Non-repository CI providers (CircleCI, Semaphore, Buildkite, AppVeyor) are
+ *   eligible general compute candidates when their adapters and accounts permit.
+ * - ATAX Remote workers are preferred general compute resources through Gravity
+ *   when healthy, online, authorized, compatible, and within capacity.
+ * - Database-backed edge functions (Supabase Edge Functions, Neon, Firebase, Turso)
+ *   are strictly lightweight-only fallback and are hard-excluded from heavy
+ *   workflow execution, orchestration, decomposition, and large payloads.
  * - FMRL is retired as a general module/router and retained ONLY as an explicitly
  *   user-approved, strongly fenced last-resort Furnace fallback.
- * - Dual-use cloud sandbox & deployment platforms (Daytona, E2B, SnapDeploy) are
- *   available to BOTH Ferna Furnaces (dev/compute sandboxes) and Terra Burrows
- *   (deployment/runtime).
- * - Database-backed edge function compute (Supabase Edge Functions, Neon serverless
- *   edge compute, Firebase Functions, Turso Edge) is included in BOTH Ferna and
- *   Terra profiles for lightweight/trivial tasks and low-resource fallback.
- * - GitHub Codespaces are categorically forbidden for deployment and general compute.
- * - CircleCI, Semaphore, Buildkite, and AppVeyor are non-repository CI compute.
- * - Database edge functions are lightweight-only fallback, never default workflow compute.
  * - Preserves weighted multi-account distribution and strict account isolation.
  *
  * Runtime-agnostic (Cloudflare Workers + Node + Browser).
@@ -39,11 +42,14 @@ import {
 
 export { GRAVITY_CONTRACT_VERSION, GRAVITY_DOMAINS };
 
-export const GRAVITY_ENGINE_VERSION = '3.0.0';
+export const GRAVITY_ENGINE_VERSION = '3.1.0';
 
 export const GRAVITY_ROUTING_DOMAINS = Object.freeze([
   'ferna_furnace',
   'terra_burrow',
+  'terra_transient',
+  'techne_workflow',
+  'hydra_sync',
   'neura_inference',
   'hydra_storage',
 ]);
@@ -51,6 +57,9 @@ export const GRAVITY_ROUTING_DOMAINS = Object.freeze([
 export const GRAVITY_DOMAIN_PROFILE_IDS = Object.freeze({
   ferna_furnace: 'ferna.furnace.v1',
   terra_burrow: 'terra.burrow.v1',
+  terra_transient: 'terra.transient.v1',
+  techne_workflow: 'techne.workflow.v1',
+  hydra_sync: 'hydra.sync.v1',
   neura_inference: 'neura.inference.v1',
   neura_intelligence: 'neura.intelligence.v1',
   hydra_storage: 'hydra.storage.v1',
@@ -81,16 +90,33 @@ export const GRAVITY_CLOUD_SANDBOX_PROVIDERS = Object.freeze([
   'docker',
 ]);
 
-export const GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS = Object.freeze(['codespaces', 'github_codespaces']);
+export const GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS = Object.freeze([
+  'codespaces',
+  'github_codespaces',
+]);
+
 export const GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS = Object.freeze([
-  'circleci', 'buildkite', 'buildkite_cloud', 'buildkite_remote_agent',
-  'semaphore', 'semaphore_ci', 'appveyor', 'appveyor_ci',
+  'circleci',
+  'buildkite',
+  'buildkite_cloud',
+  'buildkite_remote_agent',
+  'semaphore',
+  'semaphore_ci',
+  'appveyor',
+  'appveyor_ci',
+]);
+
+export const GRAVITY_ATAX_REMOTE_PROVIDERS = Object.freeze([
+  'atax_remote',
+  'local_daemon',
+  'local_runtime',
+  'remote_device',
 ]);
 
 /**
- * Database-backed edge function / lightweight serverless compute providers
- * available in BOTH Ferna Furnaces and Terra Burrows for small/trivial tasks
- * or when primary compute/hosting capacity is running low.
+ * Database-backed edge function / lightweight serverless compute providers.
+ * Strictly lightweight-only fallback; NEVER eligible for heavy workflow
+ * execution, decomposition, orchestration, or large payload processing.
  */
 export const GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS = Object.freeze([
   'supabase_edge_functions',
@@ -99,17 +125,27 @@ export const GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS = Object.freeze([
   'turso_edge',
 ]);
 
+export const GRAVITY_DATABASE_EDGE_LIMITS = Object.freeze({
+  maxDurationSeconds: 15,
+  maxPayloadBytes: 65536,
+});
+
 export const GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY = Object.freeze({
   enabled: true,
   providers: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
   applicableDomains: Object.freeze(['ferna_furnace', 'terra_burrow']),
   useCases: Object.freeze(['low_resource_fallback', 'small_trivial_tasks', 'lightweight_http_or_script']),
   preferPrimaryBeforeFallback: true,
+  forbidHeavyWorkflowExecution: true,
+  maxDurationSeconds: GRAVITY_DATABASE_EDGE_LIMITS.maxDurationSeconds,
+  maxPayloadBytes: GRAVITY_DATABASE_EDGE_LIMITS.maxPayloadBytes,
 });
 
 export const GRAVITY_HARD_EXCLUSIONS = Object.freeze({
   forbidRepoHostCiForGeneralTechneCompute: true,
   forbidCodespacesForAllComputeAndHosting: true,
+  forbidSupabaseEdgeFunctionsForHeavyWorkflowExecution: true,
+  forbidCiAsPersistentAppHosting: true,
   forbidFmrlAsGeneralRouter: true,
   requireExplicitUserApprovalForFmrlFallback: true,
   fenceFmrlToFurnaceLastResortOnly: true,
@@ -135,6 +171,8 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     ownerModule: 'ferna',
     unitName: 'Furnace',
     providerPreferenceOrder: Object.freeze([
+      'atax_remote',
+      'local_daemon',
       'local_runtime',
       'buildkite_remote_agent',
       'circleci',
@@ -142,16 +180,16 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'buildkite',
       'semaphore',
       'appveyor',
-      'azure_devops',
-      'gitlab_ci',
-      'gitea_actions',
-      'gitea',
-      'github_actions_direct',
       'daytona',
       'e2b',
       'snapdeploy',
       'modal',
       'docker',
+      'azure_devops',
+      'gitlab_ci',
+      'gitea_actions',
+      'gitea',
+      'github_actions_direct',
       'supabase_edge_functions',
       'neon_edge_compute',
       'firebase_functions',
@@ -161,6 +199,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     cloudSandboxProviders: GRAVITY_CLOUD_SANDBOX_PROVIDERS,
     databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
     lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
+    excludedProviders: Object.freeze([...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS]),
     fmrlFallbackPolicy: Object.freeze({
       retiredAsGeneralRouter: true,
       allowedOnlyAsLastResortFurnaceFallback: true,
@@ -183,9 +222,11 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     providerPreferenceOrder: Object.freeze([
       'cloudflare_workers',
       'cloudflare_pages',
+      'cloudflare',
       'vercel',
       'snapdeploy',
       'fly_io',
+      'fly',
       'render',
       'railway',
       'deno_deploy',
@@ -203,6 +244,95 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     cloudSandboxProviders: Object.freeze(['daytona', 'e2b', 'snapdeploy', 'docker']),
     databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
     lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
+    accountDistribution: 'weighted_multi_account_rotation',
+  }),
+  terra_transient: Object.freeze({
+    domain: 'terra_transient',
+    gravityDomain: GRAVITY_DOMAINS.COMPUTE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.terra_transient,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
+    ownerModule: 'terra',
+    unitName: 'BurrowTransientJob',
+    providerPreferenceOrder: Object.freeze([
+      'atax_remote',
+      'local_daemon',
+      'local_runtime',
+      'circleci',
+      'semaphore',
+      'buildkite',
+      'buildkite_cloud',
+      'buildkite_remote_agent',
+      'appveyor',
+      'daytona',
+      'e2b',
+      'modal',
+      'fly_io',
+      'fly',
+      'docker',
+      'cloudflare_workers',
+    ]),
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
+    accountDistribution: 'weighted_multi_account_rotation',
+  }),
+  techne_workflow: Object.freeze({
+    domain: 'techne_workflow',
+    gravityDomain: GRAVITY_DOMAINS.COMPUTE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
+    ownerModule: 'techne',
+    unitName: 'WorkflowNode',
+    providerPreferenceOrder: Object.freeze([
+      'atax_remote',
+      'local_daemon',
+      'local_runtime',
+      'circleci',
+      'semaphore',
+      'buildkite',
+      'buildkite_cloud',
+      'buildkite_remote_agent',
+      'appveyor',
+      'daytona',
+      'e2b',
+      'modal',
+      'docker',
+      'cloudflare_workers',
+      'atax_deployment',
+    ]),
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
+    accountDistribution: 'weighted_multi_account_rotation',
+  }),
+  hydra_sync: Object.freeze({
+    domain: 'hydra_sync',
+    gravityDomain: GRAVITY_DOMAINS.COMPUTE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_sync,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
+    ownerModule: 'hydra',
+    unitName: 'HydriveSync',
+    providerPreferenceOrder: Object.freeze([
+      'atax_remote',
+      'local_daemon',
+      'local_runtime',
+      'circleci',
+      'semaphore',
+      'buildkite',
+      'buildkite_cloud',
+      'appveyor',
+      'daytona',
+      'e2b',
+      'modal',
+      'docker',
+    ]),
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
@@ -227,7 +357,10 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'cerebras',
       'huggingface',
     ]),
-    excludedProviders: GRAVITY_REPO_HOST_CI_PROVIDERS,
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
   hydra_storage: Object.freeze({
@@ -246,7 +379,11 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'neon',
       'atax_remote',
     ]),
-    excludedProviders: Object.freeze(['fmrl_bridge', 'fmrl_disposable_public_bridge']),
+    excludedProviders: Object.freeze([
+      'fmrl_bridge',
+      'fmrl_disposable_public_bridge',
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
 });
@@ -258,9 +395,24 @@ export function normalizeGravityProviderKey(raw) {
     .replace(/[\s-]+/g, '_');
 }
 
+export function isForbiddenComputeProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return Boolean(key) && (GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS.includes(key) || key === 'gh_codespaces');
+}
+
 export function isRepoHostCiProvider(provider) {
   const key = normalizeGravityProviderKey(provider);
   return Boolean(key) && GRAVITY_REPO_HOST_CI_PROVIDERS.includes(key);
+}
+
+export function isGeneralCiComputeProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return Boolean(key) && GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS.includes(key);
+}
+
+export function isAtaxRemoteProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return Boolean(key) && GRAVITY_ATAX_REMOTE_PROVIDERS.includes(key);
 }
 
 export function isFmrlProvider(provider) {
@@ -286,6 +438,29 @@ export function isDatabaseEdgeFunctionProvider(provider) {
 }
 
 /**
+ * Returns true if a workload request disqualifies database-backed edge functions
+ * (such as Supabase Edge Functions) from executing it.
+ */
+export function isHeavyDatabaseEdgeWorkload(req = {}, { strictLightweightOptIn = false } = {}) {
+  const r = req && typeof req === 'object' ? req : {};
+  if (r.disallowLowResourceEdgeFallback === true) return true;
+  if (r.heavyExecution === true || r.isWorkflowOrchestration === true || r.isDecomposition === true) return true;
+  if (typeof r.estimatedDurationSeconds === 'number' && r.estimatedDurationSeconds > GRAVITY_DATABASE_EDGE_LIMITS.maxDurationSeconds) {
+    return true;
+  }
+  if (typeof r.timeoutSeconds === 'number' && r.timeoutSeconds > GRAVITY_DATABASE_EDGE_LIMITS.maxDurationSeconds) {
+    return true;
+  }
+  if (typeof r.payloadBytes === 'number' && r.payloadBytes > GRAVITY_DATABASE_EDGE_LIMITS.maxPayloadBytes) {
+    return true;
+  }
+  if (strictLightweightOptIn) {
+    return !(r.lightweightOnly === true && r.allowLowResourceEdgeFallback === true);
+  }
+  return false;
+}
+
+/**
  * Evaluates canonical Gravity hard exclusions before dispatching a provider.
  */
 export function evaluateGravityHardExclusions({
@@ -297,27 +472,68 @@ export function evaluateGravityHardExclusions({
   explicitUserApproval = false,
   primaryProvidersExhausted = false,
   repository = '',
+  heavyExecution = false,
+  isWorkflowOrchestration = false,
+  estimatedDurationSeconds = null,
+  payloadBytes = null,
+  lightweightOnly = false,
+  allowLowResourceEdgeFallback = false,
 } = {}) {
   const normalizedDomain = String(domain || 'ferna_furnace').trim().toLowerCase();
   const normalizedProvider = normalizeGravityProviderKey(provider);
   const approvedFmrl = userApprovedFmrlFallback === true || explicitUserApproval === true;
   const isAtaxRepo = String(repository || '').trim().toLowerCase() === 'dinilmusick/atax';
 
-  if (GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS.includes(normalizedProvider)) {
+  if (isForbiddenComputeProvider(normalizedProvider)) {
     return {
       allowed: false,
       code: 'GRAVITY_HARD_EXCLUSION_CODESPACES',
-      reason: 'GitHub Codespaces is categorically forbidden for ATAX compute, deployment, Burrow runtime, and general application endpoint hosting.',
+      reason: 'GitHub Codespaces is categorically forbidden for ATAX compute, deployment, Burrow runtime, workflow execution, and general application endpoint hosting.',
       requiresExplicitUserApproval: false,
       retentionPolicy: null,
     };
   }
 
-  if (isGeneralTechneCompute && isRepoHostCiProvider(normalizedProvider)) {
+  const strictTechneDomain =
+    isGeneralTechneCompute ||
+    normalizedDomain === 'techne_workflow' ||
+    normalizedDomain === 'terra_transient' ||
+    normalizedDomain === 'hydra_sync';
+
+  if (strictTechneDomain && isRepoHostCiProvider(normalizedProvider)) {
     return {
       allowed: false,
       code: 'GRAVITY_HARD_EXCLUSION_REPO_HOST_CI',
-      reason: `Gravity hard exclusion: repository-host CI provider "${normalizedProvider}" must never be used as general Techne workflow compute.`,
+      reason: `Gravity hard exclusion: repository-host CI provider "${normalizedProvider}" must never be used as general Techne workflow or transient compute.`,
+      requiresExplicitUserApproval: false,
+      retentionPolicy: null,
+    };
+  }
+
+  if (
+    isDatabaseEdgeFunctionProvider(normalizedProvider) &&
+    normalizedDomain !== 'hydra_storage' &&
+    isHeavyDatabaseEdgeWorkload(
+      {
+        heavyExecution,
+        isWorkflowOrchestration,
+        estimatedDurationSeconds,
+        payloadBytes,
+        lightweightOnly,
+        allowLowResourceEdgeFallback,
+      },
+      {
+        strictLightweightOptIn:
+          normalizedDomain === 'techne_workflow' ||
+          normalizedDomain === 'hydra_sync' ||
+          normalizedDomain === 'terra_transient',
+      },
+    )
+  ) {
+    return {
+      allowed: false,
+      code: 'GRAVITY_HARD_EXCLUSION_DATABASE_EDGE_HEAVY',
+      reason: `Gravity hard exclusion: database edge function provider "${normalizedProvider}" cannot be used for heavy or general workflow execution.`,
       requiresExplicitUserApproval: false,
       retentionPolicy: null,
     };
@@ -403,22 +619,31 @@ export function evaluateGravityHardExclusions({
 }
 
 /**
- * Registers ATAX domain profiles (`ferna.furnace.v1`, `terra.burrow.v1`,
- * `neura.inference.v1`, `neura.intelligence.v1`, `hydra.storage.v1`) on top of
- * the pure `shared/gravity/` (`gravity.v1`) ProfileRegistry without modifying
- * the Gravity Engine core.
+ * Registers all canonical ATAX consumer profiles on top of the pure
+ * `shared/gravity/` (`gravity.v1`) ProfileRegistry without modifying the
+ * Gravity Engine core.
  */
 export function createAtaxGravityProfileRegistry() {
   const registry = createProfileRegistry();
+
+  const codespacesHardRule = {
+    id: 'forbid-codespaces-global',
+    code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+    reason: 'GitHub Codespaces is categorically forbidden across all ATAX compute, hosting, deployment, and workflow profiles.',
+    predicate: (resource) => isForbiddenComputeProvider(resource?.provider),
+  };
 
   registry.extend('compute.default', {
     id: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Ferna Furnace profile loaded on Gravity Engine: eligible non-repository CI, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Docker), and explicitly lightweight database edge functions, with fenced last-resort FMRL.',
+      'Ferna Furnace profile loaded on Gravity Engine: ATAX Remote, eligible non-repository CI, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Docker), and explicitly lightweight database edge functions, with fenced last-resort FMRL.',
     hardExclusions: {
-      customRules: [
+      excludedProviders: [...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS],
+      rules: [
+        codespacesHardRule,
         {
+          id: 'atax-policy-rule-1',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
           reason: 'Blocked by canonical Ferna Furnace Gravity hard exclusion (repo-host CI for general Techne compute or unfenced FMRL).',
           predicate: (resource, request) => {
@@ -438,12 +663,13 @@ export function createAtaxGravityProfileRegistry() {
           },
         },
         {
+          id: 'atax-policy-rule-2',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'Database edge function provider excluded because disallowLowResourceEdgeFallback=true.',
+          reason: 'Database edge function provider excluded for heavy workload or disallowLowResourceEdgeFallback=true.',
           predicate: (resource, request) => {
             const req = request?.requirements || {};
             const providerKey = normalizeGravityProviderKey(resource.provider);
-            return req.disallowLowResourceEdgeFallback === true && isDatabaseEdgeFunctionProvider(providerKey);
+            return isDatabaseEdgeFunctionProvider(providerKey) && isHeavyDatabaseEdgeWorkload(req, { strictLightweightOptIn: false });
           },
         },
       ],
@@ -461,17 +687,185 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.terra_burrow,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Terra Burrow profile loaded on Gravity Engine: edge/hosting platforms, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Docker), remote workers, and low-resource database edge functions (Supabase, Neon, Firebase, Turso).',
+      'Terra Burrow persistent hosting profile loaded on Gravity Engine: edge/hosting platforms (Cloudflare, Vercel, Railway, Fly, Render), dual-use cloud sandboxes, and remote hosts. Hard-excludes Codespaces and CI-only runners.',
     hardExclusions: {
-      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
-      customRules: [
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [
+        codespacesHardRule,
         {
+          id: 'terra-burrow-no-ephemeral-ci',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'Database edge function provider excluded because disallowLowResourceEdgeFallback=true.',
+          reason: 'Ephemeral CI-only resources cannot serve as persistent Terra Burrow application hosting.',
+          predicate: (resource) => resource?.specs?.executionClass === 'non_repo_ci' || resource?.specs?.executionClass === 'repo_host_ci',
+        },
+        {
+          id: 'terra-burrow-require-persistent-hosting',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Ephemeral compute resources (sandboxes, transient remote workers) cannot serve as persistent Terra Burrow full-stack hosting.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            if (req.allowEphemeralSandbox === true) return false;
+            const execClass = resource?.specs?.executionClass;
+            if (execClass === 'cloud_sandbox' && resource?.specs?.persistence === 'ephemeral') return true;
+            if (isAtaxRemoteProvider(resource?.provider) && resource?.specs?.persistence !== 'persistent') return true;
+            return false;
+          },
+        },
+        {
+          id: 'atax-policy-rule-3',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Database edge function provider excluded because disallowLowResourceEdgeFallback=true or heavy workload.',
           predicate: (resource, request) => {
             const req = request?.requirements || {};
             const providerKey = normalizeGravityProviderKey(resource.provider);
-            return req.disallowLowResourceEdgeFallback === true && isDatabaseEdgeFunctionProvider(providerKey);
+            return isDatabaseEdgeFunctionProvider(providerKey) && isHeavyDatabaseEdgeWorkload(req, { strictLightweightOptIn: false });
+          },
+        },
+      ],
+    },
+    defaultFallback: {
+      strategies: [
+        FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+        FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+      ],
+      maxAttempts: 4,
+    },
+  });
+
+  registry.extend('compute.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.terra_transient,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Terra transient CLI/backend execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and eligible transient sandboxes/VMs. Hard-excludes Codespaces, repo-hosted CI, persistent-hosting-only resources, and heavy database edge functions.',
+    hardExclusions: {
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [
+        codespacesHardRule,
+        {
+          id: 'atax-policy-rule-4',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Persistent-hosting-only resource is ineligible for transient CLI/backend execution.',
+          predicate: (resource) => resource?.specs?.persistentHostingOnly === true,
+        },
+        {
+          id: 'atax-policy-rule-5',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Database edge function provider excluded for transient CLI/backend execution unless explicitly lightweight.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            return isDatabaseEdgeFunctionProvider(providerKey) && isHeavyDatabaseEdgeWorkload(req, { strictLightweightOptIn: true });
+          },
+        },
+      ],
+    },
+    defaultFallback: {
+      strategies: [
+        FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+        FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+      ],
+      maxAttempts: 4,
+    },
+  });
+
+  registry.extend('compute.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), verified cloud sandboxes, and explicitly compatible bounded Cloudflare Workers. Hard-excludes Codespaces, repository-hosted CI, FMRL, and heavy Supabase/database Edge Functions.',
+    hardExclusions: {
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+        'fmrl',
+        'github_fmrl',
+      ],
+      rules: [
+        codespacesHardRule,
+        {
+          id: 'atax-policy-rule-6',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Repository-hosted CI is categorically forbidden for general Techne workflow compute.',
+          predicate: (resource) => isRepoHostCiProvider(resource?.provider) || resource?.specs?.executionClass === 'repo_host_ci',
+        },
+        {
+          id: 'atax-policy-rule-7',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Persistent-hosting-only resource is ineligible for Techne workflow node compute.',
+          predicate: (resource) => resource?.specs?.persistentHostingOnly === true,
+        },
+        {
+          id: 'atax-policy-rule-8',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Supabase / database Edge Functions must not be used for general or heavy Techne workflow execution.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            return isDatabaseEdgeFunctionProvider(providerKey) && isHeavyDatabaseEdgeWorkload(req, { strictLightweightOptIn: true });
+          },
+        },
+        {
+          id: 'atax-policy-rule-9',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Cloudflare Worker replica is only eligible for explicitly compatible bounded workflow nodes.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            if (providerKey !== 'cloudflare_workers' && providerKey !== 'cloudflare' && providerKey !== 'atax_deployment') {
+              return false;
+            }
+            if (req.heavyExecution === true) return true;
+            if (typeof req.estimatedDurationSeconds === 'number' && req.estimatedDurationSeconds > 25) return true;
+            if (req.requireShellOrRepoCheckout === true) return true;
+            return false;
+          },
+        },
+      ],
+    },
+    defaultFallback: {
+      strategies: [
+        FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+        FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+      ],
+      maxAttempts: 4,
+    },
+  });
+
+  registry.extend('compute.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.hydra_sync,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Hydra synchronization and integrity compute profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and eligible transient compute. Hard-excludes Codespaces, repo-hosted CI, FMRL, persistent-hosting-only, and heavy database edge functions.',
+    hardExclusions: {
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+        'fmrl',
+        'github_fmrl',
+      ],
+      rules: [
+        codespacesHardRule,
+        {
+          id: 'atax-policy-rule-10',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Persistent-hosting-only resource is ineligible for Hydra synchronization workloads.',
+          predicate: (resource) => resource?.specs?.persistentHostingOnly === true,
+        },
+        {
+          id: 'atax-policy-rule-11',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Database edge functions cannot execute Hydra synchronization or integrity verification jobs.',
+          predicate: (resource, request) => {
+            const req = request?.requirements || {};
+            const providerKey = normalizeGravityProviderKey(resource.provider);
+            return isDatabaseEdgeFunctionProvider(providerKey) && isHeavyDatabaseEdgeWorkload(req, { strictLightweightOptIn: true });
           },
         },
       ],
@@ -491,7 +885,11 @@ export function createAtaxGravityProfileRegistry() {
     description:
       'Neura AI Inference profile loaded on Gravity Engine: routes LLM inference across configured AI providers with health, quota, cost, and latency scoring.',
     hardExclusions: {
-      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [codespacesHardRule],
     },
   });
 
@@ -501,7 +899,11 @@ export function createAtaxGravityProfileRegistry() {
     description:
       'Neura Intelligence Spec profile loaded on Gravity Engine: enforces minimum intelligence thresholds and multi-dimensional reasoning/coding/planning floors.',
     hardExclusions: {
-      excludedProviders: [...GRAVITY_REPO_HOST_CI_PROVIDERS],
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [codespacesHardRule],
     },
   });
 
@@ -509,15 +911,17 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Hydra Storage profile loaded on Gravity Engine: durable git/bucket/database/physical storage routing with CI/ephemeral/FMRL providers hard-excluded.',
+      'Hydra Storage profile loaded on Gravity Engine: durable git/bucket/database/physical storage routing with CI/ephemeral/FMRL/Codespaces providers hard-excluded.',
     hardExclusions: {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
         'fmrl',
         'fmrl_disposable_workspace',
         'cloud_shell',
         'ephemeral_ci',
       ],
+      rules: [codespacesHardRule],
     },
   });
 
@@ -526,7 +930,8 @@ export function createAtaxGravityProfileRegistry() {
 
 /**
  * Instantiates the pure `shared/gravity/` engine pre-loaded with all ATAX
- * domain profiles (Ferna, Terra, Neura AI Inference, Neura Intelligence, Hydra).
+ * consumer profiles (Ferna, Terra Burrow, Terra Transient, Techne Workflow,
+ * Hydra Sync, Hydra Storage, Neura AI Inference, Neura Intelligence).
  */
 export function createAtaxGravityEngine(options = {}) {
   const profiles = options.profiles ?? createAtaxGravityProfileRegistry();
