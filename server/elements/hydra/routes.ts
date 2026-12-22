@@ -29,6 +29,7 @@ import { sameOriginRequest } from '../../settingsControlPlane.ts';
 export interface HydraRouteAuthResult {
   authenticated: boolean;
   ownerSubject?: string;
+  authMethod?: 'cookie' | 'bearer' | 'internal';
 }
 
 export interface HydraConnectedStorageAccount {
@@ -172,7 +173,13 @@ export async function dispatchHydraRequest(
   const owner = auth.authenticated && auth.ownerSubject ? auth.ownerSubject : 'atax-operator';
 
   if (MUTATING_METHODS.has(method)) {
-    if (!sameOriginRequest(request)) {
+    const authHeader = String(request.headers.get('authorization') || '').trim();
+    const isBearerAuthenticated =
+      auth.authenticated &&
+      (auth.authMethod === 'bearer' ||
+        auth.authMethod === 'internal' ||
+        /^bearer\s+\S+/i.test(authHeader));
+    if (!isBearerAuthenticated && !sameOriginRequest(request)) {
       return safeResponse(403, {
         error: 'Cross-origin mutating Hydra request rejected.',
         code: 'CSRF_REJECTED',
