@@ -9,6 +9,9 @@
  */
 import {
   selectBestAccountForCapability,
+  classifyGravityFailure,
+  recordGravityAccountOutcome,
+  defaultGravityFailoverState,
 } from './gravity-router.mjs';
 
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
@@ -410,9 +413,9 @@ export function selectRotatedAccount(
   accounts = [],
   capability,
   request = {},
-  { state = defaultAccountRotatorState, nowMs = Date.now() } = {},
+  { state = defaultAccountRotatorState, gravityFailoverState = defaultGravityFailoverState, nowMs = Date.now() } = {},
 ) {
-  let effectiveRequest = { ...request };
+  let effectiveRequest = { ...request, gravityFailoverState };
   let affinityHit = null;
 
   if (!effectiveRequest.explicitAccount && effectiveRequest.resourceKey && effectiveRequest.provider) {
@@ -470,10 +473,11 @@ export async function executeWithAccountRotation({
   resolveCredential,
   invokeFn,
   state = defaultAccountRotatorState,
+  gravityFailoverState = defaultGravityFailoverState,
   nowMs = Date.now(),
   maxAttempts = 4,
 } = {}) {
-  const plan = selectRotatedAccount(accounts, capability, request, { state, nowMs });
+  const plan = selectRotatedAccount(accounts, capability, request, { state, gravityFailoverState, nowMs });
   if (!plan.selected || plan.failoverChain.length === 0) {
     return {
       ok: false,
@@ -504,7 +508,13 @@ export async function executeWithAccountRotation({
         error: msg,
         nowMs,
       });
-      attempts.push({ provider: candidate.provider, alias: candidate.alias, ok: false, statusCode: 401, error: msg });
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
+        ok: false,
+        statusCode: 401,
+        error: msg,
+        nowMs,
+      });
+      attempts.push({ provider: candidate.provider, alias: candidate.alias, ok: false, statusCode: 401, error: msg, failureCategory: 'auth_failed' });
       lastError = msg;
       continue;
     }
@@ -518,6 +528,11 @@ export async function executeWithAccountRotation({
         statusCode,
         tokensConsumed: response?.tokensConsumed || 0,
         requestsConsumed: response?.requestsConsumed || 1,
+        nowMs,
+      });
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
+        ok: true,
+        statusCode,
         nowMs,
       });
       const unitsConsumed =
@@ -557,10 +572,18 @@ export async function executeWithAccountRotation({
     } catch (err) {
       const statusCode = typeof err?.status === 'number' ? err.status : typeof err?.statusCode === 'number' ? err.statusCode : 503;
       const msg = err instanceof Error ? err.message : String(err || 'Provider execution failed');
+      const classification = classifyGravityFailure({ statusCode, error: msg, headers: err?.headers || null });
       harvestProviderResponseHeaders(state, candidate.provider, candidate.alias, {
         headers: err?.headers || null,
         statusCode,
         error: msg,
+        nowMs,
+      });
+      recordGravityAccountOutcome(gravityFailoverState, candidate.provider, candidate.alias, {
+        ok: false,
+        statusCode,
+        error: msg,
+        headers: err?.headers || null,
         nowMs,
       });
       attempts.push({
@@ -569,8 +592,10 @@ export async function executeWithAccountRotation({
         ok: false,
         statusCode,
         error: msg,
+        failureCategory: classification.category,
       });
       lastError = msg;
+      if (!classification.shouldFailover) break;
     } finally {
       releaseAccountLease(state, candidate.provider, candidate.alias);
     }
