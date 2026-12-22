@@ -1,0 +1,51 @@
+name: Sync Lockfile (AI Studio Guard)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'bun.lock'
+      - 'bun.lockb'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-lockfile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync-lockfile:
+    if: "!contains(github.event.head_commit.message, '[skip-lock-sync]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Remove stray Bun lockfiles and sync package-lock.json
+        run: |
+          rm -f bun.lock bun.lockb
+          npm install --package-lock-only --no-audit --no-fund --ignore-scripts
+
+      - name: Commit updated lockfile if drifted
+        run: |
+          git config user.name "atax-lockfile-bot"
+          git config user.email "atax-lockfile-bot@users.noreply.github.com"
+          git add -A package-lock.json
+          git rm --ignore-unmatch -f bun.lock bun.lockb || true
+          if git diff --cached --quiet; then
+            echo "Lockfile is already in sync with package.json."
+            exit 0
+          fi
+          git commit -m "chore: auto-sync package-lock.json with package.json [skip-lock-sync]"
+          git push origin HEAD:main
