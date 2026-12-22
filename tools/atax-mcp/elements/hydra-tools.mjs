@@ -1969,6 +1969,7 @@ async function hydraSync(args, db, principal, rawCtx) {
         DRIVE_ID: drive.drive_id,
         GITHUB_ACCOUNT: String(args?.github_account || 'DINILMUSICK').toUpperCase(),
         GITLAB_ACCOUNT: String(args?.gitlab_account || 'TODADJP').toUpperCase(),
+        B2_BUCKET: String(args?.b2_bucket || 'atax-github-backups'),
         TARGET_REPOSITORY: String(args?.mirror_repository || ''),
         MAX_REPOS: Math.max(1, Math.min(200, Number(args?.max_repos_per_shard || 50))),
       },
