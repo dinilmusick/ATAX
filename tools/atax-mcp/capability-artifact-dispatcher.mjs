@@ -471,13 +471,14 @@ export async function dispatchCapabilityArtifactToCi({
       parameters: variables,
       inputs: variables,
     },
+    resolveCredential: credentialLookup,
     credentialLookup,
     fetcher,
     nowMs,
   });
 
   return {
-    ok: Boolean(dispatchResult?.dispatched),
+    ok: Boolean(dispatchResult?.ok || dispatchResult?.dispatched),
     orchestrator_mode: 'thin_worker_external_ci',
     forbid_github_ci: artifactForbidsGitHub,
     artifact: {
