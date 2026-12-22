@@ -1236,6 +1236,73 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       return command;
     },
 
+    async recordNativeAppLaunchResult(workerId, launchId, result = {}, { actor = 'worker' } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanLaunchId = String(launchId || '').trim().slice(0, 120);
+      if (!cleanLaunchId) {
+        throw Object.assign(new Error('launchId is required'), { status: 400 });
+      }
+      if (!mem.nativeLaunchResults) {
+        mem.nativeLaunchResults = new Map();
+      }
+      const statusRaw = result?.status ? String(result.status).trim().slice(0, 40) : '';
+      const ok =
+        result?.ok !== undefined
+          ? Boolean(result.ok)
+          : !['failed', 'error', 'rejected', 'denied'].includes(statusRaw.toLowerCase());
+      const entry = {
+        launchId: cleanLaunchId,
+        workerId,
+        appId: result?.appId ? String(result.appId).trim().slice(0, 120) : null,
+        bundleId: result?.bundleId ? String(result.bundleId).trim().slice(0, 160) : null,
+        name: result?.name ? String(result.name).trim().slice(0, 160) : null,
+        status: statusRaw || (ok ? 'launched' : 'failed'),
+        ok,
+        pid: typeof result?.pid === 'number' && Number.isFinite(result.pid) ? result.pid : null,
+        exitCode: typeof result?.exitCode === 'number' && Number.isFinite(result.exitCode) ? result.exitCode : null,
+        error: result?.error ? String(result.error).slice(0, 500) : null,
+        reportedAt: result?.reportedAt ? String(result.reportedAt).slice(0, 64) : nowIso(),
+      };
+      const existing = (mem.nativeLaunchResults.get(workerId) || []).filter((r) => r?.launchId !== cleanLaunchId);
+      existing.push(entry);
+      mem.nativeLaunchResults.set(workerId, existing.slice(-30));
+
+      emitEvent(mem, {
+        table: 'atax_remote_native_launch_result',
+        eventType: 'INSERT',
+        record: entry,
+        commitTimestamp: entry.reportedAt,
+      });
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: 'remote_native_app_launch_result',
+        targetType: 'native_app',
+        targetId: entry.appId || cleanLaunchId,
+        outcome: entry.ok ? 'succeeded' : 'failed',
+        details: {
+          launchId: cleanLaunchId,
+          bundleId: entry.bundleId,
+          status: entry.status,
+          error: entry.error,
+        },
+      });
+
+      return entry;
+    },
+
+    async listNativeAppLaunchResults(workerId, { limit = 20 } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cap = Math.max(1, Math.min(50, Number(limit) || 20));
+      const list = mem.nativeLaunchResults?.get(workerId) || [];
+      return list.slice(-cap);
+    },
+
     // -------------------------------------------------------------------------
     // Android APK App Installation Dispatch (user confirms via Android OS prompt)
     // -------------------------------------------------------------------------
