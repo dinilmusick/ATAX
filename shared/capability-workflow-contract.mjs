@@ -178,6 +178,10 @@ export const WORKFLOW_TARGET_CLASSES = Object.freeze([
   'remote_device',
   'atax_deployment',
   'cloud_remote',
+  'non_repo_ci',
+  'cloud_sandbox',
+  'cloudflare_worker',
+  'persistent_hosting',
 ]);
 
 export const MAX_WORKFLOW_NODES = 64;
