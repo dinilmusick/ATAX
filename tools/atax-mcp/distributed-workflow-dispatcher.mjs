@@ -484,6 +484,306 @@ export function createWorkflowDispatchStore() {
       }
       return count;
     },
+
+    async claimDispatchForConsumer(
+      db,
+      { consumerId, targetClasses = null, dispatchId = null, leaseSeconds = DEFAULT_LEASE_SECONDS, nowMs = Date.now() }
+    ) {
+      if (!consumerId) throw new Error('consumerId is required to claim a dispatch.');
+      const clampedLease = Math.min(900, Math.max(10, Math.floor(Number(leaseSeconds) || DEFAULT_LEASE_SECONDS)));
+      const allowedClasses = Array.isArray(targetClasses) && targetClasses.length > 0
+        ? targetClasses.map((c) => String(c).trim()).filter(Boolean)
+        : null;
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_claim_for_consumer_v1', {
+        consumer_id_in: consumerId,
+        target_classes_in: allowedClasses,
+        dispatch_id_in: dispatchId,
+        lease_seconds_in: clampedLease,
+      });
+      if (rpcRes.supported) {
+        if (!rpcRes.value) return null;
+        const norm = normalizeDbDispatchRow(rpcRes.value);
+        byDispatchId.set(norm.dispatchId, cloneJson(norm));
+        emit({ type: 'dispatch.claimed', dispatch: cloneJson(norm) });
+        return norm;
+      }
+
+      const matchesConsumer = (d) =>
+        d.status === 'pending' &&
+        !d.cancelRequested &&
+        (!d.targetWorkerId || d.targetWorkerId === consumerId) &&
+        (!allowedClasses || allowedClasses.includes(d.targetClass));
+
+      let candidate = null;
+      if (dispatchId) {
+        const d = byDispatchId.get(dispatchId);
+        if (d && matchesConsumer(d)) candidate = d;
+      } else {
+        const pending = Array.from(byDispatchId.values())
+          .filter(matchesConsumer)
+          .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+        candidate = pending[0] || null;
+      }
+      if (!candidate) return null;
+
+      const nowIso = new Date(nowMs).toISOString();
+      candidate.status = 'accepted';
+      candidate.targetWorkerId = consumerId;
+      candidate.fencingToken = Number(candidate.fencingToken || 1) + 1;
+      candidate.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+      candidate.acceptedAt = candidate.acceptedAt || nowIso;
+      candidate.heartbeatAt = nowIso;
+      candidate.updatedAt = nowIso;
+      if (isObj(candidate.envelope)) {
+        candidate.envelope.fenceToken = candidate.fencingToken;
+      }
+      emit({ type: 'dispatch.claimed', dispatch: cloneJson(candidate) });
+      return cloneJson(candidate);
+    },
+
+    async enqueueOutboxEvent(db, eventRef, { nowMs = Date.now() } = {}) {
+      const normalized = createOutboxEventRef({ ...eventRef, nowMs });
+      const existingId = outboxIdByIdempotencyKey.get(normalized.idempotencyKey);
+      if (existingId && outboxByEventId.has(existingId)) {
+        return { enqueued: false, duplicate: true, event: cloneJson(outboxByEventId.get(existingId)) };
+      }
+      outboxByEventId.set(normalized.eventId, cloneJson(normalized));
+      outboxIdByIdempotencyKey.set(normalized.idempotencyKey, normalized.eventId);
+      emit({ type: 'outbox.enqueued', event: cloneJson(normalized) });
+      return { enqueued: true, duplicate: false, event: cloneJson(normalized) };
+    },
+
+    async pollOutboxEvents(
+      db,
+      { consumerId, targetClasses = null, limit = 10, leaseSeconds = 30, nowMs = Date.now() } = {}
+    ) {
+      if (!consumerId) throw new Error('consumerId is required to poll outbox events.');
+      const allowedClasses = Array.isArray(targetClasses) && targetClasses.length > 0
+        ? targetClasses.map((c) => String(c).trim()).filter(Boolean)
+        : null;
+      const clampedLimit = Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)));
+      const clampedLease = Math.min(300, Math.max(5, Math.floor(Number(leaseSeconds) || 30)));
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_outbox_poll_v1', {
+        consumer_id_in: consumerId,
+        target_classes_in: allowedClasses,
+        limit_in: clampedLimit,
+        lease_seconds_in: clampedLease,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        return rpcRes.value.map((r) => ({
+          eventId: r.eventId || r.event_id,
+          ownerId: r.ownerId || r.owner_subject,
+          eventType: r.eventType || r.event_type,
+          workflowId: r.workflowId || r.workflow_id,
+          runId: r.runId || r.run_id,
+          dispatchId: r.dispatchId ?? r.dispatch_id ?? null,
+          nodeId: r.nodeId ?? r.node_id ?? null,
+          targetClass: r.targetClass ?? r.target_class ?? null,
+          gravityProfileId: r.gravityProfileId ?? r.gravity_profile_id ?? null,
+          correlationId: r.correlationId ?? r.correlation_id ?? null,
+          idempotencyKey: r.idempotencyKey || r.idempotency_key,
+          status: r.status || 'claimed',
+          claimedBy: r.claimedBy ?? r.claimed_by ?? consumerId,
+          leaseExpiresAt: r.leaseExpiresAt ?? r.lease_expires_at ?? null,
+          deliveryAttempts: Number(r.deliveryAttempts ?? r.delivery_attempts ?? 1),
+          createdAt: r.createdAt || r.created_at,
+          processedAt: r.processedAt ?? r.processed_at ?? null,
+        }));
+      }
+
+      const claimed = [];
+      const candidates = Array.from(outboxByEventId.values())
+        .filter((e) => {
+          const leaseExpired =
+            e.status === 'claimed' &&
+            e.leaseExpiresAt &&
+            Number.isFinite(Date.parse(e.leaseExpiresAt)) &&
+            Date.parse(e.leaseExpiresAt) <= nowMs;
+          const eligibleState = e.status === 'pending' || leaseExpired;
+          const classMatch = !allowedClasses || !e.targetClass || allowedClasses.includes(e.targetClass);
+          return eligibleState && classMatch;
+        })
+        .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
+        .slice(0, clampedLimit);
+
+      for (const evt of candidates) {
+        evt.status = 'claimed';
+        evt.claimedBy = consumerId;
+        evt.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+        evt.deliveryAttempts = Number(evt.deliveryAttempts || 0) + 1;
+        claimed.push(cloneJson(evt));
+      }
+      return claimed;
+    },
+
+    async ackOutboxEvent(db, { consumerId, eventId, nowMs = Date.now() }) {
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_outbox_ack_v1', {
+        consumer_id_in: consumerId,
+        event_id_in: eventId,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        return rpcRes.value;
+      }
+      const evt = outboxByEventId.get(eventId);
+      if (!evt) return { acked: false, eventId };
+      if (evt.claimedBy && evt.claimedBy !== consumerId) return { acked: false, eventId };
+      evt.status = 'processed';
+      evt.processedAt = new Date(nowMs).toISOString();
+      return { acked: true, eventId, status: evt.status };
+    },
+
+    async listOutboxEventsForRun(db, { ownerId, runId }) {
+      const out = [];
+      for (const e of outboxByEventId.values()) {
+        if ((!ownerId || e.ownerId === ownerId) && e.runId === runId) {
+          out.push(cloneJson(e));
+        }
+      }
+      out.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+      return out;
+    },
+
+    async admitRunAtomically(
+      db,
+      {
+        ownerId,
+        runId,
+        workflowId,
+        workflowRevision = 1,
+        definitionSnapshot = {},
+        correlationId = null,
+        idempotencyKey = null,
+        inputsSnapshot = {},
+        budgets = {},
+        dispatches = [],
+        outboxEvents = [],
+        expiresAt = null,
+        executionMode = 'event_driven',
+        status = 'admitted',
+        nowMs = Date.now(),
+      }
+    ) {
+      if (!ownerId || !runId || !workflowId) {
+        throw new Error('ownerId, runId, and workflowId are required for atomic workflow admission.');
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_admit_v1', {
+        owner_subject_in: ownerId,
+        payload: {
+          runId,
+          workflowId,
+          workflowRevision,
+          definitionSnapshot,
+          correlationId,
+          idempotencyKey,
+          inputsSnapshot,
+          budgets,
+          dispatches,
+          outboxEvents,
+          expiresAt,
+          executionMode,
+          status,
+        },
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        // Mirror created dispatches & outbox refs into local cache for immediate inspection
+        for (const d of dispatches) {
+          const norm = normalizeDbDispatchRow({ ...d, ownerId, workflowId, runId });
+          if (norm) {
+            byDispatchId.set(norm.dispatchId, cloneJson(norm));
+            idByIdempotencyKey.set(norm.idempotencyKey, norm.dispatchId);
+          }
+        }
+        for (const e of outboxEvents) {
+          const normEvt = createOutboxEventRef({ ...e, ownerId, workflowId, runId, correlationId, nowMs });
+          outboxByEventId.set(normEvt.eventId, cloneJson(normEvt));
+          outboxIdByIdempotencyKey.set(normEvt.idempotencyKey, normEvt.eventId);
+        }
+        return rpcRes.value;
+      }
+
+      // Transactional in-memory fallback with idempotent admission
+      const idemScopeKey = idempotencyKey ? `${ownerId}:${workflowId}:${idempotencyKey}` : null;
+      if (idemScopeKey && admittedRunIdByIdempotencyKey.has(idemScopeKey)) {
+        const existingRunId = admittedRunIdByIdempotencyKey.get(idemScopeKey);
+        const existing = admittedRunsById.get(existingRunId);
+        if (existing) {
+          return {
+            admitted: true,
+            idempotentReplay: true,
+            runId: existing.runId,
+            workflowId: existing.workflowId,
+            workflowRevision: existing.workflowRevision,
+            correlationId: existing.correlationId,
+            idempotencyKey: existing.idempotencyKey,
+            status: existing.status,
+            admittedAt: existing.admittedAt,
+          };
+        }
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      const admittedRecord = {
+        runId,
+        workflowId,
+        workflowRevision,
+        ownerId,
+        definitionSnapshot: cloneJson(definitionSnapshot),
+        correlationId,
+        idempotencyKey,
+        inputsSnapshot: cloneJson(inputsSnapshot),
+        budgets: cloneJson(budgets),
+        executionMode,
+        status,
+        expiresAt,
+        admittedAt: nowIso,
+      };
+      admittedRunsById.set(runId, admittedRecord);
+      if (idemScopeKey) admittedRunIdByIdempotencyKey.set(idemScopeKey, runId);
+
+      const createdDispatches = [];
+      for (const d of dispatches) {
+        const created = await this.createDispatch(
+          null,
+          { ...d, ownerId, workflowId, runId },
+          { nowMs }
+        );
+        createdDispatches.push(created);
+      }
+
+      const createdEvents = [];
+      for (const e of outboxEvents) {
+        const res = await this.enqueueOutboxEvent(
+          null,
+          { ...e, ownerId, workflowId, runId, correlationId },
+          { nowMs }
+        );
+        createdEvents.push(res.event);
+      }
+
+      return {
+        admitted: true,
+        idempotentReplay: false,
+        runId,
+        workflowId,
+        workflowRevision,
+        correlationId,
+        idempotencyKey,
+        status,
+        dispatchesCreated: createdDispatches.length,
+        outboxEventsCreated: createdEvents.length,
+        admittedAt: nowIso,
+      };
+    },
+
+    getAdmittedRun(ownerId, runId) {
+      const rec = admittedRunsById.get(runId) || null;
+      if (!rec) return null;
+      if (ownerId && rec.ownerId !== ownerId) return null;
+      return cloneJson(rec);
+    },
   };
 }
 
