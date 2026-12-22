@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   GRAVITY_CLOUD_SANDBOX_PROVIDERS,
+  GRAVITY_DOMAIN_PROFILES,
   GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
   GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS,
   GRAVITY_REPO_HOST_CI_PROVIDERS,
@@ -18,6 +19,8 @@ test('Codespaces are categorically excluded from every Gravity compute/hosting p
   }
   assert.deepEqual([...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS], ['codespaces', 'github_codespaces']);
   assert.equal(GRAVITY_CLOUD_SANDBOX_PROVIDERS.includes('codespaces'), false);
+  assert.equal(GRAVITY_DOMAIN_PROFILES.terra_burrow.excludedProviders.includes('codespaces'), true);
+  assert.equal(GRAVITY_DOMAIN_PROFILES.terra_burrow.excludedProviders.includes('github_codespaces'), true);
 });
 
 test('non-repository CI is not mislabeled as repository-hosted CI', () => {

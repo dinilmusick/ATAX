@@ -203,7 +203,10 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     cloudSandboxProviders: Object.freeze(['daytona', 'e2b', 'snapdeploy', 'docker']),
     databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
     lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
-    excludedProviders: GRAVITY_REPO_HOST_CI_PROVIDERS,
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
   neura_inference: Object.freeze({
