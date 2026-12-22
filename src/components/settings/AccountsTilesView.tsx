@@ -205,6 +205,10 @@ export function AccountsTilesView({
           items={orderedAccounts}
           onReorder={setTileOrder}
           ariaLabel="Created account tiles"
+          constellationForItem={(item) => {
+            const provider = PROVIDER_CATALOG.find((entry) => entry.id === item.accountRecord.provider);
+            return { id: item.accountRecord.provider, label: provider?.label || item.accountRecord.provider };
+          }}
           gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
           renderTile={(item) => {
             const acct = item.accountRecord;
