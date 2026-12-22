@@ -37,8 +37,8 @@ function resolveGithub(ctx, principal, account) {
 }
 
 const CODESPACES_ENDPOINT_TESTING_PATTERNS = [
-  /\bendpoint\s*parity\b/i,
-  /\bparity\s*test/i,
+  /\bendpoint[-_\s]+parity\b/i,
+  /\bparity[-_\s]+test/i,
   /\b(?:curl|wget|httpie|xh)\b[^\n]*https?:\/\//i,
   /\bfetch\s*\(\s*['"`]https?:\/\//i,
   /https?:\/\/[^\s'"]+\.(?:workers\.dev|vercel\.app|onrender\.com|fly\.dev|pages\.dev|netlify\.app|railway\.app)/i,
