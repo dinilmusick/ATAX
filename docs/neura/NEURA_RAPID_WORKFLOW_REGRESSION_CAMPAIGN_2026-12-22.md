@@ -129,3 +129,47 @@ Use the existing Neura and Techne implementation; do not create a parallel provi
 ## Verification boundary
 
 These are live ATAX MCP tests and repository-source inspections. The new PR's local Node test suite has not yet been executed in this session. The completing agent must run the focused tests and the repository test command in an authorized agent runtime, then repeat the live acceptance campaign after fixes.
+
+
+---
+
+## Post-Fix Resolution, Extended Verification & Live Acceptance Addendum (2026-12-22)
+
+### Root Causes Fixed (Bugs N1–N6)
+
+1. **Bug N1 (`delegated_prompt` drops upstream workflow context)** — Fixed in `tools/atax-mcp/neura-workflow-adapters.mjs` and `tools/atax-mcp/context-service.mjs`.
+   - `executeNeuraIntelligenceNode` (`delegated_prompt`) now collects and normalizes incoming `contextInputs`, `context`, `brainContext`, and `input` via `normalizeCrossModuleContextInput` and forwards `upstream_context` into `executeDelegatedPrompt`.
+   - `executeDelegatedPrompt` embeds bounded, secret-redacted `upstream_workflow_context` inside `<retrieved_atax_context>` (preserving the `<untrusted_user_prompt>` prompt-injection boundary and reserving budget so verbose Brain context cannot truncate upstream workflow context).
+2. **Bug N2 (Fan-in silently overwrites upstream payloads)** — Fixed in `tools/atax-mcp/capability-workflow-service.mjs` and `shared/capability-workflow-contract.mjs`.
+   - Exported `FAN_IN_COLLECTION_TARGET_FIELDS` (`context`, `contextInputs`, `inputs`, `input`, `items`, `sources`, `results`, `outputs`, `messages`, `evidence`, `artifacts`, `workerOutputs`, `fanIn`).
+   - `validateWorkflowDefinition` now rejects ambiguous duplicate edges targeting the same scalar field unless the field is a collection target or explicitly opts in via `mergeStrategy: "array"` or `fanInMode: "collect"`.
+   - `buildNodeInput` deterministically aggregates multi-edge fan-in payloads into a bounded array (max 64) of `{ sourceNodeId, edgeId, sourceField, value }` objects in edge-declaration order, accurately surfaced in `atax_workflow_debug`.
+3. **Bug N3 (Readiness persistence across independent workflows)** — Fixed in `tools/atax-mcp/model-readiness.mjs`.
+   - Root cause: Cloudflare Worker `loadMcpRuntimeConfig` intentionally excludes `ATAX_SUPABASE_URL` / `ATAX_SUPABASE_SECRET_KEY`, causing `getSupabaseRestConfig(env)` to return `null` while `db.rpc` succeeded for account snapshots (`accountSnapshotsUpdated: 1`, `updatedRows: 0`, yet `persistence.ok` falsely returned `true`).
+   - Added canonical RPC fallback using existing allowlisted RPCs `atax_intelligence_model_catalog_v2` (read) and `atax_intelligence_model_catalog_live_sync_v2` with `probed_providers_in: []` (write).
+   - Added explicit `persistence.durable`, `persistence.scope` (`durable_supabase` vs `request_only`), and `persistence.channel` (`supabase_rest` | `supabase_rpc` | `none`), and ensured `persistence.ok` is `false` when catalog rows fail to persist.
+4. **Bug N4 (Incomplete failure diagnostics)** — Fixed in `tools/atax-mcp/inference-tools.mjs`, `tools/atax-mcp/neura-workflow-adapters.mjs`, and `tools/atax-mcp/capability-workflow-service.mjs`.
+   - `callInferenceProvider` now attaches `providerId`, `alias`, `model`, `httpStatus`, and `providerErrorCode` (including Cloudflare `data.errors[0].code`) to provider errors; `executeWeightedInference` attaches `failoverChain` to exhausted `lastError`.
+   - Node execution catch blocks preserve redacted `failure`, `errorCode`, `errorDetails`, and `failoverChain` on the node trace, and `debugWorkflowRun` populates `neuraDiagnostics` (`selectedProvider`, `accountAlias`, `modelId`, `httpStatus`, `errorCode`, `failureStage`, `retryable`, `failoverChain`, `failure`) even when `outPayload` is `null`.
+5. **Finding N5 (`list_models` filter semantics)** — Fixed in `tools/atax-mcp/neura-workflow-adapters.mjs`.
+   - `list_models` now enforces `providerId` / `providerIds` and `alias` / `accountAlias` filters (including account-specific readiness when combined with `onlyVerifiedReady: true`) and reports `filtersApplied`.
+6. **Finding N6 (Catalogue visibility vs account entitlement)** — Fixed in `tools/atax-mcp/model-readiness.mjs` and `tools/atax-mcp/inference-tools.mjs`.
+   - Added `'entitlement_denied'` to `READINESS_STATUSES`; `classifyProviderFailure` classifies Cloudflare error `5035` / Workers Free plan restrictions as `readinessStatus: 'entitlement_denied'`, `code: 'ENTITLEMENT_DENIED'`, `entitlementDenied: true`, `retryable: false`, `providerErrorCode: 5035`.
+
+### Local Automated Verification (Branch `test/neura-rapid-workflow-regression-foundation`)
+
+- `NODE_OPTIONS=--experimental-global-webcrypto node --test tools/atax-mcp/neura-rapid-workflow-delegation.test.mjs`: **18/18 passed** (0 failed).
+- `NODE_OPTIONS=--experimental-global-webcrypto node --test tools/atax-mcp/*.test.mjs`: **803/803 passed** across all 94 MCP test files (0 failed).
+
+### Controlled Live Acceptance Workflows (`includePaid: false`)
+
+Note: Live workflows executed against the deployed Cloudflare Worker (serving `main` prior to merging PR #2051); post-fix N1–N6 behavior is verified in the local branch suite above and will take effect in production once PR #2051 is merged and deployed.
+
+- **Probe → Policy Model Rank → Small-Model Coder → Second-Model Reviewer (`w_fR6H45RGiyb3` / `r_nNtuCFE1R2R7`)**:
+  - `probe_google` (`google:R1`, `verify_readiness`): 50 models discovered, 30 chat-capable, 4 verified ready (`gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`, `gemini-3.5-flash-lite`, `gemini-flash-lite-latest`).
+  - `select_small_model` (`neura_model_rank`, `selectionMode: "policy"`): selected `google/gemini-3-flash-preview` on `google:R1` (`routingScore: 100.02`, `suitabilityFit: 1`).
+  - `coder_small_model` (`neura_llm_inference`, `selectionMode: "upstream_selection"`): executed on `google:R1` / `gemini-3-flash-preview` (HTTP 200).
+  - `reviewer_second_model` (`google:R2` / `gemini-2.5-flash-lite`, HTTP 200): inspected actual upstream output across edge `e_coder_reviewer`.
+- **Multi-Provider + Multi-Model + Multi-Alias Delegated Coding & Dual Review (`w_89mKb96JLZbz` / `r_6U60rCOda-bU`)**:
+  - `coder_google_r1` (`google:R1` / `gemini-2.5-flash-lite`, HTTP 200, 1498ms): generated pure JS `parsePositiveInt(value, fallback = 1)` as JSON.
+  - Fan-out to `reviewer_google_r2` (`google:R2` / `gemini-3.5-flash-lite`, HTTP 200, 4542ms, verdict `APPROVED`) and `reviewer_groq_default` (`groq:SUNILGOVINDA` / `openai/gpt-oss-120b`, HTTP 200, 837ms), both inspecting the actual transferred `parsePositiveInt` implementation via `atax_workflow_debug`.
