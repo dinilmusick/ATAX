@@ -296,3 +296,45 @@ test('Terra manages persistent Techne Burrow lifecycle and blocks accidental del
   assert.equal(healthRes?.status, 200);
   assert.equal((healthRes?.body as any).action, 'health_check');
 });
+
+test('TerraService health_check binds globalThis.fetch safely for Cloudflare Workers (no Illegal invocation)', async () => {
+  const originalFetch = globalThis.fetch;
+  let calledUrl = '';
+  globalThis.fetch = (async function (this: unknown, input: RequestInfo | URL) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Illegal invocation: function called with incorrect 'this' reference");
+    }
+    calledUrl = String(input);
+    return new Response(JSON.stringify({ status: 'ok' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    const service = new TerraService({ repo: new InMemoryTerraRepository(), env: {} });
+    const runtime = { service };
+    const createRes = await dispatchTerraRequest(
+      new Request('https://atax.local/api/terra/burrows', {
+        method: 'POST',
+        headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Worker Fetch Test', appUrl: 'https://worker-test.example.dev' }),
+      }),
+      runtime
+    );
+    assert.equal(createRes?.status, 201);
+    const burrowId = (createRes?.body as any).burrow.id;
+    const healthRes = await dispatchTerraRequest(
+      new Request(`https://atax.local/api/terra/burrows/${burrowId}/actions`, {
+        method: 'POST',
+        headers: { Origin: 'https://atax.local', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'health_check' }),
+      }),
+      runtime
+    );
+    assert.equal(healthRes?.status, 200);
+    assert.equal((healthRes?.body as any).burrow?.healthStatus, 'healthy');
+    assert.equal(calledUrl, 'https://worker-test.example.dev');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

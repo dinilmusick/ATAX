@@ -463,7 +463,10 @@ export class TerraService {
     this.repo = deps.repo;
     this.env = deps.env || {};
     this.customAccountsLoader = deps.listConsolidatedAccounts;
-    this.fetcher = deps.fetcher || globalThis.fetch;
+    this.fetcher =
+      deps.fetcher && deps.fetcher !== globalThis.fetch
+        ? deps.fetcher
+        : (input, init) => globalThis.fetch(input, init);
   }
 
   async listConsolidatedAccounts(): Promise<TerraAccountCandidate[]> {
