@@ -4,7 +4,9 @@ import {
   createDistributedWorkflowDispatcher,
   createWorkflowDispatchStore,
   decomposeWorkflowGraph,
+  coalesceWorkflowChunks,
   coalesceRemoteWorkflowChunks,
+  classifyNodeComputeDestination,
 } from './distributed-workflow-dispatcher.mjs';
 import { tryExecuteFullRemoteChunk } from './remote-workflow-chunks.mjs';
 import { createExecutionReceipt } from '../../shared/distributed-workflow-contract.mjs';
@@ -110,4 +112,95 @@ test('tryExecuteFullRemoteChunk awaits single remote chunk dispatch and returns 
   assert.deepEqual(out.distributed.coalescedNodes, ['n1', 'n2', 'n3']);
   assert.deepEqual(out.finalOutputSummary, { diagnostics: 0 });
   assert.equal(out.steps.length, 3);
+});
+
+test('generalized multi-destination chunking dispatches parallel remote + sandbox chunks and unlocks downstream CI chunk on receipt stitch', async () => {
+  const store = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore: store,
+    gravityRouter: async ({ node }) => {
+      const tc = node.placement?.targetClass || node.targetClass || 'cloudflare_worker';
+      if (tc === 'remote_device') {
+        return { ok: true, profileId: 'balanced', decisionId: 'grav_remote', selected: { provider: 'atax_remote', resourceId: WORKER, workerId: WORKER, targetClass: 'remote_device' } };
+      }
+      if (tc === 'cloud_sandbox') {
+        return { ok: true, profileId: 'balanced', decisionId: 'grav_sandbox', selected: { provider: 'e2b', resourceId: 'sandbox_pool_1', targetClass: 'cloud_sandbox' } };
+      }
+      return { ok: true, profileId: 'balanced', decisionId: 'grav_ci', selected: { provider: 'circleci', resourceId: 'ci_runner_1', targetClass: 'non_repo_ci' } };
+    },
+  });
+
+  const wf = {
+    id: 'wf_multi_dest_chunk',
+    ownerId: PRINCIPAL.id,
+    kind: 'temporary',
+    revision: 1,
+    definition: {
+      nodes: [
+        { id: 'r1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_native_apps_list', input: { workerId: WORKER } },
+        { id: 'r2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_local_mcp_call', input: { workerId: WORKER, url: 'http://127.0.0.1:3000/mcp', toolName: 'get_diagnostics_code', arguments: {} } },
+        { id: 's1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_sandbox_exec', placement: { targetClass: 'cloud_sandbox' }, input: { cmd: 'npm test' } },
+        { id: 's2', kind: 'transform', input: { map: 'summary' } },
+        { id: 'm1', kind: 'merge' },
+        { id: 'ci1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_ci_run', placement: { targetClass: 'non_repo_ci' }, input: { pipeline: 'deploy' } },
+        { id: 'ci2', kind: 'output' },
+      ],
+      edges: [
+        { source: 'r1', target: 'r2' },
+        { source: 's1', target: 's2' },
+        { source: 'r2', target: 'm1' },
+        { source: 's2', target: 'm1' },
+        { source: 'm1', target: 'ci1' },
+        { source: 'ci1', target: 'ci2' },
+      ],
+    },
+  };
+
+  assert.equal(coalesceWorkflowChunks, coalesceRemoteWorkflowChunks);
+  assert.equal(classifyNodeComputeDestination(wf.definition.nodes[0]).targetClass, 'remote_device');
+  assert.equal(classifyNodeComputeDestination(wf.definition.nodes[2]).targetClass, 'cloud_sandbox');
+  assert.equal(classifyNodeComputeDestination(wf.definition.nodes[5]).targetClass, 'non_repo_ci');
+
+  const run = { id: 'run_multi_1', workflowRevision: 1, correlationId: 'corr_multi_1' };
+  const admitted = await dispatcher.admitAndDecomposeRun({
+    db: null, principal: PRINCIPAL, workflow: wf, run, definitionSnapshot: wf.definition,
+  });
+
+  // Wave 1 should dispatch 2 parallel chunks: remote_device [r1, r2] and cloud_sandbox [s1, s2]
+  assert.equal(admitted.dispatches.length, 2);
+  const remoteDisp = admitted.dispatches.find((d) => d.targetClass === 'remote_device');
+  const sandboxDisp = admitted.dispatches.find((d) => d.targetClass === 'cloud_sandbox');
+  assert.ok(remoteDisp, 'expected remote_device chunk dispatch in wave 1');
+  assert.ok(sandboxDisp, 'expected cloud_sandbox chunk dispatch in wave 1');
+  assert.equal(remoteDisp.envelope.executionKind, 'workflow_chunk');
+  assert.equal(sandboxDisp.envelope.executionKind, 'workflow_chunk');
+  assert.deepEqual(remoteDisp.envelope.inputs.value.nodes.map((n) => n.id), ['r1', 'r2']);
+  assert.deepEqual(sandboxDisp.envelope.inputs.value.nodes.map((n) => n.id), ['s1', 's2']);
+
+  // Reconcile remote chunk first — downstream merge/CI chunk must still wait for sandbox chunk
+  const rClaim = await store.claimDispatch(null, { ownerId: PRINCIPAL.id, dispatchId: remoteDisp.dispatchId, workerId: WORKER });
+  const rFt = rClaim?.fencingToken || rClaim?.dispatch?.fencingToken || 1;
+  const rRec = await dispatcher.reconcileDispatchReceipt({
+    db: null, principal: PRINCIPAL, workflow: wf, run, workerId: WORKER, dispatchId: remoteDisp.dispatchId, fencingToken: rFt,
+    receipt: createExecutionReceipt({
+      dispatchId: remoteDisp.dispatchId, workflowId: wf.id, runId: run.id, nodeId: remoteDisp.nodeId,
+      ownerSubject: PRINCIPAL.id, workerId: WORKER, attempt: 1, fenceToken: rFt, status: 'succeeded',
+      output: { ok: true, executedNodes: ['r1', 'r2'], finalOutput: { localOk: true } },
+    }),
+  });
+  assert.equal(rRec.unlockedDispatches.length, 0);
+
+  // Reconcile sandbox chunk — downstream merge + CI wave unlocks
+  const sClaim = await store.claimDispatch(null, { ownerId: PRINCIPAL.id, dispatchId: sandboxDisp.dispatchId, workerId: 'sandbox_pool_1' });
+  const sFt = sClaim?.fencingToken || sClaim?.dispatch?.fencingToken || 1;
+  const sRec = await dispatcher.reconcileDispatchReceipt({
+    db: null, principal: PRINCIPAL, workflow: wf, run, workerId: 'sandbox_pool_1', dispatchId: sandboxDisp.dispatchId, fencingToken: sFt,
+    receipt: createExecutionReceipt({
+      dispatchId: sandboxDisp.dispatchId, workflowId: wf.id, runId: run.id, nodeId: sandboxDisp.nodeId,
+      ownerSubject: PRINCIPAL.id, workerId: 'sandbox_pool_1', attempt: 1, fenceToken: sFt, status: 'succeeded',
+      output: { ok: true, executedNodes: ['s1', 's2'], finalOutput: { testsPassed: true } },
+    }),
+  });
+  assert.equal(sRec.unlockedDispatches.length, 1);
+  assert.equal(sRec.unlockedDispatches[0].nodeId, 'm1');
 });
