@@ -127,7 +127,7 @@ const ATAX_INTRO_DOCUMENTATION = {
     publicMcpTool: 'atax_workflow',
     publicMcpTools: [...PUBLIC_MCP_TOOL_NAMES],
     legacyTerminologyNote: 'ATAX 3.0 exposes atax_workflow as the primary executable MCP tool alongside four read-only workflow companion tools (atax_workflow_debug, atax_workflow_nodes, atax_workflow_handle_suggest, atax_workflow_run_history) atax_working_brain_load for session Working Brain loading with focal-viewport retrieval, and atax_plan for top-level orchestration (Working Brain planning, connected Visions, and automatic internal LLM fleshing into Goals and Workflows). Legacy consolidated, module, and direct execution tools have been removed.',
-    workflowFirstLoop: 'atax_workflow (operations.list -> discover -> compose -> validate -> execute -> inspect / checkpoint)',
+    workflowFirstLoop: 'atax_workflow (operations.list -> discover/search reusableWorkflows -> inspect -> reuse or compose sub_workflows -> validate -> execute -> save if reusable)',
     directCapabilityPolicy: {
       allowDirectInvocation: false,
       deniedTools: ['atax_capability_endpoint_invoke', 'atax_code_execution_run'],
@@ -212,7 +212,7 @@ const ATAX_INTRO_DOCUMENTATION = {
     },
   },
   capabilityRouting: {
-    singularPath: 'atax_workflow -> discover -> compose -> validate -> execute',
+    singularPath: 'atax_workflow -> discover/search -> inspect -> reuse/compose -> validate -> execute -> save (if reusable)',
     preferAtaxCapabilitiesOverGenericConnectors: true,
     directive: 'Whenever ATAX provides a first-class capability (such as private/public GitHub repository inspection, file reading, or directory listing), access it as a Techne-category capability_endpoint node inside an atax_capabilities Workflow instead of calling capabilities directly or falling back to generic external connectors.',
     githubPrivateRepoExample: {
@@ -318,7 +318,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- Broker Vault tokens in-memory to an enrolled ATAX Remote machine via `vaultBindings` on `atax_compute_remote_app_deploy` (using a non-forbidden custom `tokenEnvVar` such as `RELEASE_PUBLISH_PAT`, since `GH_TOKEN`/`ATAX_*`/`SUPABASE_*` are blocked by guardrails). Private Git checkouts on enrolled Remotes automatically use the daemon\'s Vault-brokered `/api/local-workers/git-auth` endpoint.',
       '',
       '## 9. Techne Workflow-First Execution & Capability Routing',
-      '- **Techne Workflows are the primary execution interface**: the canonical executable artifact is **Workflow** (replacing legacy "Capability Workflow" terminology). Follow the loop via `atax_capabilities`: `atax_capabilities_discover` -> `atax_workflow_compose` -> `atax_workflow_validate` -> `atax_workflow_execute` -> `atax_workflow_inspect` / `atax_workflow_checkpoint_get`.',
+      '- **Mandatory Workflow Reuse-First Loop (Techne Workflows)**: Before creating a new workflow via `atax_workflow`, always: (1) call `discover` or `search` to find existing saved reusable workflows (`reusableWorkflows`), (2) `inspect` candidate descriptions, revisions, and input/output schemas, (3) **reuse** an existing workflow if it satisfies the request, (4) **compose** multiple existing workflows via `sub_workflow` nodes (never duplicate internal graphs), (5) **create** a new workflow via `compose` (with `prevent_duplicate: true` when appropriate) and validate with `atax_workflow_validate` only when no equivalent exists, and (6) **save** generally reusable newly created workflows via `save` (do not promote every one-off temporary execution).',
       '- **No direct capability invocation**: capabilities are exposed strictly as Techne-category `capability_endpoint` nodes inside a Workflow. Direct invocation tools (`atax_capability_endpoint_invoke`, `atax_code_execution_run`) are disabled and must never be used as an alternate execution route.',
       '- **Heterogeneous module node categories**: compose Workflows from verified module node categories — **Techne** (`capability_endpoint`, `sub_workflow`, `branch`, `script`, `eval`), **Neura** (`brain_context` for `get_context`/`viewport`/`search_memory`/`store_memory`, plus Intelligence Spec/model ranking and LLM inference as distinct operations), **Hydra** (`hydra_drive`, `storage_volume`), **Ferna** (`ferna_furnace`), **Terra** (`terra_burrow`), and **Agora** (messaging/collaboration via verified `atax-platform` endpoints with explicit account routing, authorization, idempotency, and side-effect confirmation). Never invent operations from UI tab labels.',
       '- **Nested Workflows & non-recursion**: Workflows may invoke other Workflows (`sub_workflow`) with typed I/O mapping, caller/callee provenance, cancellation, and failure propagation, but **direct and indirect recursion are prohibited**. Transitive cycles are rejected at compose/save/publish and revalidated against current revisions at execution. Respect bounded limits (max 64 nodes, 192 edges, fan-out 16, nesting depth 4, 32 KiB checkpoints, 24h temporary retention).',
