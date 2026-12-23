@@ -37,7 +37,11 @@ import {
   MAX_SUBWORKFLOW_DEPTH,
   MAX_TOTAL_EXECUTION_NODES,
   WORKFLOW_INVOKE_NODE_KIND,
+  applyWorkflowDeprecation,
   applyWorkflowEdit,
+  computeWorkflowGraphSignature,
+  extractWorkflowDependencies,
+  findEquivalentWorkflowMatches,
   normalizeWorkflowTags,
   boundPayloadForCheckpoint,
   buildBoundedExecutionReceipt,
@@ -401,7 +405,19 @@ export function createWorkflowPersistenceStore() {
       return null;
     },
 
-    async listWorkflows(db, { ownerId, kind = null, tags = null, query = '', limit = 50, nowMs = Date.now() }) {
+    async listWorkflows(db, {
+      ownerId,
+      kind = null,
+      scope = null,
+      tags = null,
+      query = '',
+      capabilityId = null,
+      dependencyWorkflowId = null,
+      includeDeprecated = true,
+      deprecatedOnly = false,
+      limit = 50,
+      nowMs = Date.now(),
+    }) {
       const merged = new Map();
       const normTags = normalizeWorkflowTags(tags);
       const qTokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -440,7 +456,9 @@ export function createWorkflowPersistenceStore() {
         if (isTemporaryWorkflowExpired(wf, nowMs)) continue;
         merged.set(wf.id, {
           id: wf.id,
+          entityKind: wf.entityKind || WORKFLOW_ENTITY_KIND,
           kind: wf.kind,
+          scope: wf.scope || (wf.kind === 'temporary' ? 'temporary' : 'reusable'),
           ownerId: wf.ownerId,
           slug: wf.slug ?? null,
           name: wf.definition?.name || wf.name || wf.id,
@@ -449,12 +467,43 @@ export function createWorkflowPersistenceStore() {
           revision: wf.revision,
           status: wf.status,
           lastRunId: wf.lastRunId ?? null,
+          goalId: wf.goalId ?? null,
+          goalNodeId: wf.goalNodeId ?? null,
+          provenance: wf.provenance ?? null,
+          dependencies: Array.isArray(wf.dependencies) ? wf.dependencies : extractWorkflowDependencies(wf.definition),
+          graphSignature: wf.graphSignature || computeWorkflowGraphSignature(wf.definition),
+          inputSchema: wf.inputSchema ?? wf.definition?.inputSchema ?? null,
+          outputSchema: wf.outputSchema ?? wf.definition?.outputSchema ?? null,
+          accessScope: wf.accessScope || 'private',
+          executionPermissions: Array.isArray(wf.executionPermissions) ? wf.executionPermissions : [],
+          deprecatedAt: wf.deprecatedAt ?? null,
+          deprecationReason: wf.deprecationReason ?? null,
+          replacementWorkflowId: wf.replacementWorkflowId ?? null,
+          nodeCount: Array.isArray(wf.definition?.nodes) ? wf.definition.nodes.length : 0,
+          edgeCount: Array.isArray(wf.definition?.edges) ? wf.definition.edges.length : 0,
           createdAt: wf.createdAt,
           updatedAt: wf.updatedAt,
           expiresAt: wf.expiresAt ?? null,
         });
       }
-      let items = Array.from(merged.values());
+      let items = Array.from(merged.values()).filter((item) => {
+        const itemScope = item.scope || (item.kind === 'temporary' ? 'temporary' : 'reusable');
+        if (scope && itemScope !== scope) return false;
+        const isDep = item.status === 'deprecated' || Boolean(item.deprecatedAt);
+        if (deprecatedOnly && !isDep) return false;
+        if (!includeDeprecated && isDep) return false;
+        if (capabilityId) {
+          const capTarget = String(capabilityId).trim().toLowerCase();
+          const deps = Array.isArray(item.dependencies) ? item.dependencies : [];
+          if (!deps.some((d) => String(d).toLowerCase().includes(capTarget))) return false;
+        }
+        if (dependencyWorkflowId) {
+          const wfTarget = `workflow:${String(dependencyWorkflowId).trim()}`.toLowerCase();
+          const deps = Array.isArray(item.dependencies) ? item.dependencies : [];
+          if (!deps.some((d) => String(d).toLowerCase() === wfTarget)) return false;
+        }
+        return true;
+      });
       if (normTags.length > 0 || qTokens.length > 0) {
         items = items
           .map((item) => {
@@ -1535,10 +1584,35 @@ export function createCapabilityWorkflowService({
       };
     }
 
+    let reusableWorkflows = [];
+    if (principal?.id) {
+      try {
+        reusableWorkflows = await store.listWorkflows(db, {
+          ownerId: principal.id,
+          kind: 'saved',
+          scope: 'reusable',
+          query: q,
+          includeDeprecated: false,
+          limit: q ? 10 : 20,
+        });
+      } catch {
+        reusableWorkflows = [];
+      }
+    }
+
     return {
       categories: ['stock', 'custom'],
       count: formattedCapabilities.length,
       executionContract,
+      reusePolicy: {
+        checkBeforeCreate: true,
+        action: 'reuse_or_compose_before_creating',
+        reusableWorkflowCount: reusableWorkflows.length,
+        guidance: reusableWorkflows.length > 0
+          ? 'Inspect matching reusableWorkflows first. Reuse an existing workflow or compose them with sub_workflow nodes before creating a new workflow.'
+          : 'No matching reusable workflow found. Compose a new workflow and save it if generally reusable.',
+      },
+      reusableWorkflows,
       ...(moduleNodes ? { moduleNodes } : {}),
       ...(recommendedWorkflow ? { recommendedWorkflow } : {}),
       capabilities: formattedCapabilities,
@@ -1553,6 +1627,8 @@ export function createCapabilityWorkflowService({
     name = null,
     description = null,
     tags = null,
+    preventDuplicate = false,
+    reuseExisting = false,
     nowMs = Date.now(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
@@ -1608,17 +1684,65 @@ export function createCapabilityWorkflowService({
       tags: normalizeWorkflowTags(normalizedDef.tags),
     };
 
+    let reuseCandidates = [];
+    try {
+      const existingSaved = await store.listWorkflows(db, {
+        ownerId: principal.id,
+        kind: 'saved',
+        scope: 'reusable',
+        includeDeprecated: false,
+        limit: 100,
+        nowMs,
+      });
+      reuseCandidates = findEquivalentWorkflowMatches(normalizedDef, existingSaved);
+    } catch {
+      reuseCandidates = [];
+    }
+    const exactMatch = reuseCandidates.find((c) => c.matchType === 'exact_graph') || null;
+    if (exactMatch && (preventDuplicate || reuseExisting)) {
+      return {
+        workflowId: exactMatch.workflowId,
+        reusedExisting: true,
+        created: false,
+        kind: 'saved',
+        scope: 'reusable',
+        name: exactMatch.name,
+        slug: exactMatch.slug ?? null,
+        tags: exactMatch.tags,
+        revision: exactMatch.revision,
+        graphSignature: exactMatch.graphSignature,
+        reuseCandidates,
+        warnings: [`Reused existing equivalent reusable workflow "${exactMatch.name}" (${exactMatch.workflowId}) instead of creating a duplicate.`],
+      };
+    }
+
     const persisted = await store.saveWorkflow(db, record);
+    const warnings = [...(validation.warnings || [])];
+    if (exactMatch) {
+      warnings.push(
+        `Equivalent reusable workflow "${exactMatch.name}" (${exactMatch.workflowId}) already exists (graphSignature ${exactMatch.graphSignature}). Prefer reusing it or passing reuseExisting: true.`
+      );
+    }
     return {
       workflowId: persisted.id,
+      reusedExisting: false,
+      created: true,
       kind: persisted.kind,
+      scope: persisted.scope || (persisted.kind === 'temporary' ? 'temporary' : 'reusable'),
       name: persisted.name || normalizedDef.name || persisted.id,
       tags: normalizeWorkflowTags(persisted.tags || normalizedDef.tags),
       revision: persisted.revision,
       status: persisted.status,
+      dependencies: persisted.dependencies || [],
+      graphSignature: persisted.graphSignature || null,
+      inputSchema: persisted.inputSchema ?? null,
+      outputSchema: persisted.outputSchema ?? null,
+      accessScope: persisted.accessScope || 'private',
+      executionPermissions: persisted.executionPermissions || [],
+      reuseCandidates,
       nodeCount: validation.stats.nodeCount,
       edgeCount: validation.stats.edgeCount,
-      warnings: validation.warnings,
+      warnings,
       createdAt: persisted.createdAt,
       expiresAt: persisted.expiresAt ?? null,
     };
@@ -3693,8 +3817,18 @@ export function createCapabilityWorkflowService({
       name: wf.definition?.name || wf.name || wf.id,
       description: wf.definition?.description || wf.description || '',
       tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
+      slug: wf.slug ?? null,
       revision: wf.revision,
       status: wf.status,
+      dependencies: Array.isArray(wf.dependencies) ? wf.dependencies : extractWorkflowDependencies(wf.definition),
+      graphSignature: wf.graphSignature || computeWorkflowGraphSignature(wf.definition),
+      inputSchema: wf.inputSchema ?? wf.definition?.inputSchema ?? null,
+      outputSchema: wf.outputSchema ?? wf.definition?.outputSchema ?? null,
+      accessScope: wf.accessScope || 'private',
+      executionPermissions: Array.isArray(wf.executionPermissions) ? wf.executionPermissions : [],
+      deprecatedAt: wf.deprecatedAt ?? null,
+      deprecationReason: wf.deprecationReason ?? null,
+      replacementWorkflowId: wf.replacementWorkflowId ?? null,
       definition: wf.definition,
       runs,
       createdAt: wf.createdAt,
@@ -3794,18 +3928,112 @@ export function createCapabilityWorkflowService({
     };
   }
 
-  async function listWorkflowHistory({ db, principal, kind = null, tags = null, query = '', limit = 50, nowMs = Date.now() }) {
+  async function searchReusableWorkflows({
+    db,
+    principal,
+    query = '',
+    tags = null,
+    capabilityId = null,
+    dependencyWorkflowId = null,
+    includeDeprecated = false,
+    limit = 50,
+    nowMs = Date.now(),
+  }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
     const workflows = await store.listWorkflows(db, {
       ownerId: principal.id,
-      kind,
+      kind: 'saved',
+      scope: 'reusable',
       tags,
       query,
+      capabilityId,
+      dependencyWorkflowId,
+      includeDeprecated,
       limit,
       nowMs,
     });
     return {
       count: workflows.length,
+      scope: 'reusable',
+      includeDeprecated,
+      workflows,
+    };
+  }
+
+  async function deprecateWorkflow({
+    db,
+    principal,
+    workflowId,
+    reason = '',
+    replacementWorkflowId = null,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const existing = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!existing) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const updated = applyWorkflowDeprecation({
+      workflow: existing,
+      ownerId: principal.id,
+      reason,
+      replacementWorkflowId,
+      nowMs,
+    });
+    const persisted = await store.saveWorkflow(db, updated);
+    return {
+      workflowId: persisted.id,
+      kind: persisted.kind,
+      scope: persisted.scope || 'reusable',
+      status: persisted.status,
+      revision: persisted.revision,
+      deprecatedAt: persisted.deprecatedAt,
+      deprecationReason: persisted.deprecationReason,
+      replacementWorkflowId: persisted.replacementWorkflowId,
+      updatedAt: persisted.updatedAt,
+    };
+  }
+
+  async function listWorkflowHistory({
+    db,
+    principal,
+    kind = null,
+    scope = null,
+    tags = null,
+    query = '',
+    capabilityId = null,
+    dependencyWorkflowId = null,
+    includeDeprecated = true,
+    deprecatedOnly = false,
+    limit = 50,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const workflows = await store.listWorkflows(db, {
+      ownerId: principal.id,
+      kind,
+      scope,
+      tags,
+      query,
+      capabilityId,
+      dependencyWorkflowId,
+      includeDeprecated,
+      deprecatedOnly,
+      limit,
+      nowMs,
+    });
+    const counts = {
+      total: workflows.length,
+      temporary: workflows.filter((w) => w.kind === 'temporary').length,
+      savedReusable: workflows.filter((w) => w.kind === 'saved' && (w.scope || 'reusable') === 'reusable' && w.status !== 'deprecated').length,
+      goalInstances: workflows.filter((w) => w.scope === 'goal_instance').length,
+      deprecated: workflows.filter((w) => w.status === 'deprecated' || Boolean(w.deprecatedAt)).length,
+    };
+    return {
+      count: workflows.length,
+      counts,
       workflows,
     };
   }
@@ -3866,6 +4094,12 @@ export function createCapabilityWorkflowService({
       slug: persisted.slug ?? null,
       tags: normalizeWorkflowTags(persisted.tags || promotedDef.tags),
       revision: persisted.revision,
+      dependencies: persisted.dependencies || [],
+      graphSignature: persisted.graphSignature || null,
+      inputSchema: persisted.inputSchema ?? null,
+      outputSchema: persisted.outputSchema ?? null,
+      accessScope: persisted.accessScope || 'private',
+      executionPermissions: persisted.executionPermissions || [],
       createdAt: persisted.createdAt,
       expiresAt: null,
     };
@@ -5286,6 +5520,8 @@ export function createCapabilityWorkflowService({
     editWorkflow,
     rerunWorkflow,
     getCheckpoint,
+    searchReusableWorkflows,
+    deprecateWorkflow,
     listWorkflowHistory,
     debugWorkflowRun,
     listAvailableWorkflowNodes,

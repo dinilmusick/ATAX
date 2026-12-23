@@ -153,6 +153,7 @@ export const WORKFLOW_STATUSES = Object.freeze([
   'completed',
   'failed',
   'blocked',
+  'deprecated',
   'expired',
 ]);
 export const FAN_IN_COLLECTION_TARGET_FIELDS = Object.freeze([
@@ -439,8 +440,13 @@ export function createTemporaryWorkflowRecord({
     ownerId,
     stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
     annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
-    dependencies: Array.isArray(definition.dependencies) ? [...definition.dependencies] : [],
+    dependencies: extractWorkflowDependencies(definition),
     mentionGrants: Array.isArray(definition.mentionGrants) ? [...definition.mentionGrants] : [],
+    inputSchema: definition.inputSchema && typeof definition.inputSchema === 'object' ? definition.inputSchema : null,
+    outputSchema: definition.outputSchema && typeof definition.outputSchema === 'object' ? definition.outputSchema : null,
+    accessScope: typeof definition.accessScope === 'string' && definition.accessScope.trim() ? definition.accessScope.trim() : 'private',
+    executionPermissions: Array.isArray(definition.executionPermissions) ? [...definition.executionPermissions] : [],
+    graphSignature: computeWorkflowGraphSignature(definition),
     tags: normalizeWorkflowTags(definition.tags),
     definition,
     revision: 1,
@@ -481,8 +487,16 @@ export function createSavedWorkflowRecord({
     ownerId,
     stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
     annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
-    dependencies: Array.isArray(definition.dependencies) ? [...definition.dependencies] : [],
+    dependencies: extractWorkflowDependencies(definition),
     mentionGrants: Array.isArray(definition.mentionGrants) ? [...definition.mentionGrants] : [],
+    inputSchema: definition.inputSchema && typeof definition.inputSchema === 'object' ? definition.inputSchema : null,
+    outputSchema: definition.outputSchema && typeof definition.outputSchema === 'object' ? definition.outputSchema : null,
+    accessScope: typeof definition.accessScope === 'string' && definition.accessScope.trim() ? definition.accessScope.trim() : 'private',
+    executionPermissions: Array.isArray(definition.executionPermissions) ? [...definition.executionPermissions] : [],
+    graphSignature: computeWorkflowGraphSignature(definition),
+    deprecatedAt: null,
+    deprecationReason: null,
+    replacementWorkflowId: null,
     slug: slug || definition.slug || null,
     tags: normalizeWorkflowTags(definition.tags),
     definition,
@@ -531,8 +545,15 @@ export function applyWorkflowEdit({
     entityKind: WORKFLOW_ENTITY_KIND,
     ...(patch.stickyNotes !== undefined ? { stickyNotes: Array.isArray(patch.stickyNotes) ? [...patch.stickyNotes] : [] } : {}),
     ...(patch.annotations !== undefined ? { annotations: Array.isArray(patch.annotations) ? [...patch.annotations] : [] } : {}),
-    ...(patch.dependencies !== undefined ? { dependencies: Array.isArray(patch.dependencies) ? [...patch.dependencies] : [] } : {}),
+    dependencies: patch.dependencies !== undefined
+      ? (Array.isArray(patch.dependencies) ? [...patch.dependencies] : [])
+      : extractWorkflowDependencies(nextDef),
     ...(patch.mentionGrants !== undefined ? { mentionGrants: Array.isArray(patch.mentionGrants) ? [...patch.mentionGrants] : [] } : {}),
+    ...(patch.inputSchema !== undefined ? { inputSchema: patch.inputSchema } : {}),
+    ...(patch.outputSchema !== undefined ? { outputSchema: patch.outputSchema } : {}),
+    ...(patch.accessScope !== undefined ? { accessScope: patch.accessScope } : {}),
+    ...(patch.executionPermissions !== undefined ? { executionPermissions: Array.isArray(patch.executionPermissions) ? [...patch.executionPermissions] : [] } : {}),
+    graphSignature: computeWorkflowGraphSignature(nextDef),
     definition: nextDef,
     revision: nextRevision,
     updatedAt: new Date(nowMs).toISOString(),
@@ -1053,5 +1074,186 @@ export function buildBoundedExecutionReceipt({
     ...(resolvedRevisions && Object.keys(resolvedRevisions).length > 0 ? { resolvedRevisions } : {}),
     ...(distributed ? { distributed } : {}),
     ...(fmrl ? { fmrl } : {}),
+  };
+}
+
+export function extractWorkflowDependencies(definition) {
+  const explicit = Array.isArray(definition?.dependencies) ? definition.dependencies : [];
+  const deps = new Set();
+  for (const d of explicit) {
+    if (typeof d === 'string' && d.trim()) deps.add(d.trim());
+  }
+  const nodes = Array.isArray(definition?.nodes) ? definition.nodes : [];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const kind = String(node.kind || '');
+    if (kind === 'sub_workflow' || kind === 'nested_workflow') {
+      const targetId = node.workflowId || node.targetWorkflowId || node.target_workflow_id || null;
+      if (typeof targetId === 'string' && targetId.trim()) {
+        deps.add(`workflow:${targetId.trim()}`);
+      }
+    } else if (kind === 'capability_endpoint' && node.endpointId) {
+      const cap = node.capabilityId || 'stock';
+      deps.add(`capability:${cap}/${node.endpointId}`);
+    } else if (node.operation && kind) {
+      deps.add(`module:${kind}/${node.operation}`);
+    }
+  }
+  return Array.from(deps).sort();
+}
+
+export function extractSubworkflowIds(definition) {
+  const ids = new Set();
+  const nodes = Array.isArray(definition?.nodes) ? definition.nodes : [];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const kind = String(node.kind || '');
+    if (kind === 'sub_workflow' || kind === 'nested_workflow') {
+      const targetId = node.workflowId || node.targetWorkflowId || node.target_workflow_id || null;
+      if (typeof targetId === 'string' && targetId.trim()) ids.add(targetId.trim());
+    }
+  }
+  return Array.from(ids).sort();
+}
+
+function stableHashHex(text) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function computeWorkflowGraphSignature(definition) {
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+    return 'wf_sig_empty';
+  }
+  const nodes = Array.isArray(definition.nodes) ? definition.nodes : [];
+  const edges = Array.isArray(definition.edges) ? definition.edges : [];
+  const idMap = new Map();
+  const canonicalNodes = nodes
+    .filter((n) => n && typeof n === 'object')
+    .map((n) => {
+      const kind = String(n.kind || '');
+      const key = JSON.stringify({
+        kind,
+        capabilityId: n.capabilityId || null,
+        endpointId: n.endpointId || null,
+        operation: n.operation || null,
+        workflowId: n.workflowId || n.targetWorkflowId || n.target_workflow_id || null,
+        expression: n.expression || n.condition || null,
+      });
+      return { origId: String(n.id || ''), key };
+    })
+    .sort((a, b) => a.key.localeCompare(b.key) || a.origId.localeCompare(b.origId));
+
+  canonicalNodes.forEach((entry, idx) => {
+    idMap.set(entry.origId, `n${idx}`);
+  });
+
+  const canonicalEdges = edges
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => JSON.stringify({
+      from: idMap.get(String(e.from || e.source || '')) || '?',
+      to: idMap.get(String(e.to || e.target || '')) || '?',
+      fromField: e.fromField || e.sourceHandle || null,
+      toField: e.toField || e.targetHandle || null,
+      when: e.when || e.condition || null,
+    }))
+    .sort();
+
+  const payload = JSON.stringify({
+    nodes: canonicalNodes.map((n) => n.key),
+    edges: canonicalEdges,
+  });
+  return `wf_sig_${stableHashHex(payload)}`;
+}
+
+export function findEquivalentWorkflowMatches(candidateDefinition, existingWorkflows = [], options = {}) {
+  const { minOverlapScore = 0.6, maxResults = 5, excludeWorkflowId = null } = options;
+  if (!candidateDefinition || typeof candidateDefinition !== 'object') return [];
+  const candidateSig = computeWorkflowGraphSignature(candidateDefinition);
+  const candidateDeps = new Set(extractWorkflowDependencies(candidateDefinition));
+  const matches = [];
+
+  for (const wf of existingWorkflows) {
+    if (!wf || typeof wf !== 'object') continue;
+    if (excludeWorkflowId && wf.id === excludeWorkflowId) continue;
+    if (wf.kind !== 'saved') continue;
+    if (wf.status === 'deprecated' || wf.deprecatedAt) continue;
+    const scope = wf.scope || 'reusable';
+    if (scope !== 'reusable') continue;
+
+    const wfSig = wf.graphSignature || (wf.definition ? computeWorkflowGraphSignature(wf.definition) : null);
+    if (wfSig && wfSig === candidateSig && candidateSig !== 'wf_sig_empty') {
+      matches.push({
+        workflowId: wf.id,
+        name: wf.name || wf.definition?.name || wf.id,
+        slug: wf.slug ?? null,
+        revision: wf.revision ?? 1,
+        matchType: 'exact_graph',
+        score: 1.0,
+        graphSignature: wfSig,
+        tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
+      });
+      continue;
+    }
+
+    const wfDeps = new Set(Array.isArray(wf.dependencies) ? wf.dependencies : extractWorkflowDependencies(wf.definition));
+    if (candidateDeps.size > 0 && wfDeps.size > 0) {
+      let intersection = 0;
+      for (const dep of candidateDeps) {
+        if (wfDeps.has(dep)) intersection += 1;
+      }
+      const union = candidateDeps.size + wfDeps.size - intersection;
+      const jaccard = union > 0 ? intersection / union : 0;
+      if (jaccard >= minOverlapScore) {
+        matches.push({
+          workflowId: wf.id,
+          name: wf.name || wf.definition?.name || wf.id,
+          slug: wf.slug ?? null,
+          revision: wf.revision ?? 1,
+          matchType: 'high_overlap',
+          score: Number(jaccard.toFixed(3)),
+          graphSignature: wfSig,
+          tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
+        });
+      }
+    }
+  }
+
+  return matches
+    .sort((a, b) => b.score - a.score || (a.matchType === 'exact_graph' ? -1 : 1))
+    .slice(0, maxResults);
+}
+
+export function applyWorkflowDeprecation({
+  workflow,
+  ownerId,
+  reason = '',
+  replacementWorkflowId = null,
+  nowMs = Date.now(),
+}) {
+  if (!workflow || typeof workflow.id !== 'string') {
+    throw new Error('A valid workflow record is required to deprecate.');
+  }
+  if (typeof ownerId !== 'string' || !ownerId.trim() || workflow.ownerId !== ownerId) {
+    throw new Error('Workflow owner authorization failed.');
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  const nextRevision = (Number.isInteger(workflow.revision) ? workflow.revision : 1) + 1;
+  return {
+    ...workflow,
+    status: 'deprecated',
+    deprecatedAt: nowIso,
+    deprecationReason: typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 500) : null,
+    replacementWorkflowId: typeof replacementWorkflowId === 'string' && replacementWorkflowId.trim() ? replacementWorkflowId.trim() : null,
+    revision: nextRevision,
+    updatedAt: nowIso,
   };
 }
