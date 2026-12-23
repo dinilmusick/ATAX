@@ -733,6 +733,7 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     scopes: new Set(['atax:read', 'atax:write', 'atax:verify']),
   };
   const env = {
+    ATAX_MCP_VERBOSE: 'true',
     __ledgerDb: fakeDb,
     __workSocketDelegationService: canonicalService,
     MCP_ATAX_OWNER_JWT_SUBJECT: 'owner',

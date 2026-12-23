@@ -18,6 +18,7 @@ const TEST_TOKEN = 'test-token-1234567890-abcdef';
 const VALID_ENV = {
   ATAX_SUPABASE_URL: 'https://testproject.supabase.co',
   ATAX_SUPABASE_SECRET_KEY: `sb_secret_${'0'.repeat(24)}`,
+  ATAX_MCP_VERBOSE: 'true',
   MCP_SHARED_TOKEN_SHA256: createHash('sha256').update(TEST_TOKEN).digest('hex'),
   MCP_SHARED_SUBJECT: 'owner-1',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',

@@ -114,6 +114,7 @@ test('Test G: recordRun falls back to REST PATCH on UNIQUE_VIOLATION instead of 
   const receipt = await service.executeWorkflow({
     db,
     principal: PRINCIPAL,
+    context: { persistInlineRun: true },
     definition: {
       nodes: [
         {

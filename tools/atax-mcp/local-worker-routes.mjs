@@ -2251,7 +2251,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               workerId,
               leaseSeconds: body.leaseSeconds,
             });
-      return json({ ok: true, dispatch: dispatch || null });
+      return json({ ok: true, dispatch: dispatch || null, ...(!dispatch ? { empty: true, recommendedBackoffMs: 15000, maxBackoffMs: 60000 } : {}) });
     }
 
     const dispatchAcceptMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)\/accept$/);
@@ -2349,7 +2349,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         limit: body.limit,
         leaseSeconds: body.leaseSeconds,
       });
-      return json({ ok: true, events });
+      return json({ ok: true, events, ...((!Array.isArray(events) || events.length === 0) ? { empty: true, recommendedBackoffMs: 15000, maxBackoffMs: 60000 } : {}) });
     }
 
     const outboxAckMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/outbox\/([a-zA-Z0-9_-]+)\/ack$/);
@@ -2386,7 +2386,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         leaseSeconds: body.leaseSeconds,
         supportLeasedState: Boolean(body.supportLeasedState),
       });
-      return json({ ok: true, ...result });
+      return json({ ok: true, ...result, ...(!result?.job ? { empty: true, recommendedBackoffMs: 15000, maxBackoffMs: 60000 } : {}) });
     }
 
     const jobStateMatch = url.pathname.match(/^\/api\/local-workers\/jobs\/([a-zA-Z0-9_-]+)\/state$/);

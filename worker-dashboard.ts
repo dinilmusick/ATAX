@@ -217,11 +217,16 @@ export function createDashboardWorker(
     return { ...browserRuntime, authenticate: authFn };
   };
 
-  const ensureWorkerRegistered = async (env: Record<string, unknown>, cfColo?: string | null) => {
+  const ensureWorkerRegistered = async (
+    env: Record<string, unknown>,
+    cfColo?: string | null,
+    options: { syncCatalog?: boolean } = {},
+  ) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
     if (!rawAppUrl) return;
     if (workerRegistration) return workerRegistration;
-    if (workerState && Date.now() - workerState.lastHeartbeatAt < 3 * 60 * 60 * 1000) return;
+    const syncCatalog = options.syncCatalog === true;
+    if (!syncCatalog && workerState && Date.now() - workerState.lastHeartbeatAt < 3 * 60 * 60 * 1000) return;
     workerRegistration = (async () => {
       const appUrl = canonicalizeAppUrl(rawAppUrl);
       const db = await openControlPlaneLedger(env);
@@ -232,7 +237,7 @@ export function createDashboardWorker(
         : null;
       const worker = existing || await registry.register(appUrl, runtimeMeta);
       workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
-      if (Date.now() - workerState.lastCapacitySync > 3 * 60 * 60 * 1000) {
+      if (syncCatalog && Date.now() - workerState.lastCapacitySync > 3 * 60 * 60 * 1000) {
         const lease = await db.rpc('atax_inference_sync_lease_claim_v1', {
           worker_id_in: worker.worker_id,
           lease_seconds_in: 120,
@@ -259,7 +264,7 @@ export function createDashboardWorker(
 
   return {
     async scheduled(_controller: ScheduledController, env: Record<string, unknown> = {}, _ctx?: ExecutionContext) {
-      if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env);
+      if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env, null, { syncCatalog: true });
       await runPeriodicAttendanceCycle(env, { maxAgents: 2, maxCyclesPerAgent: 5, triggerSource: 'cron_scheduled' }).catch(() => undefined);
       await spawnAndRoamAgents(env, { maxAgents: 3, maxCyclesPerAgent: 5 }).catch(() => undefined);
       const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
@@ -292,6 +297,10 @@ export function createDashboardWorker(
               return r.json().catch(() => null);
             },
           };
+          await rpcDb.rpc('atax_mcp_workflow_runs_reconcile_stale_v1', {
+            owner_subject_in: '*',
+            limit_in: 500,
+          }).catch(() => undefined);
           await dispatcher.drainPendingOutboxDispatches({
             db: rpcDb,
             consumerId: workerState?.workerId || 'atax-worker-cron-consumer',

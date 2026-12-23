@@ -169,7 +169,7 @@ export const localWorkerTools = [
           type: 'integer',
           minimum: 0,
           maximum: 15000,
-          description: 'Optional milliseconds to wait for quick job completion before returning.',
+          description: 'Deprecated: remote jobs now return job_id immediately (async). Check status with atax_compute_remote_job_status.',
         },
       },
       ['repoName', 'steps']
@@ -190,35 +190,15 @@ export const localWorkerTools = [
         timeoutMs: args.timeoutMs,
         createdBy: principal?.id || 'atax',
       });
-      const waitMs = Math.max(0, Math.min(15000, Number(args.waitMs || 0)));
-      if (waitMs > 0) {
-        const deadline = Date.now() + waitMs;
-        let current = job;
-        while (Date.now() < deadline && !['succeeded', 'failed', 'cancelled'].includes(current?.status)) {
-          await new Promise((r) => setTimeout(r, 400));
-          const latest = await store.getJob(job.job_id);
-          if (latest) current = latest;
-        }
-        if (['succeeded', 'failed', 'cancelled'].includes(current?.status)) {
-          return {
-            providerId: 'local_daemon',
-            jobId: current.job_id,
-            status: current.status,
-            workerId: current.worker_id,
-            preferredWorkerId: current.preferred_worker_id,
-            exitCode: current.exit_code,
-            error: current.error,
-            stepResults: current.step_results || [],
-            logs: Array.isArray(current.logs) ? current.logs.slice(-100) : [],
-            createdAt: current.created_at,
-            finishedAt: current.finished_at,
-          };
-        }
-      }
+      // Always return asynchronously with jobId at once to avoid Cloudflare Worker
+      // subrequest/CPU timeouts on long remote jobs; callers poll via atax_compute_remote_job_status.
       return {
         providerId: 'local_daemon',
         jobId: job.job_id,
+        job_id: job.job_id,
         status: job.status,
+        async: true,
+        pollEndpoint: 'atax_compute_remote_job_status',
         preferredWorkerId: job.preferred_worker_id,
         createdAt: job.created_at,
       };
