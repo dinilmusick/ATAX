@@ -162,8 +162,8 @@ test('atax_github_workflow_dispatch fails over to external CI on GitHub failure 
     return new Response('{}', { status: 404 });
   };
 
-  const invokeDispatch = dispatchTool.run || dispatchTool.handler;
-  const invokeRuns = runsTool.run || runsTool.handler;
+  const invokeDispatch = dispatchTool.invoke || dispatchTool.run || dispatchTool.handler;
+  const invokeRuns = runsTool.invoke || runsTool.run || runsTool.handler;
   const out = await invokeDispatch(
     { repository: 'dinilsdesktopapps/atax-remote-macos', workflow: 'build-and-publish-release.yml', ref: 'main', account: 'SUNILGOVINDA' },
     null, principal, { env, fetcher: mockFetcher }
