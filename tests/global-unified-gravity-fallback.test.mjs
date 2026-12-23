@@ -25,7 +25,8 @@ import {
 import { githubTools } from '../tools/atax-mcp/github-tools.mjs';
 
 function findTool(name) {
-  const t = githubTools().find((item) => item.name === name);
+  const list = Array.isArray(githubTools) ? githubTools : githubTools();
+  const t = list.find((item) => item.name === name);
   assert.ok(t, `Expected tool ${name} to be registered`);
   return t;
 }
@@ -81,7 +82,7 @@ test('Global Gravity failover state syncs with global HealthTracker and both uni
   assert.equal(classified.failoverEligible, true);
 
   recordGravityAccountOutcome(defaultGravityFailoverState, 'circleci', 'ACC1', { ok: false, statusCode: 429, error: 'Rate limit' }, nowMs);
-  const rec = getGlobalAtaxGravityRuntime().healthTracker.getRecord('compute:circleci:ACC1');
+  const rec = getGlobalAtaxGravityRuntime().healthTracker.getState('compute:circleci:ACC1');
   assert.ok(rec && rec.consecutiveFailures >= 1);
 
   const accounts = [
