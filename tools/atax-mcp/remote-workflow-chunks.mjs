@@ -86,9 +86,6 @@ export function isRemoteChunkEligibleNode(node) {
 
 const REPO_OR_BURROW_PREFIXES = [
   'atax_github_',
-  'atax_backup_',
-  'atax_b2_',
-  'atax_hydra_',
   'atax_terra_',
   'atax_compute_app_',
 ];
@@ -98,7 +95,7 @@ export function isRepoOrBurrowNode(node) {
   const ep = String(node?.endpointId || node?.endpoint_id || '').trim().toLowerCase();
   if (ep.startsWith('atax_github_codespace_')) return false;
   if (ep.startsWith('atax_terra_burrow_ci_')) return false;
-  if (kind === 'terra_burrow' || kind === 'hydra_drive') return true;
+  if (kind === 'terra_burrow') return true;
   return REPO_OR_BURROW_PREFIXES.some((prefix) => ep.startsWith(prefix));
 }
 
