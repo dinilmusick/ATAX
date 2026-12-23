@@ -11,6 +11,7 @@ import {
   validateBurrowInput,
   validateTerraShardInput,
 } from '../../../shared/elements/terra/contract.mjs';
+import { isForbiddenComputeProvider } from '../../../shared/gravity-policy.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
   name,
@@ -285,8 +286,11 @@ export const terraTools = [
       return dispatchCapabilityArtifactToCi({
         db: runtimeCtx?.db || db || null,
         accounts: Array.isArray(runtimeCtx?.ciAccounts) ? runtimeCtx.ciAccounts : [],
+        remoteWorkers: Array.isArray(runtimeCtx?.remoteWorkers) ? runtimeCtx.remoteWorkers : [],
+        remoteWorkerExecutor: typeof runtimeCtx?.remoteWorkerExecutor === 'function' ? runtimeCtx.remoteWorkerExecutor : null,
         credentialLookup: runtimeCtx?.credentialLookup || null,
         capability: 'module-terra',
+        gravityDomain: 'terra_transient',
         artifactSlug: args?.ciArtifactSlug || null,
         repository: args.repository,
         ref: args?.ref || 'main',

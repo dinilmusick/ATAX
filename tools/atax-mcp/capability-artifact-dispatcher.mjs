@@ -16,6 +16,10 @@
  */
 
 import { executeCiWithFailover } from './ci-allocator.mjs';
+import {
+  resolveModuleGravityDomain,
+  routeUnifiedComputeViaGravity,
+} from './gravity-remote-compute-pool.mjs';
 
 export const NON_REPO_CI_PROVIDERS = Object.freeze([
   'circleci',
@@ -117,7 +121,7 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
     content: [
       'steps:',
       '  - label: ":hydrive: Hydra GitLab Mirror Sync"',
-      '    command: "python3 scripts/hydra-gitlab-mirror.py --drive-id \"{{DRIVE_ID}}\" --repository \"{{TARGET_REPOSITORY}}\" --max-repos \"{{MAX_REPOS}}\" --vault-broker-url \"{{ATAX_VAULT_BROKER_URL}}\" --vault-lease-token \"{{ATAX_VAULT_LEASE_TOKEN}}\""',
+      '    command: "python3 scripts/hydra-gitlab-mirror.py --drive-id \\"{{DRIVE_ID}}\\" --repository \\"{{TARGET_REPOSITORY}}\\" --max-repos \\"{{MAX_REPOS}}\\" --vault-broker-url \\"{{ATAX_VAULT_BROKER_URL}}\\" --vault-lease-token \\"{{ATAX_VAULT_LEASE_TOKEN}}\\""',
       '',
     ].join('\n'),
   },
@@ -204,7 +208,7 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
     content: [
       'steps:',
       '  - label: ":hydrive: Hydra Large-Repo B2 Backup"',
-      '    command: "python3 scripts/hydra-b2-backup.py --repository \"{{TARGET_REPOSITORY}}\" --account-alias \"{{GITHUB_ACCOUNT}}\" --bucket-name \"{{B2_BUCKET}}\" --vault-broker-url \"{{ATAX_VAULT_BROKER_URL}}\" --vault-lease-token \"{{ATAX_VAULT_LEASE_TOKEN}}\""',
+      '    command: "python3 scripts/hydra-b2-backup.py --repository \\"{{TARGET_REPOSITORY}}\\" --account-alias \\"{{GITHUB_ACCOUNT}}\\" --bucket-name \\"{{B2_BUCKET}}\\" --vault-broker-url \\"{{ATAX_VAULT_BROKER_URL}}\\" --vault-lease-token \\"{{ATAX_VAULT_LEASE_TOKEN}}\\""',
       '',
     ].join('\n'),
   },
@@ -424,8 +428,11 @@ export async function selectCapabilityArtifact(db, {
 export async function dispatchCapabilityArtifactToCi({
   db = null,
   accounts = [],
+  remoteWorkers = [],
+  remoteWorkerExecutor = null,
   credentialLookup = null,
   capability,
+  gravityDomain = null,
   artifactSlug = null,
   artifactKind = 'ci_workflow_yaml',
   variables = {},
@@ -500,8 +507,121 @@ export async function dispatchCapabilityArtifactToCi({
     ...NON_REPO_CI_PROVIDERS,
   ].filter(Boolean))];
 
-  const dispatchResult = await executeCiWithFailover({
+  // Route through ONE unified Gravity runtime with the module's exact profile
+  // (`hydra_sync`, `terra_transient`, `ferna_furnace`, `techne_workflow`), evaluating
+  // online ATAX Remote workers alongside external non-repo CI accounts.
+  const resolvedGravityDomain = resolveModuleGravityDomain(
+    gravityDomain || capability,
+    workloadType || artifact.metadata?.workload_type || ''
+  );
+  const gravityPoolResult = await routeUnifiedComputeViaGravity({
+    domain: resolvedGravityDomain,
     accounts: prioritizedAccounts,
+    remoteWorkers: Array.isArray(remoteWorkers) ? remoteWorkers : [],
+    capability: 'ci_cd',
+    request: {
+      requirements: {
+        ...(artifactForbidsGitHub ? { forbidGitHubCi: true } : {}),
+      },
+      preferences: {
+        providers: ['atax_remote', ...preferredProvidersList],
+      },
+      ...(artifactForbidsGitHub
+        ? { exclusions: { excludedProviders: ['github', 'github_actions', 'codespaces', 'github_codespaces'] } }
+        : {}),
+    },
+    nowMs,
+  });
+
+  const gravitySummary = {
+    engine: 'gravity',
+    contractVersion: gravityPoolResult.contractVersion,
+    domain: gravityPoolResult.domain,
+    profileId: gravityPoolResult.profileId,
+    status: gravityPoolResult.status,
+    selectedProvider: gravityPoolResult.selectedProvider,
+    selectedResourceId: gravityPoolResult.selectedResourceId,
+    selectedIsRemoteWorker: gravityPoolResult.selectedIsRemoteWorker,
+    selectedWorkerId: gravityPoolResult.selectedWorkerId,
+    remoteWorkersConsidered: gravityPoolResult.remoteWorkersConsidered,
+    onlineRemoteWorkersCount: gravityPoolResult.onlineRemoteWorkersCount,
+    accountsConsidered: gravityPoolResult.accountsConsidered,
+    rankedCount: gravityPoolResult.rankedCandidates.length,
+  };
+
+  if (gravityPoolResult.selectedIsRemoteWorker && typeof remoteWorkerExecutor === 'function') {
+    try {
+      const remoteExec = await remoteWorkerExecutor({
+        workerId: gravityPoolResult.selectedWorkerId,
+        resource: gravityPoolResult.selected?.resource || null,
+        gravity: gravitySummary,
+        capability,
+        artifact,
+        renderedWorkflow: rendered.rendered,
+        repository,
+        ref,
+        variables: effectiveVariables,
+        parameters: parameters && typeof parameters === 'object' ? parameters : effectiveVariables,
+      });
+      if (remoteExec && (remoteExec.ok || remoteExec.dispatched)) {
+        return {
+          ok: true,
+          dispatched: true,
+          orchestrator_mode: 'unified_gravity_remote_worker',
+          forbid_github_ci: artifactForbidsGitHub,
+          vault_sole_provider: Boolean(
+            effectiveVariables?.ATAX_VAULT_LEASE_TOKEN ||
+            effectiveVariables?.atax_vault_lease_token ||
+            parameters?.atax_vault_lease_token
+          ),
+          gravity: gravitySummary,
+          artifact: {
+            capability,
+            slug: artifact.slug,
+            name: artifact.name,
+            artifact_kind: artifact.artifact_kind,
+            ci_provider: 'atax_remote',
+            file_path: artifact.file_path || null,
+            source: selection.source,
+            substituted_variables: rendered.substituted,
+            missing_variables: rendered.missing,
+          },
+          rendered_workflow_preview: rendered.rendered.slice(0, 600),
+          dispatch: {
+            ok: true,
+            dispatched: true,
+            tier: 'ATAX_REMOTE',
+            provider: 'atax_remote',
+            workerId: gravityPoolResult.selectedWorkerId,
+            ...remoteExec,
+          },
+        };
+      }
+    } catch {
+      // Fall through cleanly to Gravity-ranked external CI failover pool.
+    }
+  }
+
+  // Re-order CI accounts according to Gravity's profile-ranked non-remote candidates.
+  const gravityAccountOrder = new Map();
+  let rankIdx = 0;
+  for (const rc of gravityPoolResult.rankedCandidates) {
+    if (rc?.resource?.provider === 'atax_remote') continue;
+    const key = `${String(rc?.resource?.provider || '').toLowerCase()}:${String(rc?.resource?.account || '').toUpperCase()}`;
+    if (!gravityAccountOrder.has(key)) {
+      gravityAccountOrder.set(key, rankIdx++);
+    }
+  }
+  const gravityOrderedAccounts = [...prioritizedAccounts].sort((a, b) => {
+    const ka = `${String(a?.provider || a?.providerId || '').toLowerCase()}:${String(a?.alias || '').toUpperCase()}`;
+    const kb = `${String(b?.provider || b?.providerId || '').toLowerCase()}:${String(b?.alias || '').toUpperCase()}`;
+    const ra = gravityAccountOrder.has(ka) ? gravityAccountOrder.get(ka) : Number.MAX_SAFE_INTEGER;
+    const rb = gravityAccountOrder.has(kb) ? gravityAccountOrder.get(kb) : Number.MAX_SAFE_INTEGER;
+    return ra - rb;
+  });
+
+  const dispatchResult = await executeCiWithFailover({
+    accounts: gravityOrderedAccounts,
     request: {
       repository,
       ref,
@@ -534,6 +654,7 @@ export async function dispatchCapabilityArtifactToCi({
       effectiveVariables?.atax_vault_lease_token ||
       parameters?.atax_vault_lease_token
     ),
+    gravity: gravitySummary,
     artifact: {
       capability,
       slug: artifact.slug,

@@ -5,6 +5,7 @@ import {
   validateFernaShardInput,
   validateFurnaceInput,
 } from '../../../shared/elements/ferna/contract.mjs';
+import { isForbiddenComputeProvider } from '../../../shared/gravity-policy.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
   name,
