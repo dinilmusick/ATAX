@@ -1332,9 +1332,10 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       return hit;
     },
 
-    async listWorkerTokens() {
+    async listWorkerTokens({ includeRevoked = false } = {}) {
       if (!cfg) {
         return Array.from(mem.tokens.values())
+          .filter((t) => includeRevoked || !t.revoked_at)
           .map((t) => ({
             tokenId: t.token_id,
             workerId: t.worker_id,
@@ -1347,10 +1348,11 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
           }))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       }
+      const filter = includeRevoked ? '' : '&revoked_at=is.null';
       const rows = await sbRequest(
         cfg,
         fetcher,
-        'atax_local_worker_tokens?select=token_id,worker_id,platform,device_name,approved_by,created_at,last_used_at,revoked_at&order=created_at.desc&limit=100'
+        `atax_local_worker_tokens?select=token_id,worker_id,platform,device_name,approved_by,created_at,last_used_at,revoked_at${filter}&order=created_at.desc&limit=100`
       );
       return (Array.isArray(rows) ? rows : []).map((t) => ({
         tokenId: t.token_id,
@@ -1372,7 +1374,13 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         const rec = mem.tokens.get(cleanId);
         if (!rec) throw Object.assign(new Error('Worker token not found'), { status: 404 });
         rec.revoked_at = ts;
-        return { ok: true, tokenId: cleanId, revokedAt: ts };
+        const hasOtherActive = Array.from(mem.tokens.values()).some(
+          (t) => t.worker_id === rec.worker_id && !t.revoked_at
+        );
+        if (!hasOtherActive && rec.worker_id) {
+          mem.workers.delete(rec.worker_id);
+        }
+        return { ok: true, tokenId: cleanId, workerId: rec.worker_id, revokedAt: ts, workerRemoved: !hasOtherActive };
       }
       const rows = await sbRequest(
         cfg,
@@ -1387,7 +1395,60 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       if (!Array.isArray(rows) || rows.length === 0) {
         throw Object.assign(new Error('Worker token not found'), { status: 404 });
       }
-      return { ok: true, tokenId: cleanId, workerId: rows[0].worker_id, revokedAt: ts };
+      const workerId = rows[0].worker_id;
+      let workerRemoved = false;
+      if (workerId) {
+        try {
+          const remaining = await sbRequest(
+            cfg,
+            fetcher,
+            `atax_local_worker_tokens?worker_id=eq.${encodeURIComponent(workerId)}&revoked_at=is.null&select=token_id&limit=1`
+          );
+          if (!Array.isArray(remaining) || remaining.length === 0) {
+            await sbRequest(
+              cfg,
+              fetcher,
+              `atax_local_workers?worker_id=eq.${encodeURIComponent(workerId)}`,
+              { method: 'DELETE' }
+            );
+            workerRemoved = true;
+          }
+        } catch {
+          // Best-effort cleanup of worker row after revoking token
+        }
+      }
+      return { ok: true, tokenId: cleanId, workerId, revokedAt: ts, workerRemoved };
+    },
+
+    async removeWorker(workerId) {
+      const cleanId = String(workerId || '').trim();
+      if (!cleanId) throw Object.assign(new Error('workerId is required'), { status: 400 });
+      const ts = nowIso();
+      if (!cfg) {
+        const existed = mem.workers.delete(cleanId);
+        for (const rec of mem.tokens.values()) {
+          if (rec.worker_id === cleanId && !rec.revoked_at) {
+            rec.revoked_at = ts;
+          }
+        }
+        return { ok: true, workerId: cleanId, removed: existed };
+      }
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_local_worker_tokens?worker_id=eq.${encodeURIComponent(cleanId)}&revoked_at=is.null`,
+        {
+          method: 'PATCH',
+          body: { revoked_at: ts },
+        }
+      ).catch(() => {});
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_local_workers?worker_id=eq.${encodeURIComponent(cleanId)}`,
+        { method: 'DELETE' }
+      );
+      return { ok: true, workerId: cleanId, removed: true };
     },
 
     async createEnrollment(input = {}) {
