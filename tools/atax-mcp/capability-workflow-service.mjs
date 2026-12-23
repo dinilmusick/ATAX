@@ -1022,6 +1022,13 @@ export const defaultWorkflowPersistenceStore = createWorkflowPersistenceStore();
  * Creates a complete Unified Capability Workflow service bound to the Worker's
  * Stock Capability registry, Custom Capability resolver, and persistence store.
  */
+import {
+  REMOTE_WORKFLOW_NODE_KIND,
+} from '../../shared/remote-workflow-protocol.mjs';
+import {
+  createRemoteWorkflowAdapter,
+} from './remote-workflow-adapter.mjs';
+
 export function createCapabilityWorkflowService({
   storageVolumeExecutor = null,
   storageVolumeRegistry = null,
@@ -1029,6 +1036,9 @@ export function createCapabilityWorkflowService({
   fernaFurnaceExecutor = null,
   terraBurrowExecutor = null,
   brainContextExecutor = null,
+  remoteWorkflowAdapter = null,
+  localWorkerStore = null,
+  dispatchStore = null,
   moduleAdapterRegistry = null,
   getTools = () => [],
   invokeTool = async () => {
@@ -1040,6 +1050,11 @@ export function createCapabilityWorkflowService({
   store = defaultWorkflowPersistenceStore,
   dispatcher = null,
 } = {}) {
+  const effectiveRemoteWorkflowAdapter =
+    remoteWorkflowAdapter ||
+    (localWorkerStore || dispatchStore
+      ? createRemoteWorkflowAdapter({ localWorkerStore, dispatchStore })
+      : null);
   const adapterRegistry = moduleAdapterRegistry && typeof moduleAdapterRegistry.getByNodeKind === 'function'
     ? moduleAdapterRegistry
     : createWorkflowNodeAdapterRegistry();
@@ -1600,6 +1615,15 @@ export function createCapabilityWorkflowService({
       }
     }
 
+    let remoteWorkers = [];
+    if (effectiveRemoteWorkflowAdapter && typeof effectiveRemoteWorkflowAdapter.listRemoteWorkers === 'function') {
+      try {
+        remoteWorkers = await effectiveRemoteWorkflowAdapter.listRemoteWorkers({ query: q });
+      } catch {
+        remoteWorkers = [];
+      }
+    }
+
     return {
       categories: ['stock', 'custom'],
       count: formattedCapabilities.length,
@@ -1613,6 +1637,7 @@ export function createCapabilityWorkflowService({
           : 'No matching reusable workflow found. Compose a new workflow and save it if generally reusable.',
       },
       reusableWorkflows,
+      remoteWorkers,
       ...(moduleNodes ? { moduleNodes } : {}),
       ...(recommendedWorkflow ? { recommendedWorkflow } : {}),
       capabilities: formattedCapabilities,
@@ -2409,7 +2434,9 @@ export function createCapabilityWorkflowService({
               err.calleeNodeId = subReceipt.failure?.nodeId || null;
               throw err;
             }
-            const rawChildOutput = subReceipt.finalOutputSummary;
+            const rawChildOutput = Object.prototype.hasOwnProperty.call(subReceipt, Symbol.for('atax.techne.finalOutput'))
+              ? subReceipt[Symbol.for('atax.techne.finalOutput')]
+              : subReceipt.finalOutputSummary;
             output = applyTypedPortMapping({
               mapping: node.outputMapping,
               sourceData: rawChildOutput,
@@ -2424,6 +2451,29 @@ export function createCapabilityWorkflowService({
                 verificationEvidence: [`workflow_invoke:${targetWorkflowId}@r${subReceipt.workflowRevision}`, `run:${subReceipt.runId}`],
               })
             );
+          } else if (kind === REMOTE_WORKFLOW_NODE_KIND) {
+            if (!effectiveRemoteWorkflowAdapter) {
+              const err = new Error('Remote workflow adapter is not configured on this ATAX runtime.');
+              err.code = 'REMOTE_UNAVAILABLE';
+              throw err;
+            }
+            const remoteRes = await effectiveRemoteWorkflowAdapter.executeNode({
+              db,
+              principal,
+              workflow,
+              run,
+              node,
+              nodeInput,
+              timeoutMs: Math.max(250, Math.min(nodeTimeout, budgetTracker.remainingMs())),
+              abortSignal: runAbortController.signal,
+              parentProvenance: {
+                callChain: currentCallChain,
+                depth: _depth,
+              },
+              resolveGlobalWorkflow: async (sourceId) =>
+                store.getWorkflow(db, { ownerId: principal.id, workflowId: sourceId, nowMs: Date.now() }),
+            });
+            output = remoteRes;
           } else if (kind === 'branch') {
             const field = node.conditionField ? readPath(nodeInput, node.conditionField) : nodeInput;
             const passed = node.equals !== undefined ? field === node.equals : Boolean(field);

@@ -158,6 +158,11 @@ export class AppiumAutomationEngine {
       deviceName: req.args.deviceName,
       udid: deviceId,
       newCommandTimeoutSeconds: req.args.newCommandTimeoutSeconds,
+      showServerLogs: req.args.showServerLogs,
+      serverStartupTimeout: req.args.serverStartupTimeout,
+      prerun: req.args.prerun,
+      display: req.args.display,
+      appArgs: req.args.appArgs,
     });
 
     try {
@@ -264,7 +269,10 @@ export class AppiumAutomationEngine {
         if (req.args.clearExisting) {
           await this._wd('POST', `/session/${sid}/element/${elementId}/clear`, {}, t);
         }
-        await this._wd('POST', `/session/${sid}/element/${elementId}/value`, { text: req.args.text }, t);
+        await this._wd('POST', `/session/${sid}/element/${elementId}/value`, {
+          text: req.args.text,
+          value: Array.from(req.args.text),
+        }, t);
         return { ok: true, operation: 'input_text', sessionId: session.sessionId, elementId, length: req.args.text.length };
       }
 
@@ -342,10 +350,14 @@ export class AppiumAutomationEngine {
           : ['text', 'label', 'enabled', 'displayed'];
         const properties = {};
         for (const attr of attributes) {
-          if (attr === 'text') {
-            properties.text = await this._wd('GET', `/session/${sid}/element/${elementId}/text`, undefined, t);
-          } else {
-            properties[attr] = await this._wd('GET', `/session/${sid}/element/${elementId}/attribute/${encodeURIComponent(attr)}`, undefined, t);
+          try {
+            if (attr === 'text') {
+              properties.text = await this._wd('GET', `/session/${sid}/element/${elementId}/text`, undefined, t);
+            } else {
+              properties[attr] = await this._wd('GET', `/session/${sid}/element/${elementId}/attribute/${encodeURIComponent(attr)}`, undefined, t);
+            }
+          } catch {
+            properties[attr] = null;
           }
         }
         return { ok: true, operation: 'read_properties', sessionId: session.sessionId, elementId, properties };

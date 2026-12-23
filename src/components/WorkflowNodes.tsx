@@ -945,3 +945,114 @@ export const BrainContextWorkflowNode = React.memo(function BrainContextWorkflow
     </div>
   );
 });
+
+export const REMOTE_WORKFLOW_NODE_SIZE = { width: 324, height: 224 };
+
+export interface RemoteWorkflowNodeData {
+  id: string;
+  label: string;
+  workerId: string;
+  os: string;
+  availability: string;
+  operation: 'discover_workflows' | 'execute_workflow' | 'execute_global_workflow' | 'automation_execute';
+  workflowName: string;
+  capabilities?: string[];
+  inputSchema?: Record<string, unknown> | null;
+  outputSchema?: Record<string, unknown> | null;
+  inputsJson?: string;
+  lastResultSummary?: string | null;
+  lastStatus?: 'idle' | 'running' | 'completed' | 'failed';
+  onUpdateNode?: (patch: Partial<RemoteWorkflowNodeData>) => void;
+  onExecuteNode?: () => void;
+  [key: string]: unknown;
+}
+
+export const RemoteWorkflowNode = React.memo(function RemoteWorkflowNode({
+  data,
+  selected,
+}: NodeProps) {
+  const item = data as unknown as RemoteWorkflowNodeData;
+  const op = item.operation || 'execute_workflow';
+  const onUpdate = item.onUpdateNode;
+  const isOnline = item.availability === 'available' || item.availability === 'idle';
+  const inputKeys =
+    item.inputSchema && typeof item.inputSchema === 'object' && 'properties' in item.inputSchema
+      ? Object.keys((item.inputSchema as { properties?: Record<string, unknown> }).properties || {})
+      : [];
+
+  return (
+    <div
+      data-testid="remote-workflow-node"
+      data-worker-id={item.workerId}
+      data-remote-workflow={item.workflowName}
+      className={`rounded-xl border bg-slate-950/95 text-slate-100 shadow-lg ${
+        selected ? 'border-cyan-400 ring-2 ring-cyan-400/40' : 'border-cyan-800/70'
+      }`}
+      style={{ width: REMOTE_WORKFLOW_NODE_SIZE.width, minHeight: REMOTE_WORKFLOW_NODE_SIZE.height }}
+    >
+      <Handle id="in" type="target" position={Position.Left} className="!h-3 !w-3 !bg-sky-400" />
+      <Handle id="out" type="source" position={Position.Right} className="!h-3 !w-3 !bg-cyan-400" />
+      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-cyan-300">
+          Remote · {item.os || 'device'}
+        </span>
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] font-medium border ${
+            isOnline
+              ? 'bg-emerald-950/80 text-emerald-200 border-emerald-700/60'
+              : 'bg-amber-950/80 text-amber-200 border-amber-700/60'
+          }`}
+        >
+          {item.availability || 'unknown'}
+        </span>
+      </div>
+      <div className="space-y-2 px-3 py-2.5">
+        <div className="truncate text-sm font-semibold text-white">{item.label || item.workflowName || item.workerId}</div>
+        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+          <span className="truncate">{item.workerId}</span>
+          <span>{(item.capabilities || []).length} caps</span>
+        </div>
+        {inputKeys.length > 0 && (
+          <div className="text-[10px] font-mono text-cyan-300/90 truncate">
+            inputs: {inputKeys.join(', ')}
+          </div>
+        )}
+        {onUpdate && (
+          <div className="space-y-1.5 nodrag">
+            <input
+              type="text"
+              aria-label="Remote workflow name"
+              placeholder="Remote workflow name..."
+              value={item.workflowName || ''}
+              onChange={(e) => onUpdate({ workflowName: e.target.value })}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-200 placeholder-slate-500"
+            />
+            <input
+              type="text"
+              aria-label="Remote workflow inputs JSON"
+              placeholder='{"title":"...","body":"..."}'
+              value={item.inputsJson || '{}'}
+              onChange={(e) => onUpdate({ inputsJson: e.target.value })}
+              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-mono text-slate-200 placeholder-slate-500"
+            />
+          </div>
+        )}
+        {item.onExecuteNode && (
+          <button
+            type="button"
+            onClick={item.onExecuteNode}
+            disabled={item.lastStatus === 'running'}
+            className="nodrag w-full rounded bg-cyan-700/80 hover:bg-cyan-600 disabled:opacity-50 px-2 py-1 text-[11px] font-medium text-white cursor-pointer"
+          >
+            {item.lastStatus === 'running' ? 'Executing on Remote...' : `Execute ${op}`}
+          </button>
+        )}
+        {item.lastResultSummary && (
+          <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1 text-[10px] font-mono text-slate-300 truncate">
+            {item.lastResultSummary}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});

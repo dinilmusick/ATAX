@@ -1155,9 +1155,10 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     };
   }
 }
+const sharedLocalWorkerStore = createLocalWorkerStore({}, fetch);
 const distributedWorkflowDispatcher = createDistributedWorkflowDispatcher({
   dispatchStore: defaultWorkflowDispatchStore,
-  localWorkerStore: createLocalWorkerStore({}, fetch),
+  localWorkerStore: sharedLocalWorkerStore,
 });
 const defaultModuleAdapterRegistry = createDefaultModuleAdapterRegistry({
   getTools: () => TOOLS,
@@ -1169,6 +1170,8 @@ const capabilityWorkflowService = createCapabilityWorkflowService({
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
   dispatcher: distributedWorkflowDispatcher,
+  localWorkerStore: sharedLocalWorkerStore,
+  dispatchStore: defaultWorkflowDispatchStore,
   moduleAdapterRegistry: defaultModuleAdapterRegistry,
 });
 const CAPABILITY_WORKFLOW_TOOLS = createCapabilityWorkflowTools(capabilityWorkflowService);

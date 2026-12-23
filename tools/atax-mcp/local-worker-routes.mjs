@@ -22,6 +22,7 @@ import {
   resolveMessageEntityMentions,
 } from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
+import { normalizeRemoteWorkerDescriptor } from '../../shared/remote-workflow-protocol.mjs';
 import {
   extractVaultBindingsFromAppRow,
   isForbiddenAppEnvKey,
@@ -1344,7 +1345,10 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
 
     if (req.method === 'GET' && url.pathname === '/api/local-workers') {
       const workers = await store.listWorkers();
-      return json({ providerId: 'local_daemon', workers });
+      const remoteWorkers = (Array.isArray(workers) ? workers : [])
+        .map((w) => normalizeRemoteWorkerDescriptor(w))
+        .filter(Boolean);
+      return json({ providerId: 'local_daemon', workers, remoteWorkers });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/local-workers/fleet') {

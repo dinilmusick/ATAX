@@ -104,6 +104,7 @@ export const BUILT_IN_NODE_KIND_TO_CATEGORY = Object.freeze({
   capability_endpoint: 'techne',
   [WORKFLOW_INVOKE_NODE_KIND]: 'techne',
   [LEGACY_SUBWORKFLOW_NODE_KIND]: 'techne',
+  remote_workflow: 'techne',
   branch: 'techne',
   eval: 'techne',
   script: 'techne',
@@ -1066,6 +1067,14 @@ export const WORKFLOW_NODE_HANDLE_SPECS = Object.freeze({
     ]),
     outputs: Object.freeze([
       Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'Deployment status or list' }),
+    ]),
+  }),
+  remote_workflow: Object.freeze({
+    inputs: Object.freeze([
+      Object.freeze({ id: 'in', direction: 'input', dataTypes: Object.freeze(['any', 'object', 'capability_output']), description: 'Typed inputs for the remote worker operation or local workflow' }),
+    ]),
+    outputs: Object.freeze([
+      Object.freeze({ id: 'out', direction: 'output', dataTypes: Object.freeze(['capability_output', 'object', 'any']), description: 'Structured result and provenance returned by the selected remote worker' }),
     ]),
   }),
 });

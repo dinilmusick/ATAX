@@ -153,11 +153,25 @@ export class MacOSMac2Adapter extends BaseDriverAdapter {
     const caps = super.buildCapabilities(options);
     if (options.appId) caps['appium:bundleId'] = options.appId;
     if (options.showServerLogs !== undefined) caps['appium:showServerLogs'] = Boolean(options.showServerLogs);
+    if (options.serverStartupTimeout !== undefined) caps['appium:serverStartupTimeout'] = Number(options.serverStartupTimeout);
+    if (options.prerun !== undefined) caps['appium:prerun'] = options.prerun;
     return caps;
   }
   translateSelector({ strategy, value }) {
     if (strategy === 'predicate') return { using: '-ios predicate string', value };
     if (strategy === 'role') return { using: 'xpath', value: `//XCUIElementType${value.replace(/^XCUIElementType/, '')}` };
+    if (strategy === 'text') {
+      return {
+        using: 'xpath',
+        value: `//*[@title=${escapeXpathLiteral(value)} or @label=${escapeXpathLiteral(value)} or @value=${escapeXpathLiteral(value)} or @identifier=${escapeXpathLiteral(value)}]`,
+      };
+    }
+    if (strategy === 'text_contains') {
+      return {
+        using: 'xpath',
+        value: `//*[contains(@title,${escapeXpathLiteral(value)}) or contains(@label,${escapeXpathLiteral(value)}) or contains(@value,${escapeXpathLiteral(value)})]`,
+      };
+    }
     return super.translateSelector({ strategy, value });
   }
   buildLaunchScript(appId) { return { script: 'macos: launchApp', args: [{ bundleId: appId }] }; }
