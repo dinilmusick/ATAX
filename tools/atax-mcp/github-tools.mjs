@@ -1,4 +1,4 @@
-import {resolveProviderAccount,availableAccounts} from './provider-accounts.mjs';
+import {resolveProviderAccount,availableAccounts,buildUnifiedAccounts,resolveUnifiedCredential} from './provider-accounts.mjs';
 import {FMRL_STATUS,validateFmrlAuthorization,normalizeAccountAlias} from './fmrl-authorization.mjs';
 import {hasPrVerificationReceipt} from './pr-preview-verify.mjs';
 import {ensureGithubFmrlPool,configureGithubFmrlRun,releaseGithubFmrlPool} from './fmrl-pool.mjs';
@@ -139,7 +139,7 @@ async function githubRequest(fetcher, url, token, {method='GET',body, anonymous=
   try {data=await res.json();}catch{throw new Error('GitHub returned invalid JSON');}
   return {status:res.status,ok:true,data};
 }
-function requireOk(res, context){if(!res.ok)throw new Error(`${context} failed (HTTP ${res.status}${res.message?`: ${res.message}`:''})`);return res.data;}
+function requireOk(res, context){if(!res.ok){const e=new Error(`${context} failed (HTTP ${res.status}${res.message?`: ${res.message}`:''})`);e.statusCode=res.status;throw e;}return res.data;}
 async function fetchJobLogLines(fetcher,repo,jobId,token,{throwOnError=false}={}) {
   const url=`${API}/repos/${repo}/actions/jobs/${jobId}/logs`;
   try{
@@ -532,18 +532,24 @@ function isGithubAccountQuarantinedInGravity(alias,nowMs=Date.now()){
 }
 function buildFallbackCiAccountsFromEnv(env,principal,excludeGithubAlias){
   const excluded=excludeGithubAlias?String(excludeGithubAlias).trim().toUpperCase():null;
+  const supported=new Set(SUPPORTED_CI_PROVIDERS.map((s)=>String(s).toLowerCase()));
+  const seen=new Set();
   const accounts=[];
-  for(const provider of SUPPORTED_CI_PROVIDERS){
-    let aliases=[];
-    try{
-      aliases=availableAccounts(env,principal,provider)||[];
-    }catch{
-      aliases=[];
-    }
-    for(const alias of aliases){
-      if(provider==='github'&&excluded&&String(alias).trim().toUpperCase()===excluded)continue;
-      accounts.push({provider,alias,enabled:true,health:{state:'healthy'}});
-    }
+  let unified=[];
+  try{
+    unified=buildUnifiedAccounts(env,principal)||[];
+  }catch{
+    unified=[];
+  }
+  for(const acc of unified){
+    const provider=String(acc?.provider||'').trim().toLowerCase();
+    const alias=String(acc?.alias||'').trim().toUpperCase();
+    if(!provider||!alias||!supported.has(provider))continue;
+    if(provider==='github'&&excluded&&alias===excluded)continue;
+    const key=`${provider}:${alias}`;
+    if(seen.has(key))continue;
+    seen.add(key);
+    accounts.push({provider,alias,enabled:acc.enabled!==false,health:acc.health||{state:'healthy'}});
   }
   return accounts;
 }
@@ -607,7 +613,7 @@ async function dispatchWorkflow(a,_db,p,ctx){
       allow_direct_private_github_actions:true,
       interactive_client:false,
     },
-    resolveCredential:(prov,alias)=>resolveProviderAccount(ctx.env,p,prov,alias),
+    resolveCredential:(prov,alias)=>resolveUnifiedCredential(ctx.env,p,prov,alias),
     fetcher:ctx.fetcher,
     gravityFailoverState:defaultGravityFailoverState,
     nowMs,
