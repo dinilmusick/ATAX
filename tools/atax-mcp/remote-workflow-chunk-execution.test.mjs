@@ -205,3 +205,60 @@ test('generalized multi-destination chunking dispatches parallel remote + sandbo
   assert.equal(sRec.unlockedDispatches.length, 1);
   assert.equal(sRec.unlockedDispatches[0].nodeId, 'm1');
 });
+
+test('coalesces Android and iOS remote worker workflows into typed workflow_chunk dispatches', async () => {
+  const store = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore: store,
+    gravityRouter: async ({ node }) => {
+      const wid = node?.input?.workerId || 'pool';
+      return {
+        ok: true,
+        profileId: 'local_first_low_cost',
+        decisionId: `grav_${wid}`,
+        selected: { provider: 'atax_remote', resourceId: wid, workerId: wid, targetClass: 'remote_device' },
+      };
+    },
+  });
+
+  const wf = {
+    id: 'wf_mobile_chunks',
+    ownerId: PRINCIPAL.id,
+    kind: 'temporary',
+    revision: 1,
+    definition: {
+      nodes: [
+        { id: 'a1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_android_apps_list', input: { workerId: 'pixel-android-1', query: 'chrome' } },
+        { id: 'a2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_android_open_url', input: { workerId: 'pixel-android-1', url: 'https://example.com' } },
+        { id: 'i1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_ios_run_shortcut', input: { workerId: 'iphone-ios-1', shortcutName: 'Morning Brief' } },
+        { id: 'i2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_compute_remote_ios_notify', input: { workerId: 'iphone-ios-1', title: 'Done', message: 'Chunk finished' } },
+      ],
+      edges: [
+        { source: 'a1', target: 'a2' },
+        { source: 'i1', target: 'i2' },
+      ],
+    },
+  };
+
+  const admitted = await dispatcher.admitAndDecomposeRun({
+    db: null,
+    principal: PRINCIPAL,
+    workflow: wf,
+    run: { id: 'run_mobile_1', workflowRevision: 1, correlationId: 'corr_mobile_1' },
+    definitionSnapshot: wf.definition,
+  });
+
+  assert.equal(admitted.dispatches.length, 2);
+  const androidDisp = admitted.dispatches.find((d) => d.targetWorkerId === 'pixel-android-1');
+  const iosDisp = admitted.dispatches.find((d) => d.targetWorkerId === 'iphone-ios-1');
+  assert.ok(androidDisp, 'expected Android workflow_chunk dispatch');
+  assert.ok(iosDisp, 'expected iOS workflow_chunk dispatch');
+  assert.deepEqual(
+    androidDisp.envelope.inputs.value.nodes.map((n) => n.operation),
+    ['android.list_apps', 'android.open_url'],
+  );
+  assert.deepEqual(
+    iosDisp.envelope.inputs.value.nodes.map((n) => n.operation),
+    ['ios.run_shortcut', 'ios.notify'],
+  );
+});
