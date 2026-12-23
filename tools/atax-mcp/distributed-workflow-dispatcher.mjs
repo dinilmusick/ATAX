@@ -4,6 +4,7 @@ import {
   classifyNodeComputeDestination,
   extractNodeTargetWorkerId,
   isRemoteChunkEligibleNode,
+  isRepoOrBurrowNode,
   mapEndpointToRemoteOp,
   buildChunkDispatchArtifacts,
 } from './remote-workflow-chunks.mjs';
@@ -1082,7 +1083,15 @@ export function resolveNodeGravityProfile(node = {}, policy = {}) {
   const endpointId = String(node?.endpointId || node?.operation || '').trim().toLowerCase();
   const workloadClass = String(node?.placement?.workloadClass || node?.workloadClass || '').trim().toLowerCase();
 
-  if (kind === 'ferna_furnace' || category === 'ferna' || capabilityId.includes('ferna') || endpointId.includes('furnace')) {
+  if (
+    kind === 'ferna_furnace' ||
+    category === 'ferna' ||
+    capabilityId.includes('ferna') ||
+    endpointId.includes('furnace') ||
+    endpointId.startsWith('atax_ci_') ||
+    endpointId.startsWith('atax_browser_test_') ||
+    endpointId.startsWith('atax_fmrl_')
+  ) {
     return 'ferna_furnace';
   }
   if (
@@ -2404,8 +2413,17 @@ export function createDistributedWorkflowDispatcher({
     });
     for (const chunk of coalescedChunks) {
       const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
+      const chunkTargetClass = chunk.targetClass || 'remote_device';
       const gravityDecision = await selectComputeViaGravity({
-        node: { ...anchor, placement: { ...(anchor.placement || {}), targetClass: 'remote_device', workerId: chunk.workerId } },
+        node: {
+          ...anchor,
+          placement: {
+            ...(anchor.placement || {}),
+            targetClass: chunkTargetClass,
+            ...(chunk.workerId ? { workerId: chunk.workerId } : {}),
+            ...(chunk.providerHint ? { provider: chunk.providerHint } : {}),
+          },
+        },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
       const built = buildChunkDispatchArtifacts({
@@ -2422,9 +2440,12 @@ export function createDistributedWorkflowDispatcher({
         node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
       });
       const selectedRes = gravityDecision?.selected || null;
-      const targetClass = explicitWid && isRemoteChunkEligibleNode(node) ? 'remote_device'
+      let targetClass = explicitWid && isRemoteChunkEligibleNode(node) ? 'remote_device'
         : selectedRes ? mapGravityResourceToTargetClass(selectedRes)
         : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass) ? node.placement.targetClass : 'remote_device');
+      if (isRepoOrBurrowNode(node) && targetClass === 'non_repo_ci' && !node?.placement?.targetClass) {
+        targetClass = explicitWid ? 'remote_device' : 'cloudflare_worker';
+      }
       const targetWorkerId = (explicitWid && isRemoteChunkEligibleNode(node) ? explicitWid : null) ||
         selectedRes?.workerId || selectedRes?.metadata?.workerId || selectedRes?.resourceId || selectedRes?.id || node?.placement?.workerId || null;
 
@@ -2865,8 +2886,17 @@ export function createDistributedWorkflowDispatcher({
     for (const chunk of nextChunks) {
       if (refreshedDispatches.some((d) => d.nodeId === chunk.chunkId && (d.status === 'pending' || d.status === 'accepted' || d.status === 'running' || d.status === 'succeeded'))) continue;
       const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
+      const chunkTargetClass = chunk.targetClass || 'remote_device';
       const gravityDecision = await selectComputeViaGravity({
-        node: { ...anchor, placement: { ...(anchor.placement || {}), targetClass: 'remote_device', workerId: chunk.workerId } },
+        node: {
+          ...anchor,
+          placement: {
+            ...(anchor.placement || {}),
+            targetClass: chunkTargetClass,
+            ...(chunk.workerId ? { workerId: chunk.workerId } : {}),
+            ...(chunk.providerHint ? { provider: chunk.providerHint } : {}),
+          },
+        },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
       const built = buildChunkDispatchArtifacts({

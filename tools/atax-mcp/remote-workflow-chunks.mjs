@@ -84,6 +84,21 @@ export function isRemoteChunkEligibleNode(node) {
   return kind === 'storage_volume' && Boolean(extractNodeTargetWorkerId(node));
 }
 
+const REPO_OR_BURROW_PREFIXES = [
+  'atax_github_',
+  'atax_terra_',
+  'atax_compute_app_',
+];
+
+export function isRepoOrBurrowNode(node) {
+  const kind = String(node?.kind || node?.type || 'capability_endpoint').toLowerCase();
+  const ep = String(node?.endpointId || node?.endpoint_id || '').trim().toLowerCase();
+  if (ep.startsWith('atax_github_codespace_')) return false;
+  if (ep.startsWith('atax_terra_burrow_ci_')) return false;
+  if (kind === 'terra_burrow') return true;
+  return REPO_OR_BURROW_PREFIXES.some((prefix) => ep.startsWith(prefix));
+}
+
 export function classifyNodeComputeDestination(node, planNode = null) {
   const kind = String(node?.kind || node?.type || 'capability_endpoint').toLowerCase();
   const isPureGlue = PURE_IN_CHUNK_NODE_KINDS.has(kind);
@@ -91,6 +106,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const ep = String(node?.endpointId || node?.endpoint_id || '').trim();
   const workerId = extractNodeTargetWorkerId(node);
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
+  const forbidCi = isRepoOrBurrowNode(node);
 
   let targetClass = normalizeChunkTargetClass(node?.placement?.targetClass)
     || normalizeChunkTargetClass(planNode?.targetClass);
@@ -109,6 +125,11 @@ export function classifyNodeComputeDestination(node, planNode = null) {
     }
   }
 
+  // Repos & burrows must never be routed to CI unless explicitly overridden via placement.targetClass
+  if (forbidCi && targetClass === 'non_repo_ci' && !node?.placement?.targetClass) {
+    targetClass = workerId ? 'remote_device' : 'cloudflare_worker';
+  }
+
   const destinationKey = targetClass === 'remote_device'
     ? `remote_device:${workerId || 'pool'}`
     : `${targetClass}:${providerHint || 'pool'}`;
@@ -119,6 +140,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
     workerId: targetClass === 'remote_device' ? workerId : null,
     providerHint,
     isPureGlue,
+    forbidCi,
   };
 }
 
@@ -300,6 +322,8 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
   return { dispatch, outboxEvent };
 }
 
+const SUBREQUEST_SAFE_POLL_BACKOFF_MS = [400, 600, 900, 1200, 1600, 2000, 2500, 3000];
+
 export async function tryExecuteFullRemoteChunk({
   workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
   awaitCompletion, db, principal, entityKind, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore,
@@ -311,26 +335,68 @@ export async function tryExecuteFullRemoteChunk({
     workflowRevision: workflow.revision ?? 1, inputs, completedOutputs: {}, existingDispatches: [], confirmed, nowMs,
   });
   const probe = coalesceWorkflowChunks({ definitionSnapshot: workflow.definition, decomposition: probeDecomp });
-  if (
-    probe.chunks.length !== 1 ||
-    probe.chunks[0].targetClass !== 'remote_device' ||
-    !probe.chunks[0].workerId ||
-    probe.unchunkedReadyNodes.length !== 0 ||
-    probe.chunks[0].nodeOrder.length !== nodes.length
-  ) {
+
+  const isSingleRemoteChunk = (
+    probe.chunks.length === 1 &&
+    probe.chunks[0].targetClass === 'remote_device' &&
+    probe.unchunkedReadyNodes.length === 0 &&
+    probe.chunks[0].nodeOrder.length === nodes.length
+  );
+
+  // Detect heavy or heterogeneous multi-chunk workflows on live distributed runtimes
+  // so they are durably admitted to Supabase, decomposed into compatible compute-pool chunks,
+  // and broadcast via Supabase outbox events rather than exhausting Cloudflare Worker subrequests (503).
+  const isLiveDistributedRuntime = Boolean(
+    context?.autoAdmitDistributed === true ||
+    workflow?.definition?.policy?.autoDecompose === true ||
+    context?.env?.SUPABASE_URL
+  );
+  const distinctTargets = new Set(
+    nodes
+      .map((n) => classifyNodeComputeDestination(n))
+      .filter((d) => !d.isPureGlue)
+      .map((d) => d.targetClass)
+  );
+  const isHeavyOrHeterogeneous = isLiveDistributedRuntime && (
+    probe.chunks.length > 1 ||
+    (probe.chunks.length === 1 && !isSingleRemoteChunk) ||
+    distinctTargets.size >= 2 ||
+    nodes.length >= 5
+  );
+
+  if (!isSingleRemoteChunk && !isHeavyOrHeterogeneous) {
     return null;
   }
+
   const admitted = await admitWorkflowRun({
     db, principal, workflowId: workflow.id, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
   });
+
+  if (!isSingleRemoteChunk || awaitCompletion === false) {
+    return {
+      ...admitted,
+      distributed: {
+        executionMode: 'event_driven',
+        decomposedChunks: probe.chunks.length,
+        targetClasses: Array.from(distinctTargets),
+        autoAdmittedForComputePool: true,
+      },
+    };
+  }
+
   const chunkDispatch = Array.isArray(admitted.dispatches) ? admitted.dispatches[0] : null;
-  if (!chunkDispatch?.dispatchId || awaitCompletion === false) return admitted;
+  const chunkDispatchId = chunkDispatch?.dispatchId || (Array.isArray(admitted.initialDispatchIds) ? admitted.initialDispatchIds[0] : null);
+  if (!chunkDispatchId) return admitted;
+
+  // Subrequest-safe bounded exponential backoff polling (max 8 Supabase reads)
+  // prevents Cloudflare Workers from hitting the 50-subrequest limit / HTTP 503.
   const pollStart = Date.now();
-  const maxWaitMs = Math.min(Math.max(3000, Number(timeoutMs) || 20000), 20000);
+  const maxWaitMs = Math.min(Math.max(3000, Number(timeoutMs) || 12500), 15000);
   let latest = null;
-  while (Date.now() - pollStart < maxWaitMs) {
-    await new Promise((r) => setTimeout(r, 900));
-    latest = await dispatchStore.getDispatch(db, { ownerId: principal.id, dispatchId: chunkDispatch.dispatchId });
+  for (const delayMs of SUBREQUEST_SAFE_POLL_BACKOFF_MS) {
+    if (Date.now() - pollStart >= maxWaitMs) break;
+    await new Promise((r) => setTimeout(r, Math.min(delayMs, Math.max(100, maxWaitMs - (Date.now() - pollStart)))));
+    latest = await dispatchStore.getDispatch(db, { ownerId: principal.id, dispatchId: chunkDispatchId });
     if (latest && (latest.status === 'succeeded' || latest.status === 'failed' || latest.status === 'cancelled')) break;
   }
   if (!latest || (latest.status !== 'succeeded' && latest.status !== 'failed')) return admitted;
@@ -342,7 +408,15 @@ export async function tryExecuteFullRemoteChunk({
     entityKind, workflowId: workflow.id, runId: admitted.runId, workflowKind: workflow.kind, workflowScope: workflow.kind, workflowRevision: workflow.revision,
     status: latest.status === 'succeeded' ? 'completed' : 'failed', steps,
     finalOutputSummary: out.finalOutput !== undefined ? out.finalOutput : out,
-    distributed: { executionMode: 'workflow_chunk', targetClass: 'remote_device', workerId: chunkDispatch.targetWorkerId, dispatchId: chunkDispatch.dispatchId, chunkId: chunkDispatch.nodeId, coalescedNodes: probe.chunks[0].nodeOrder, provider: chunkDispatch.selectedProvider || 'atax_remote' },
+    distributed: {
+      executionMode: 'workflow_chunk',
+      targetClass: 'remote_device',
+      workerId: chunkDispatch?.targetWorkerId || latest.targetWorkerId || probe.chunks[0].workerId || null,
+      dispatchId: chunkDispatchId,
+      chunkId: chunkDispatch?.nodeId || latest.nodeId || probe.chunks[0].chunkId,
+      coalescedNodes: probe.chunks[0].nodeOrder,
+      provider: chunkDispatch?.selectedProvider || latest.selectedProvider || 'atax_remote',
+    },
     checkpoints: [], failure: latest.status === 'failed' ? { message: latest.errorMessage || out.error || 'Remote workflow chunk failed.' } : null,
     startedAt: new Date(pollStart).toISOString(), completedAt: new Date().toISOString(), durationMs: Date.now() - pollStart,
   };

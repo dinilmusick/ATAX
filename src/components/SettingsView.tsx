@@ -48,7 +48,7 @@ interface PendingRemoteEnrollment {
 }
 
 interface RemoteDeviceToken {
-  tokenId: string;
+  tokenId: string | null;
   workerId: string;
   platform?: string | null;
   deviceName?: string | null;
@@ -56,6 +56,12 @@ interface RemoteDeviceToken {
   revokedAt?: string | null;
   createdAt?: string | null;
   lastUsedAt?: string | null;
+  authType?: 'token' | 'legacy_key' | string;
+  online?: boolean;
+  status?: string | null;
+  lastHeartbeatAt?: string | null;
+  hostname?: string | null;
+  arch?: string | null;
 }
 
 async function jsonResponse<T>(response: Response): Promise<T> {
@@ -176,14 +182,17 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
   }, [authenticated, loadStatus]);
 
-  const loadRemotePairingState = useCallback(async () => {
+  const loadRemotePairingState = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
     if (!authenticated) {
       setPendingEnrollments([]);
       setPairedTokens([]);
       return;
     }
-    setLoadingRemotes(true);
-    setRemoteError(null);
+    if (!silent) {
+      setLoadingRemotes(true);
+      setRemoteError(null);
+    }
     try {
       const [pendingRes, tokensRes] = await Promise.all([
         fetch('/api/local-workers/enroll/pending', { cache: 'no-store', credentials: 'include' }),
@@ -194,19 +203,31 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         return;
       }
       const pendingData = await jsonResponse<{ enrollments?: PendingRemoteEnrollment[]; error?: string }>(pendingRes);
-      const tokensData = await jsonResponse<{ tokens?: RemoteDeviceToken[]; error?: string }>(tokensRes);
+      const tokensData = await jsonResponse<{
+        tokens?: RemoteDeviceToken[];
+        pairedDevices?: RemoteDeviceToken[];
+        error?: string;
+      }>(tokensRes);
       if (!pendingRes.ok) {
         throw new Error(pendingData.error || `Pending enrollments unavailable (HTTP ${pendingRes.status})`);
       }
       setPendingEnrollments(Array.isArray(pendingData.enrollments) ? pendingData.enrollments : []);
       if (tokensRes.ok) {
-        const list = Array.isArray(tokensData.tokens) ? tokensData.tokens : [];
+        const list = Array.isArray(tokensData.pairedDevices)
+          ? tokensData.pairedDevices
+          : Array.isArray(tokensData.tokens)
+            ? tokensData.tokens
+            : [];
         setPairedTokens(list.filter((t) => !t.revokedAt));
       }
     } catch (err) {
-      setRemoteError(err instanceof Error ? err.message : 'Unable to load ATAX Remote pairing state.');
+      if (!silent) {
+        setRemoteError(err instanceof Error ? err.message : 'Unable to load ATAX Remote pairing state.');
+      }
     } finally {
-      setLoadingRemotes(false);
+      if (!silent) {
+        setLoadingRemotes(false);
+      }
     }
   }, [authenticated, loadStatus]);
 
@@ -221,6 +242,27 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   useEffect(() => {
     void loadRemotePairingState();
   }, [loadRemotePairingState, refreshTick]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadRemotePairingState({ silent: true });
+    };
+    const intervalId = window.setInterval(poll, 4000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadRemotePairingState({ silent: true });
+      }
+    };
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [authenticated, loadRemotePairingState]);
 
   const handleApproveEnrollment = async (payload: { sessionId?: string; userCode?: string }) => {
     const code = (payload.userCode || '').trim().toUpperCase();
@@ -290,15 +332,22 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   };
 
   const handleRevokeRemoteToken = async (token: RemoteDeviceToken) => {
-    setRemoteActionKey(`revoke:${token.tokenId}`);
+    const actionId = token.tokenId || token.workerId;
+    setRemoteActionKey(`revoke:${actionId}`);
     setRemoteError(null);
     setRemoteNotice(null);
     try {
-      const res = await fetch('/api/local-workers/tokens/revoke', {
+      const endpoint = token.tokenId
+        ? '/api/local-workers/tokens/revoke'
+        : '/api/local-workers/workers/remove';
+      const payload = token.tokenId
+        ? { tokenId: token.tokenId }
+        : { workerId: token.workerId };
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tokenId: token.tokenId }),
+        body: JSON.stringify(payload),
       });
       const data = await jsonResponse<{ error?: string }>(res);
       if (res.status === 401) {
@@ -306,12 +355,16 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         return;
       }
       if (!res.ok) {
-        throw new Error(data.error || `Revoke failed (HTTP ${res.status})`);
+        throw new Error(data.error || `Remove failed (HTTP ${res.status})`);
       }
-      setRemoteNotice(`Revoked device token for ${token.workerId}.`);
+      setRemoteNotice(
+        token.tokenId
+          ? `Revoked and removed ${token.workerId}.`
+          : `Removed worker ${token.workerId}.`
+      );
       await loadRemotePairingState();
     } catch (err) {
-      setRemoteError(err instanceof Error ? err.message : 'Unable to revoke device token.');
+      setRemoteError(err instanceof Error ? err.message : 'Unable to remove paired device.');
     } finally {
       setRemoteActionKey(null);
     }
@@ -1007,18 +1060,30 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 </div>
                 <div className="space-y-1.5">
                   {pairedTokens.map((tok) => {
-                    const revoking = remoteActionKey === `revoke:${tok.tokenId}`;
+                    const actionId = tok.tokenId || tok.workerId;
+                    const revoking = remoteActionKey === `revoke:${actionId}`;
+                    const isOnline = Boolean(tok.online);
+                    const actionLabel = tok.tokenId ? 'Revoke' : 'Remove';
                     return (
                       <div
-                        key={tok.tokenId}
+                        key={actionId}
                         className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
                       >
                         <div className="space-y-0.5">
-                          <div className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
-                            {tok.workerId}
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-block w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-zinc-500'}`}
+                              title={isOnline ? 'Online' : 'Offline'}
+                            />
+                            <span className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
+                              {tok.workerId}
+                            </span>
+                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-grid)] text-[var(--atax-theme-text-muted)]">
+                              {isOnline ? 'Online' : 'Offline'}
+                            </span>
                           </div>
                           <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                            {[tok.platform, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
+                            {[tok.platform, tok.arch, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                         <Button
@@ -1029,7 +1094,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                           onClick={() => void handleRevokeRemoteToken(tok)}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          {revoking ? 'Revoking…' : 'Revoke'}
+                          {revoking ? (tok.tokenId ? 'Revoking…' : 'Removing…') : actionLabel}
                         </Button>
                       </div>
                     );

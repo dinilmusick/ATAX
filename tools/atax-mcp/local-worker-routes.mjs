@@ -411,7 +411,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const releasesUrl = `https://github.com/${repo}/releases`;
       const cliFallbackDownloadUrl = hasCustomReleasesRepo
         ? `${baseDownloadUrl}/install-atax-remote.sh`
-        : 'https://github.com/dinilsdesktopapps/atax-remote-apps/releases/latest/download/install-atax-remote.sh';
+        : 'https://github.com/dinilsdesktopapps/apps/releases/latest/download/install-atax-remote.sh';
       const mobilePortalUrl = `https://github.com/${mobileRepo}`;
       const mobileReleasesUrl = `https://github.com/${mobileRepo}/releases`;
       const macosManifestUrl = `https://raw.githubusercontent.com/${desktopRepo}/main/macos-latest.json`;
@@ -467,26 +467,84 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         return last && last.length <= 120 ? last : fallback;
       };
 
-      if (cached && now - cached.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+      const effectiveDownloadsCacheTtlMs = Math.min(REMOTE_DOWNLOADS_CACHE_TTL_MS, 60_000);
+      const parseIsoMs = (value) => {
+        if (!value || typeof value !== 'string') return 0;
+        const ms = Date.parse(value);
+        return Number.isFinite(ms) ? ms : 0;
+      };
+      const cleanTagVersion = (tag) => {
+        if (!tag || typeof tag !== 'string') return null;
+        return tag.trim().replace(/^(?:macos|linux|android|ios)-v/i, '').replace(/^v/i, '') || tag.trim();
+      };
+      let platformReleases = { macos: null, linux: null };
+
+      if (cached && now - cached.fetchedAt < effectiveDownloadsCacheTtlMs) {
         latestVersion = cached.latestVersion;
         publishedAt = cached.publishedAt;
         releaseChecked = cached.releaseChecked;
         releaseAssets = new Map(cached.releaseAssets);
+        platformReleases = cached.platformReleases || { macos: null, linux: null };
       } else {
         try {
-          const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, makeFetchOpts(ghHeaders));
-          if (resp && resp.ok) {
-            const data = await resp.json();
+          let resp = await fetcher(`https://api.github.com/repos/${repo}/releases?per_page=20`, makeFetchOpts(ghHeaders));
+          let rawList = resp && resp.ok ? await resp.json() : null;
+          if (!Array.isArray(rawList)) {
+            const latestResp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, makeFetchOpts(ghHeaders));
+            if (latestResp && latestResp.ok) {
+              const latestObj = await latestResp.json();
+              if (latestObj && typeof latestObj === 'object') {
+                resp = latestResp;
+                rawList = [latestObj];
+              }
+            }
+          }
+          if (Array.isArray(rawList)) {
+            const list = rawList.filter((r) => r && !r.draft && !r.prerelease);
             releaseChecked = true;
-            if (data?.tag_name) latestVersion = String(data.tag_name);
-            if (data?.published_at) publishedAt = String(data.published_at);
-            if (Array.isArray(data?.assets)) {
-              for (const asset of data.assets) {
+            if (list.length > 0) {
+              if (list[0]?.tag_name) latestVersion = String(list[0].tag_name);
+              if (list[0]?.published_at) publishedAt = String(list[0].published_at);
+            }
+            for (const rel of list) {
+              const tag = rel?.tag_name ? String(rel.tag_name) : null;
+              const relPublishedAt = rel?.published_at ? String(rel.published_at) : null;
+              const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+              for (const asset of assets) {
                 if (asset?.name && asset?.browser_download_url) {
-                  releaseAssets.set(String(asset.name), {
+                  const name = String(asset.name);
+                  const entry = {
+                    name,
                     url: String(asset.browser_download_url),
                     size: typeof asset.size === 'number' ? asset.size : null,
-                  });
+                    tag,
+                    publishedAt: relPublishedAt,
+                  };
+                  if (!releaseAssets.has(name)) {
+                    releaseAssets.set(name, entry);
+                  }
+                  if (!platformReleases.macos && /^ATAX-Remote-macOS.*\.zip$/i.test(name)) {
+                    platformReleases.macos = {
+                      filename: name,
+                      downloadUrl: entry.url,
+                      sizeBytes: entry.size,
+                      version: cleanTagVersion(tag),
+                      releaseTag: tag,
+                      publishedAt: relPublishedAt,
+                    };
+                  }
+                  if (!platformReleases.linux && /^atax-remote-linux\.tar\.gz$/i.test(name)) {
+                    const installAsset = assets.find((a) => String(a?.name || '') === 'install-atax-remote.sh' && a?.browser_download_url);
+                    platformReleases.linux = {
+                      filename: name,
+                      downloadUrl: entry.url,
+                      sizeBytes: entry.size,
+                      installScriptUrl: installAsset ? String(installAsset.browser_download_url) : null,
+                      version: cleanTagVersion(tag),
+                      releaseTag: tag,
+                      publishedAt: relPublishedAt,
+                    };
+                  }
                 }
               }
             }
@@ -496,6 +554,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               publishedAt,
               releaseChecked,
               releaseAssets: Array.from(releaseAssets.entries()),
+              platformReleases,
             });
           }
         } catch {
@@ -506,7 +565,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const desktopCacheKey = `desktop:${desktopRepo}`;
       const cachedDesktop = remoteDownloadsCache.get(desktopCacheKey);
       let desktopState = null;
-      if (cachedDesktop && now - cachedDesktop.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+      if (cachedDesktop && now - cachedDesktop.fetchedAt < effectiveDownloadsCacheTtlMs) {
         desktopState = cachedDesktop.state;
       } else {
         const [macosManifest, linuxManifest] = await Promise.all([
@@ -520,32 +579,74 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         remoteDownloadsCache.set(desktopCacheKey, { fetchedAt: now, state: desktopState });
       }
 
-      // Fetch public mobile manifests + releases from dinilsmobileapps/apps
+      // Fetch public mobile manifests + recent releases from dinilsmobileapps/apps
       const mobileCacheKey = `mobile:${mobileRepo}`;
       const cachedMobile = remoteDownloadsCache.get(mobileCacheKey);
       let mobileState = null;
-      if (cachedMobile && now - cachedMobile.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+      if (cachedMobile && now - cachedMobile.fetchedAt < effectiveDownloadsCacheTtlMs) {
         mobileState = cachedMobile.state;
       } else {
-        const [androidManifest, iosManifest, mobileLatestRelease] = await Promise.all([
+        const [androidManifest, iosManifest, mobileReleasesRaw0] = await Promise.all([
           fetchJsonSafe(androidManifestUrl, rawHeaders),
           fetchJsonSafe(iosManifestUrl, rawHeaders),
-          fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases/latest`, ghHeaders),
+          fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases?per_page=20`, ghHeaders),
         ]);
-        const mobileReleaseAssets = Array.isArray(mobileLatestRelease?.assets)
-          ? mobileLatestRelease.assets
-              .filter((a) => a?.name && a?.browser_download_url)
-              .map((a) => ({
-                name: String(a.name),
-                url: String(a.browser_download_url),
-                size: typeof a.size === 'number' ? a.size : null,
-              }))
-          : [];
+        let mobileReleasesRaw = Array.isArray(mobileReleasesRaw0) ? mobileReleasesRaw0 : null;
+        if (!mobileReleasesRaw) {
+          const mobileLatest = await fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases/latest`, ghHeaders);
+          if (mobileLatest && typeof mobileLatest === 'object') {
+            mobileReleasesRaw = [mobileLatest];
+          }
+        }
+        const mobileList = (Array.isArray(mobileReleasesRaw) ? mobileReleasesRaw : []).filter(
+          (r) => r && !r.draft && !r.prerelease
+        );
+        const mobileReleaseAssets = [];
+        let androidRelease = null;
+        let iosRelease = null;
+        for (const rel of mobileList) {
+          const tag = rel?.tag_name ? String(rel.tag_name) : null;
+          const relPublishedAt = rel?.published_at ? String(rel.published_at) : null;
+          const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+          for (const a of assets) {
+            if (!a?.name || !a?.browser_download_url) continue;
+            const item = {
+              name: String(a.name),
+              url: String(a.browser_download_url),
+              size: typeof a.size === 'number' ? a.size : null,
+              tag,
+              publishedAt: relPublishedAt,
+            };
+            mobileReleaseAssets.push(item);
+            if (!androidRelease && /\.apk$/i.test(item.name)) {
+              androidRelease = {
+                filename: item.name,
+                downloadUrl: item.url,
+                sizeBytes: item.size,
+                version: cleanTagVersion(tag),
+                releaseTag: tag,
+                publishedAt: relPublishedAt,
+              };
+            }
+            if (!iosRelease && /\.ipa$/i.test(item.name)) {
+              iosRelease = {
+                filename: item.name,
+                downloadUrl: item.url,
+                sizeBytes: item.size,
+                version: cleanTagVersion(tag),
+                releaseTag: tag,
+                publishedAt: relPublishedAt,
+              };
+            }
+          }
+        }
         mobileState = {
           androidManifest: androidManifest && typeof androidManifest === 'object' ? androidManifest : null,
           iosManifest: iosManifest && typeof iosManifest === 'object' ? iosManifest : null,
-          releaseTag: mobileLatestRelease?.tag_name ? String(mobileLatestRelease.tag_name) : null,
+          releaseTag: mobileList[0]?.tag_name ? String(mobileList[0].tag_name) : null,
           releaseAssets: mobileReleaseAssets,
+          androidRelease,
+          iosRelease,
         };
         remoteDownloadsCache.set(mobileCacheKey, { fetchedAt: now, state: mobileState });
       }
@@ -586,72 +687,131 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           ? linuxManifest.installCommand.trim()
           : null;
 
-      const cliAsset = linuxManifestUrlValue
+      const linuxRel = platformReleases?.linux || null;
+      const preferLinuxRel = Boolean(
+        linuxRel?.downloadUrl &&
+          (!linuxManifestUrlValue || parseIsoMs(linuxRel.publishedAt) > parseIsoMs(linuxManifest?.publishedAt))
+      );
+      const cliAsset = preferLinuxRel
         ? {
-            filename: filenameFromUrl(linuxManifestUrlValue, 'atax-remote-linux.tar.gz'),
-            downloadUrl: linuxManifestUrlValue,
-            sizeBytes: null,
+            filename: linuxRel.filename,
+            downloadUrl: linuxRel.downloadUrl,
+            sizeBytes: linuxRel.sizeBytes ?? null,
             available: true,
           }
-        : resolveAsset('atax-remote-linux.tar.gz').available
-          ? resolveAsset('atax-remote-linux.tar.gz')
-          : resolveAsset('install-atax-remote.sh', {
-              allowUncheckedFallback: true,
-              fallbackUrl: cliFallbackDownloadUrl,
-            });
+        : linuxManifestUrlValue
+          ? {
+              filename: filenameFromUrl(linuxManifestUrlValue, 'atax-remote-linux.tar.gz'),
+              downloadUrl: linuxManifestUrlValue,
+              sizeBytes: linuxRel?.downloadUrl === linuxManifestUrlValue ? (linuxRel.sizeBytes ?? null) : null,
+              available: true,
+            }
+          : resolveAsset('atax-remote-linux.tar.gz').available
+            ? resolveAsset('atax-remote-linux.tar.gz')
+            : resolveAsset('install-atax-remote.sh', {
+                allowUncheckedFallback: true,
+                fallbackUrl: cliFallbackDownloadUrl,
+              });
+
+      const macosRel = platformReleases?.macos || null;
+      const preferMacosRel = Boolean(
+        macosRel?.downloadUrl &&
+          (!macosManifestUrlValue || parseIsoMs(macosRel.publishedAt) > parseIsoMs(macosManifest?.publishedAt))
+      );
       const macosReleaseHit = resolveAsset('ATAX-Remote-macOS.zip').available
         ? resolveAsset('ATAX-Remote-macOS.zip')
         : resolveAsset('ATAX-Remote-macOS-universal.zip');
-      const macosAsset = macosManifestUrlValue
+      const macosAsset = preferMacosRel
         ? {
-            filename: filenameFromUrl(macosManifestUrlValue, 'ATAX-Remote-macOS-universal.zip'),
-            downloadUrl: macosManifestUrlValue,
-            sizeBytes: null,
+            filename: macosRel.filename,
+            downloadUrl: macosRel.downloadUrl,
+            sizeBytes: macosRel.sizeBytes ?? null,
             available: true,
           }
-        : macosReleaseHit.available
-          ? macosReleaseHit
-          : { filename: 'ATAX-Remote-macOS.zip', downloadUrl: null, sizeBytes: null, available: false };
-      const macosVersion = macosManifest?.version ? String(macosManifest.version) : null;
-      const macosSha256 = typeof macosManifest?.sha256 === 'string' && macosManifest.sha256.trim() ? macosManifest.sha256.trim() : null;
-      const linuxVersion = linuxManifest?.version ? String(linuxManifest.version) : null;
-      const linuxSha256 = typeof linuxManifest?.sha256 === 'string' && linuxManifest.sha256.trim() ? linuxManifest.sha256.trim() : null;
+        : macosManifestUrlValue
+          ? {
+              filename: filenameFromUrl(macosManifestUrlValue, 'ATAX-Remote-macOS-universal.zip'),
+              downloadUrl: macosManifestUrlValue,
+              sizeBytes: macosRel?.downloadUrl === macosManifestUrlValue ? (macosRel.sizeBytes ?? null) : null,
+              available: true,
+            }
+          : macosReleaseHit.available
+            ? macosReleaseHit
+            : { filename: 'ATAX-Remote-macOS.zip', downloadUrl: null, sizeBytes: null, available: false };
+      const macosVersion = preferMacosRel
+        ? (macosRel?.version || (macosManifest?.version ? String(macosManifest.version) : null))
+        : (macosManifest?.version ? String(macosManifest.version) : (macosRel?.version || null));
+      const macosSha256 = !preferMacosRel && typeof macosManifest?.sha256 === 'string' && macosManifest.sha256.trim()
+        ? macosManifest.sha256.trim()
+        : null;
+      const linuxVersion = preferLinuxRel
+        ? (linuxRel?.version || (linuxManifest?.version ? String(linuxManifest.version) : null))
+        : (linuxManifest?.version ? String(linuxManifest.version) : (linuxRel?.version || null));
+      const linuxSha256 = !preferLinuxRel && typeof linuxManifest?.sha256 === 'string' && linuxManifest.sha256.trim()
+        ? linuxManifest.sha256.trim()
+        : null;
 
       const installScriptAsset = resolveAsset('install-atax-remote.sh', {
         allowUncheckedFallback: true,
         fallbackUrl: cliFallbackDownloadUrl,
       });
       const legacyAndroidAsset = resolveAsset('ATAX-Remote-Android.apk');
-      const cliUrl = linuxInstallScriptUrlValue || installScriptAsset.downloadUrl || cliFallbackDownloadUrl;
-      const cliCommand = linuxInstallCommandValue || `curl -fsSL ${cliUrl} | bash`;
+      const cliUrl =
+        (preferLinuxRel ? linuxRel?.installScriptUrl : null) ||
+        linuxInstallScriptUrlValue ||
+        linuxRel?.installScriptUrl ||
+        installScriptAsset.downloadUrl ||
+        cliFallbackDownloadUrl;
+      const cliCommand =
+        (preferLinuxRel && linuxRel?.installScriptUrl ? `curl -fsSL ${linuxRel.installScriptUrl} | bash` : null) ||
+        linuxInstallCommandValue ||
+        `curl -fsSL ${cliUrl} | bash`;
 
       const androidManifest = mobileState?.androidManifest || null;
       const iosManifest = mobileState?.iosManifest || null;
       const mobileAssets = Array.isArray(mobileState?.releaseAssets) ? mobileState.releaseAssets : [];
       const mobileApkAsset = mobileAssets.find((a) => /\.apk$/i.test(a.name)) || null;
       const mobileIpaAsset = mobileAssets.find((a) => /\.ipa$/i.test(a.name)) || null;
+      const androidRel = mobileState?.androidRelease || null;
+      const iosRel = mobileState?.iosRelease || null;
 
       const manifestAndroidUrl = pickHttpUrl(androidManifest?.downloadUrl, androidManifest?.apkUrl);
-      const androidDownloadUrl = manifestAndroidUrl || mobileApkAsset?.url || legacyAndroidAsset.downloadUrl || null;
+      const preferAndroidRel = Boolean(
+        androidRel?.downloadUrl &&
+          (!manifestAndroidUrl || parseIsoMs(androidRel.publishedAt) > parseIsoMs(androidManifest?.publishedAt))
+      );
+      const androidDownloadUrl = preferAndroidRel
+        ? androidRel.downloadUrl
+        : (manifestAndroidUrl || androidRel?.downloadUrl || mobileApkAsset?.url || legacyAndroidAsset.downloadUrl || null);
       const androidAvailable = Boolean(androidDownloadUrl);
       const androidFilename = androidDownloadUrl && /\.apk(?:$|\?)/i.test(androidDownloadUrl)
         ? filenameFromUrl(androidDownloadUrl, 'atax-remote-android.apk')
-        : (mobileApkAsset?.name || 'atax-remote-android.apk');
-      const androidVersion = androidManifest?.versionName
-        ? String(androidManifest.versionName)
-        : androidManifest?.version
-          ? String(androidManifest.version)
-          : (mobileState?.releaseTag || null);
-      const androidSha256 = typeof androidManifest?.sha256 === 'string' && androidManifest.sha256.trim() ? androidManifest.sha256.trim() : null;
+        : (androidRel?.filename || mobileApkAsset?.name || 'atax-remote-android.apk');
+      const androidVersion = preferAndroidRel
+        ? (androidRel?.version || (androidManifest?.versionName ? String(androidManifest.versionName) : null))
+        : androidManifest?.versionName
+          ? String(androidManifest.versionName)
+          : androidManifest?.version
+            ? String(androidManifest.version)
+            : (androidRel?.version || mobileState?.releaseTag || null);
+      const androidSha256 = !preferAndroidRel && typeof androidManifest?.sha256 === 'string' && androidManifest.sha256.trim() ? androidManifest.sha256.trim() : null;
       const androidReleaseNotes = typeof androidManifest?.releaseNotes === 'string' && androidManifest.releaseNotes.trim() ? androidManifest.releaseNotes.trim() : null;
 
       const manifestIosUrl = pickHttpUrl(iosManifest?.downloadUrl, iosManifest?.testFlightUrl, iosManifest?.ipaUrl);
-      const iosDownloadUrl = manifestIosUrl || mobileIpaAsset?.url || null;
+      const preferIosRel = Boolean(
+        iosRel?.downloadUrl &&
+          (!manifestIosUrl || parseIsoMs(iosRel.publishedAt) > parseIsoMs(iosManifest?.publishedAt))
+      );
+      const iosDownloadUrl = preferIosRel
+        ? iosRel.downloadUrl
+        : (manifestIosUrl || iosRel?.downloadUrl || mobileIpaAsset?.url || null);
       const iosAvailable = Boolean(iosDownloadUrl);
       const iosFilename = iosDownloadUrl && /\.ipa(?:$|\?)/i.test(iosDownloadUrl)
         ? filenameFromUrl(iosDownloadUrl, 'atax-remote-ios.ipa')
-        : (mobileIpaAsset?.name || 'atax-remote-ios.ipa');
-      const iosVersion = iosManifest?.version ? String(iosManifest.version) : (mobileState?.releaseTag || null);
+        : (iosRel?.filename || mobileIpaAsset?.name || 'atax-remote-ios.ipa');
+      const iosVersion = preferIosRel
+        ? (iosRel?.version || (iosManifest?.version ? String(iosManifest.version) : null))
+        : (iosManifest?.version ? String(iosManifest.version) : (iosRel?.version || mobileState?.releaseTag || null));
       const iosSha256 = typeof iosManifest?.sha256 === 'string' && iosManifest.sha256.trim() ? iosManifest.sha256.trim() : null;
       const iosReleaseNotes =
         typeof (iosManifest?.releaseNotes ?? iosManifest?.notes) === 'string' && String(iosManifest.releaseNotes ?? iosManifest.notes).trim()
@@ -1026,8 +1186,51 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'GET' && url.pathname === '/api/local-workers/tokens') {
       const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
       if (!owner.authorized) return json({ error: 'Owner authorization required' }, 401);
-      const tokens = await store.listWorkerTokens();
-      return json({ ok: true, tokens });
+      const [tokens, workers] = await Promise.all([
+        store.listWorkerTokens(),
+        store.listWorkers().catch(() => []),
+      ]);
+      const workerById = new Map();
+      for (const w of Array.isArray(workers) ? workers : []) {
+        if (w?.worker_id) workerById.set(w.worker_id, w);
+      }
+      const seenWorkers = new Set();
+      const pairedDevices = [];
+      for (const tok of Array.isArray(tokens) ? tokens : []) {
+        if (tok.revokedAt) continue;
+        const w = workerById.get(tok.workerId);
+        if (tok.workerId) seenWorkers.add(tok.workerId);
+        pairedDevices.push({
+          ...tok,
+          authType: 'token',
+          online: Boolean(w?.online),
+          status: w?.status || (w?.online ? 'idle' : 'offline'),
+          lastHeartbeatAt: w?.last_heartbeat_at || null,
+          hostname: w?.hostname || tok.deviceName || null,
+          arch: w?.arch || null,
+        });
+      }
+      for (const w of Array.isArray(workers) ? workers : []) {
+        if (!w?.worker_id || seenWorkers.has(w.worker_id)) continue;
+        seenWorkers.add(w.worker_id);
+        pairedDevices.push({
+          tokenId: null,
+          workerId: w.worker_id,
+          platform: w.platform || null,
+          deviceName: w.hostname || w.worker_id,
+          approvedBy: 'legacy key',
+          createdAt: w.created_at || w.last_heartbeat_at || null,
+          lastUsedAt: w.last_heartbeat_at || null,
+          revokedAt: null,
+          authType: 'legacy_key',
+          online: Boolean(w.online),
+          status: w.status || (w.online ? 'idle' : 'offline'),
+          lastHeartbeatAt: w.last_heartbeat_at || null,
+          hostname: w.hostname || null,
+          arch: w.arch || null,
+        });
+      }
+      return json({ ok: true, tokens, workers, pairedDevices });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/tokens/revoke') {
@@ -1035,6 +1238,14 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       if (!owner.authorized) return json({ error: 'Owner authorization required' }, 401);
       const body = await readJson(req);
       const res = await store.revokeWorkerToken(body.tokenId);
+      return json(res);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/workers/remove') {
+      const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
+      if (!owner.authorized) return json({ error: 'Owner authorization required' }, 401);
+      const body = await readJson(req);
+      const res = await store.removeWorker(body.workerId);
       return json(res);
     }
 
