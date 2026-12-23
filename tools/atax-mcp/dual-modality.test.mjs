@@ -14,6 +14,7 @@ const tokenSha = createHash('sha256').update(token).digest('hex');
 
 function makeMcpCaller(orchestrator) {
   const env = {
+    ATAX_MCP_VERBOSE: 'true',
     SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
     SUPABASE_SERVICE_ROLE_KEY: 'dummy-service-role-jwt',
     MCP_SHARED_TOKEN_SHA256: tokenSha,
