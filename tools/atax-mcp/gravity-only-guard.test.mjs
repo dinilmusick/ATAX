@@ -64,6 +64,8 @@ test('legacy guard: production callers are wired to canonical shared/gravity/ata
     ['tools/atax-mcp/inference-tools.mjs', /atax-runtime\.mjs/],
     ['tools/atax-mcp/compute-tools.mjs', /atax-runtime\.mjs/],
     ['tools/atax-mcp/app-runner-tools.mjs', /atax-runtime\.mjs/],
+    ['tools/atax-mcp/gravity-remote-compute-pool.mjs', /atax-runtime\.mjs/],
+    ['tools/atax-mcp/capability-artifact-dispatcher.mjs', /routeUnifiedComputeViaGravity/],
     ['tools/atax-mcp/unified-tools.mjs', /routeFernaComputeViaGravity/],
     ['server/supabaseVault.ts', /routeFernaComputeViaGravity/],
   ];
