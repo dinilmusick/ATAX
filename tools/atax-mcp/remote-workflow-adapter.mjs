@@ -210,6 +210,12 @@ export function createRemoteWorkflowAdapter({
     };
     abortSignal?.addEventListener('abort', onAbort, { once: true });
 
+    const isRemoteLedger = Boolean(db && (typeof db.request === 'function' || typeof db.rpc === 'function'));
+    const basePollMs = isRemoteLedger
+      ? Math.max(1000, Number(defaultPollIntervalMs || 1000))
+      : Math.max(10, Number(defaultPollIntervalMs || 250));
+    let pollAttempt = 0;
+
     try {
       while (Date.now() < deadlineMs) {
         if (aborted || abortSignal?.aborted) {
@@ -246,7 +252,13 @@ export function createRemoteWorkflowAdapter({
             output: redactRemoteSecrets(outputVal),
           };
         }
-        await new Promise((r) => setTimeout(r, defaultPollIntervalMs));
+        pollAttempt += 1;
+        const stepDelayMs = isRemoteLedger
+          ? Math.min(2000, Math.round(basePollMs * (pollAttempt > 4 ? 1.5 : 1)))
+          : basePollMs;
+        const remaining = deadlineMs - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(stepDelayMs, remaining)));
       }
 
       await cancelOnAbort();
