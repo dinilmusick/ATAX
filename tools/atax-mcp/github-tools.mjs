@@ -787,7 +787,7 @@ async function patchFile(a,_db,p,ctx){
     if(typeof search!=='string'||search.length===0||typeof replace!=='string')
       throw new Error('Each edit requires a non-empty search string and string replace');
     const first=content.indexOf(search);
-    if(first===-1)throw new Error('Edit search string not found in file');
+    if(first===-1)throw new Error('Edit search string not found in file. Re-read the file via atax_github_file_get before patching it.');
     if(content.indexOf(search,first+1)!==-1)
       throw new Error('Edit search string matched multiple locations; provide a more specific search string');
     content=content.slice(0,first)+replace+content.slice(first+search.length);
