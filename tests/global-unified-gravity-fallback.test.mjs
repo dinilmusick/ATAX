@@ -162,7 +162,9 @@ test('atax_github_workflow_dispatch fails over to external CI on GitHub failure 
     return new Response('{}', { status: 404 });
   };
 
-  const out = await dispatchTool.handler(
+  const invokeDispatch = dispatchTool.run || dispatchTool.handler;
+  const invokeRuns = runsTool.run || runsTool.handler;
+  const out = await invokeDispatch(
     { repository: 'dinilsdesktopapps/atax-remote-macos', workflow: 'build-and-publish-release.yml', ref: 'main', account: 'SUNILGOVINDA' },
     null, principal, { env, fetcher: mockFetcher }
   );
@@ -174,7 +176,7 @@ test('atax_github_workflow_dispatch fails over to external CI on GitHub failure 
 
   resetGravityFailoverState();
   await assert.rejects(
-    () => dispatchTool.handler(
+    () => invokeDispatch(
       { repository: 'dinilsdesktopapps/atax-remote-macos', workflow: 'build-and-publish-release.yml', ref: 'main', account: 'SUNILGOVINDA', strict_github_only: true },
       null, principal, { env, fetcher: mockFetcher }
     ),
@@ -197,14 +199,14 @@ test('atax_github_workflow_dispatch fails over to external CI on GitHub failure 
     return new Response('{}', { status: 200 });
   };
 
-  const runDetail = await runsTool.handler(
+  const runDetail = await invokeRuns(
     { repository: 'dinilsdesktopapps/atax-remote-macos', run_id: 51309009056, account: 'SUNILGOVINDA' },
     null, principal, { env, fetcher: qFetcher }
   );
   assert.equal(runDetail.actions_cancelled_zero_steps, true);
   assert.equal(runDetail.gravity_failover_recorded, true);
 
-  const out2 = await dispatchTool.handler(
+  const out2 = await invokeDispatch(
     { repository: 'dinilsdesktopapps/atax-remote-macos', workflow: 'build-and-publish-release.yml', ref: 'main', account: 'SUNILGOVINDA' },
     null, principal, { env, fetcher: qFetcher }
   );
