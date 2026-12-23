@@ -97,8 +97,8 @@ export function createAtaxGravityRuntime(options = {}) {
 
 /**
  * Process-global canonical ATAX Gravity runtime singleton.
- * Shares live HealthTracker & circuit-breaker state across all routing modules
- * (Techne workflows, CI/CD, Ferna Furnaces, Terra Burrows, Hydra, Neura).
+ * Shares live HealthTracker & circuit-breaker state across all registered
+ * routing domains and compute/CI failover callers.
  */
 export function getGlobalAtaxGravityRuntime(options = {}) {
   if (!globalAtaxGravityRuntime) {
