@@ -29,6 +29,7 @@ const handler=createRuntimeHandler(fetcher,async env=>({
   }
 }));
 const config={
+  ATAX_MCP_VERBOSE: 'true',
   SUPABASE_URL:'https://project.supabase.co',
   SUPABASE_SECRET_KEY:'testing-only-secret',
   MCP_AUTH_JWKS_URL:'https://issuer.example/oauth/jwks',
