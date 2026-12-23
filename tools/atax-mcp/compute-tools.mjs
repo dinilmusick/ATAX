@@ -4,6 +4,7 @@ import {listAllComputeAccounts,resolveComputeAccount} from './provider-accounts.
 import {getAccountUsage,recordAccountUsage} from './resource-telemetry.mjs';
 import {createAtaxGravityRuntime,GRAVITY_DOMAINS} from '../../shared/gravity/atax-runtime.mjs';
 import {createAccountPoolResourceSource} from './gravity-resource-sources.mjs';
+import {routeUnifiedComputeViaGravity} from './gravity-remote-compute-pool.mjs';
 
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const tool=(name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
@@ -53,24 +54,20 @@ async function callFrnes(path,body,env,fetcher){
   return payload;
 }
 
-async function orderComputeAccountsViaGravity(candidates,nowMs=Date.now()){
+async function orderComputeAccountsViaGravity(candidates,nowMs=Date.now(),remoteWorkers=[]){
   if(!Array.isArray(candidates)||candidates.length===0)return [];
-  const runtime=createAtaxGravityRuntime();
-  runtime.discovery.registerSource(
-    createAccountPoolResourceSource({
-      id:'atax-compute-tools-source',
-      domain:GRAVITY_DOMAINS.COMPUTE,
-      accounts:candidates,
-      capability:'compute',
-      nowMs,
-    })
-  );
-  const decision=await runtime.route('ferna_furnace',{
-    requirements:{furnaceContext:true,capability:'compute'},
-  },{nowMs});
+  const decision=await routeUnifiedComputeViaGravity({
+    domain:'ferna_furnace',
+    accounts:candidates,
+    remoteWorkers:Array.isArray(remoteWorkers)?remoteWorkers:[],
+    capability:'compute',
+    request:{requirements:{furnaceContext:true,capability:'compute'}},
+    nowMs,
+  });
   const byKey=new Map(candidates.map(c=>[`${String(c.providerId).toLowerCase()}:${String(c.alias).toUpperCase()}`,c]));
   const ordered=[];
   for(const rc of decision.rankedCandidates||[]){
+    if(rc?.resource?.provider==='atax_remote')continue;
     const key=`${String(rc.resource.provider).toLowerCase()}:${String(rc.resource.account).toUpperCase()}`;
     const match=byKey.get(key);
     if(match){
@@ -175,7 +172,7 @@ export const computeTools=[
           };
         })
         :listAllComputeAccounts(ctx.env,p,a.providerIds);
-      const ordered=await orderComputeAccountsViaGravity(resolved);
+      const ordered=await orderComputeAccountsViaGravity(resolved,Date.now(),ctx?.remoteWorkers||[]);
       const wireAccounts=ordered.map(({providerId,alias,token})=>({providerId,alias,token}));
       try{
         const result=await callFrnes('/api/frnes/compute/execute',{...a,accounts:wireAccounts,ownerUserId:p.id},ctx.env,ctx.fetcher);
