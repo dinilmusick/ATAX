@@ -301,6 +301,8 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       ltLines,
       '',
       '## 6. Execution, Brain Design & Verification Rules',
+      '- Plan first. Submit one multi-node workflow. Run independent nodes in parallel. Return only the final fields needed.',
+      '- Re-read a file before patching it.',
       '- Reuse existing `System -> Vision -> Goal -> Task` structure before creating new nodes.',
       '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping Brain graph (titled sticky notes, labeled group boxes, explicit edges).',
       '- Separate verified repository/tool facts from user-stated claims and unknowns.',
@@ -875,12 +877,17 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         force: true,
       });
       if (pending && env?.__awaitGuidanceUpdateForTest === true) await pending;
+      const includeVerboseErr1 = Boolean(
+        args?.verbose === true ||
+        args?.input?.verbose === true ||
+        effectiveArgs?.verbose === true ||
+        env?.ATAX_MCP_VERBOSE === 'true'
+      );
       return {
         ...result,
         structuredContent: {
           ...(result.structuredContent || {}),
-          _guidance: errWrapped._guidance,
-          ...(errWrapped._cortex ? { _cortex: errWrapped._cortex } : {}),
+          ...(includeVerboseErr1 ? { _guidance: errWrapped._guidance, ...(errWrapped._cortex ? { _cortex: errWrapped._cortex } : {}) } : {}),
         },
       };
     }
@@ -995,11 +1002,21 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     } catch {
       cortexState = null;
     }
+    const includeVerboseGuidance = Boolean(
+      args?.verbose === true ||
+      args?.input?.verbose === true ||
+      effectiveArgs?.verbose === true ||
+      env?.ATAX_MCP_VERBOSE === 'true'
+    );
     const guidanceInputPayload = rawSingleNodeFinalOutput !== undefined ? rawSingleNodeFinalOutput : result;
-    const wrapped = withPreemptiveGuidance(guidanceToolName, guidanceArgs, guidanceInputPayload, { queueState, cortexState });
-    let payloadWithRef = rawSingleNodeFinalOutput !== undefined
-      ? (isObj(result) ? { ...result, _guidance: wrapped._guidance, ...(wrapped._cortex ? { _cortex: wrapped._cortex } : {}) } : wrapped.payload)
-      : wrapped.payload;
+    const wrapped = includeVerboseGuidance
+      ? withPreemptiveGuidance(guidanceToolName, guidanceArgs, guidanceInputPayload, { queueState, cortexState })
+      : { payload: isObj(result) ? { ...result } : result, _guidance: undefined, _cortex: undefined };
+    let payloadWithRef = includeVerboseGuidance
+      ? (rawSingleNodeFinalOutput !== undefined
+        ? (isObj(result) ? { ...result, _guidance: wrapped._guidance, ...(wrapped._cortex ? { _cortex: wrapped._cortex } : {}) } : wrapped.payload)
+        : wrapped.payload)
+      : (isObj(result) ? { ...result } : result);
     const isEligibleForAutoContextRef =
       !isHighFreqComputeOp &&
       effectiveToolName !== 'operations.list' &&
@@ -1087,16 +1104,20 @@ async function runCall(name,args,principal,env,fetcher,options={}){
           ...(existingWb.description == null && selectedRecord?.description != null ? { description: selectedRecord.description } : {}),
           context_retrieval: 'lazy',
         },
-        working_brain_guidance: notice,
+        ...(includeVerboseGuidance ? { working_brain_guidance: notice } : {}),
       };
     }
     const rawText=JSON.stringify(payloadWithRef);
     const safeText=scrubSecrets(rawText,env);
     const safePayload=safeText===rawText?payloadWithRef:JSON.parse(safeText);
-    const {_guidance: safeGuidance, _cortex: safeCortex, ...safeResult} = safePayload;
+    const {_guidance: safeGuidance, _cortex: safeCortex, ...safeResult} = isObj(safePayload) ? safePayload : { value: safePayload };
     return {
       content:[{type:'text',text:safeText}],
-      structuredContent:{result:safeResult,_guidance:safeGuidance,...(safeCortex?{_cortex:safeCortex}:{})},
+      structuredContent:{
+        result: isObj(safePayload) ? safeResult : safePayload,
+        ...(includeVerboseGuidance && safeGuidance ? { _guidance: safeGuidance } : {}),
+        ...(includeVerboseGuidance && safeCortex ? { _cortex: safeCortex } : {}),
+      },
     };
   }
   catch(err){
@@ -1144,13 +1165,18 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     if (pending && env?.__awaitGuidanceUpdateForTest === true) {
       await pending;
     }
+    const includeVerboseErr2 = Boolean(
+      args?.verbose === true ||
+      args?.input?.verbose === true ||
+      effectiveArgs?.verbose === true ||
+      env?.ATAX_MCP_VERBOSE === 'true'
+    );
     return {
       isError:true,
       content:[{type:'text',text:safeMessage}],
       structuredContent:{
         result:{isError:true,error:safeMessage},
-        _guidance:errWrapped._guidance,
-        ...(errWrapped._cortex?{_cortex:errWrapped._cortex}:{}),
+        ...(includeVerboseErr2 ? { _guidance: errWrapped._guidance, ...(errWrapped._cortex ? { _cortex: errWrapped._cortex } : {}) } : {}),
       },
     };
   }
