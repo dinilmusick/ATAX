@@ -1,11 +1,19 @@
 import {
+  coalesceWorkflowChunks,
   coalesceRemoteWorkflowChunks,
+  classifyNodeComputeDestination,
   extractNodeTargetWorkerId,
   isRemoteChunkEligibleNode,
   mapEndpointToRemoteOp,
   buildChunkDispatchArtifacts,
 } from './remote-workflow-chunks.mjs';
-export { coalesceRemoteWorkflowChunks, extractNodeTargetWorkerId, isRemoteChunkEligibleNode };
+export {
+  coalesceWorkflowChunks,
+  coalesceRemoteWorkflowChunks,
+  classifyNodeComputeDestination,
+  extractNodeTargetWorkerId,
+  isRemoteChunkEligibleNode,
+};
 /**
  * tools/atax-mcp/distributed-workflow-dispatcher.mjs
  *
