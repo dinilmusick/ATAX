@@ -633,3 +633,41 @@ test('Regression: remote dispatch envelope omits undefined fields for strict Pos
     }
   }
 });
+
+test('Regression: remote ledger db polling avoids subrequest exhaustion (>=1000ms cadence)', async () => {
+  let polls = 0;
+  const fakeLedgerDb = { async request() { return []; } };
+  const adapter = createRemoteWorkflowAdapter({
+    localWorkerStore: {
+      async listWorkers() {
+        return [{ workerId: 'mac-mini-01', platform: 'darwin', status: 'idle', metadata: { localRuntime: { active: true } } }];
+      },
+    },
+    dispatchStore: {
+      async createDispatch(_db, rec) { return rec; },
+      async getDispatch(_db, { dispatchId }) {
+        polls += 1;
+        if (polls >= 2) {
+          return { dispatchId, status: 'succeeded', receipt: { output: { value: { ok: true, output: { done: true } } } } };
+        }
+        return { dispatchId, status: 'running' };
+      },
+      async cancelDispatches() { return { cancelledCount: 0 }; },
+    },
+    defaultPollIntervalMs: 50,
+  });
+
+  const t0 = Date.now();
+  const res = await adapter.executeNode({
+    db: fakeLedgerDb,
+    principal: PRINCIPAL,
+    workflow: { id: 'wf_poll', revision: 1 },
+    run: { id: 'run_poll' },
+    node: { id: 'n1', kind: REMOTE_WORKFLOW_NODE_KIND, operation: 'execute_workflow', workerId: 'mac-mini-01', workflowName: 'demo' },
+    nodeInput: { inputs: {} },
+    timeoutMs: 5000,
+  });
+  const elapsed = Date.now() - t0;
+  assert.equal(res.ok, true);
+  assert.ok(elapsed >= 950, `Expected remote ledger poll interval >=1000ms, got ${elapsed}ms`);
+});
