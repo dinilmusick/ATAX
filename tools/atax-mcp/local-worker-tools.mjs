@@ -904,7 +904,8 @@ const remoteManagementTools = [
       const fetcher = ctx?.fetcher || fetch;
 
       const workers = await store.listWorkers({ staleAfterSeconds: DEFAULT_STALE_HEARTBEAT_SECONDS });
-      const workerById = new Map(workers.map((w) => [w.workerId, w]));
+      const getWid = (w) => String(w?.worker_id || w?.workerId || '').trim();
+      const workerById = new Map(workers.map((w) => [getWid(w), w]).filter(([id]) => Boolean(id)));
       const includeOffline = args.includeOffline !== false;
       const compatAndroidInstall = args.compatAndroidInstall !== false;
 
@@ -931,7 +932,8 @@ const remoteManagementTools = [
           const wp = String(w.platform || '').toLowerCase();
           const normWp = wp === 'macos' ? 'darwin' : wp;
           if (normPlatform && normPlatform !== 'all' && normWp !== normPlatform) continue;
-          if (isValidWorkerId(w.workerId)) addId(w.workerId);
+          const wid = getWid(w);
+          if (isValidWorkerId(wid)) addId(wid);
         }
       }
 
@@ -942,16 +944,23 @@ const remoteManagementTools = [
       let cachedAndroidManifest = undefined;
       const loadAndroidManifest = async () => {
         if (cachedAndroidManifest !== undefined) return cachedAndroidManifest;
-        const url = args.manifestUrl || 'https://raw.githubusercontent.com/dinilsmobileapps/apps/main/android-latest.json';
-        try {
-          const res = await fetcher(url, { headers: { Accept: 'application/json' } });
-          if (res && res.ok) {
-            cachedAndroidManifest = await res.json();
-          } else {
-            cachedAndroidManifest = null;
+        const candidateUrls = args.manifestUrl
+          ? [args.manifestUrl]
+          : [
+              'https://raw.githubusercontent.com/dinilsdesktopapps/apps/main/android-latest.json',
+              'https://raw.githubusercontent.com/dinilsmobileapps/apps/main/android-latest.json',
+            ];
+        cachedAndroidManifest = null;
+        for (const url of candidateUrls) {
+          try {
+            const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+            if (res && res.ok) {
+              cachedAndroidManifest = await res.json();
+              break;
+            }
+          } catch {
+            // try next manifest URL
           }
-        } catch {
-          cachedAndroidManifest = null;
         }
         return cachedAndroidManifest;
       };
