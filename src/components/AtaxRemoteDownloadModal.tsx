@@ -52,7 +52,7 @@ export interface DownloadsCatalogResponse {
 const DEFAULT_REPO = 'dinilsdesktopapps/apps';
 const DEFAULT_MOBILE_REPO = 'dinilsmobileapps/apps';
 const DEFAULT_RELEASES_URL = `https://github.com/${DEFAULT_REPO}/releases`;
-const DEFAULT_CLI_URL = 'https://github.com/dinilsdesktopapps/atax-remote-apps/releases/latest/download/install-atax-remote.sh';
+const DEFAULT_CLI_URL = 'https://github.com/dinilsdesktopapps/apps/releases/latest/download/install-atax-remote.sh';
 const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
 const DEFAULT_MOBILE_PORTAL_URL = `https://github.com/${DEFAULT_MOBILE_REPO}`;
 const DEFAULT_MOBILE_RELEASES_URL = `https://github.com/${DEFAULT_MOBILE_REPO}/releases`;
