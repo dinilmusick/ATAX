@@ -2309,17 +2309,21 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         existingDispatch?.runId &&
         existingDispatch?.ownerId
       ) {
-        const res = await workflowService.reconcileWorkflowDispatchReceipt({
-          db: dispatchDb,
-          principal: { id: existingDispatch.ownerId, scopes: ['atax:read', 'atax:write'] },
-          workflowId: existingDispatch.workflowId,
-          runId: existingDispatch.runId,
-          workerId,
-          dispatchId: dispatchReceiptMatch[1],
-          fencingToken,
-          receipt,
-        });
-        return json(res, res.accepted ? 200 : 409);
+        try {
+          const res = await workflowService.reconcileWorkflowDispatchReceipt({
+            db: dispatchDb,
+            principal: { id: existingDispatch.ownerId, scopes: ['atax:read', 'atax:write'] },
+            workflowId: existingDispatch.workflowId,
+            runId: existingDispatch.runId,
+            workerId,
+            dispatchId: dispatchReceiptMatch[1],
+            fencingToken,
+            receipt,
+          });
+          return json(res, res.accepted ? 200 : 409);
+        } catch (err) {
+          if (err?.code !== 'NOT_FOUND') throw err;
+        }
       }
       const res = await dispatchStore.completeDispatch(dispatchDb, {
         workerId,
