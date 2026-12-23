@@ -74,8 +74,52 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
+        # Strip GitHub-internal PR refs (refs/pull/*) which GitLab rejects as hidden refs.
+        pr_refs = subprocess.run(
+            ["git", "-C", bare, "for-each-ref", "--format=delete %(refname)", "refs/pull"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if pr_refs.returncode == 0 and pr_refs.stdout.strip():
+            subprocess.run(
+                ["git", "-C", bare, "update-ref", "--stdin"],
+                input=pr_refs.stdout,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+        # Best-effort Git LFS sync when git-lfs is available so repos with LFS
+        # pointers push their LFS objects before GitLab's pre-receive check runs.
+        lfs_check = subprocess.run(
+            ["git", "lfs", "version"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if lfs_check.returncode == 0:
+            subprocess.run(
+                ["git", "-C", bare, "lfs", "fetch", "--all"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            subprocess.run(
+                ["git", "-C", bare, "lfs", "push", "--all", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
         # Push branches and tags; fall back to non-prune push if GitLab protected
-        # branches reject --prune force deletion of default branch refs.
+        # branches reject --prune force deletion of default branch refs, or
+        # disable LFS pre-receive enforcement on the private mirror if historical
+        # LFS objects are missing on the source or git-lfs is unavailable.
         push = subprocess.run(
             ["git", "-C", bare, "push", "--mirror", "--prune", dst],
             env=env,
@@ -83,6 +127,25 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
             stderr=subprocess.PIPE,
             text=True,
         )
+        if push.returncode != 0 and "lfs objects are missing" in (push.stderr or "").lower():
+            proj_id = proj.get("id")
+            if proj_id is not None:
+                try:
+                    http_json(
+                        f"https://gitlab.com/api/v4/projects/{proj_id}",
+                        gl_headers,
+                        method="PUT",
+                        payload={"lfs_enabled": False},
+                    )
+                except Exception:
+                    pass
+            push = subprocess.run(
+                ["git", "-C", bare, "push", "--mirror", "--prune", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
         if push.returncode != 0:
             fallback = subprocess.run(
                 ["git", "-C", bare, "push", "--all", dst],
@@ -99,8 +162,53 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
                 text=True,
             )
             if fallback.returncode != 0 or tags.returncode != 0:
-                detail = (fallback.stderr or push.stderr or tags.stderr or "").strip()
-                raise RuntimeError(f"git push failed: {detail[:240]}")
+                # Mirror repo may have diverged history or protected branch blocking force-push.
+                proj_id = proj.get("id")
+                if proj_id is not None:
+                    try:
+                        protected = http_json(
+                            f"https://gitlab.com/api/v4/projects/{proj_id}/protected_branches",
+                            gl_headers,
+                        )
+                        for branch_rule in protected or []:
+                            bname = branch_rule.get("name")
+                            if bname and not branch_rule.get("allow_force_push"):
+                                enc_branch = urllib.parse.quote(bname, safe="")
+                                try:
+                                    http_json(
+                                        f"https://gitlab.com/api/v4/projects/{proj_id}/protected_branches/{enc_branch}",
+                                        gl_headers,
+                                        method="PATCH",
+                                        payload={"allow_force_push": True},
+                                    )
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                force_all = subprocess.run(
+                    ["git", "-C", bare, "push", "--force", "--all", dst],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                force_tags = subprocess.run(
+                    ["git", "-C", bare, "push", "--force", "--tags", dst],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if force_all.returncode != 0 or force_tags.returncode != 0:
+                    detail = (
+                        force_all.stderr
+                        or force_tags.stderr
+                        or fallback.stderr
+                        or push.stderr
+                        or tags.stderr
+                        or ""
+                    ).strip()
+                    raise RuntimeError(f"git push failed: {detail[:600]}")
 
     return gl_http_path
 

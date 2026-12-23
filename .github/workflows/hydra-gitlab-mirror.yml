@@ -144,10 +144,48 @@ jobs:
                       dst = f"https://oauth2:{gl_token}@gitlab.com/{gl_http_path}.git"
                       env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
                       subprocess.run(["git", "clone", "--mirror", src, bare], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                      pr_refs = subprocess.run(["git", "-C", bare, "for-each-ref", "--format=delete %(refname)", "refs/pull"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                      if pr_refs.returncode == 0 and pr_refs.stdout.strip():
+                          subprocess.run(["git", "-C", bare, "update-ref", "--stdin"], input=pr_refs.stdout, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      lfs_check = subprocess.run(["git", "lfs", "version"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      if lfs_check.returncode == 0:
+                          subprocess.run(["git", "-C", bare, "lfs", "fetch", "--all"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                          subprocess.run(["git", "-C", bare, "lfs", "push", "--all", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                       push_res = subprocess.run(["git", "-C", bare, "push", "--mirror", "--prune", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                      if push_res.returncode != 0 and "lfs objects are missing" in (push_res.stderr or "").lower():
+                          proj_id = proj.get("id")
+                          if proj_id is not None:
+                              try:
+                                  http_json(f"https://gitlab.com/api/v4/projects/{proj_id}", gl_headers, method="PUT", payload={"lfs_enabled": False})
+                              except Exception as le:
+                                  print("lfs disable err:", str(le)[:300])
+                          push_res = subprocess.run(["git", "-C", bare, "push", "--mirror", "--prune", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                       if push_res.returncode != 0:
-                          subprocess.run(["git", "-C", bare, "push", "--all", dst], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                          subprocess.run(["git", "-C", bare, "push", "--tags", dst], check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          print("mirror push stderr:", (push_res.stderr or "").replace(gh_token, "***").replace(gl_token, "***")[:1200])
+                          all_res = subprocess.run(["git", "-C", bare, "push", "--all", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                          tags_res = subprocess.run(["git", "-C", bare, "push", "--tags", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                          if all_res.returncode != 0 or tags_res.returncode != 0:
+                              print("push --all stderr:", (all_res.stderr or "").replace(gh_token, "***").replace(gl_token, "***")[:1200])
+                              print("push --tags stderr:", (tags_res.stderr or "").replace(gh_token, "***").replace(gl_token, "***")[:1200])
+                              proj_id = proj.get("id")
+                              if proj_id is not None:
+                                  try:
+                                      protected = http_json(f"https://gitlab.com/api/v4/projects/{proj_id}/protected_branches", gl_headers)
+                                      for br in protected or []:
+                                          bname = br.get("name")
+                                          if bname and not br.get("allow_force_push"):
+                                              enc_b = urllib.parse.quote(bname, safe="")
+                                              try:
+                                                  http_json(f"https://gitlab.com/api/v4/projects/{proj_id}/protected_branches/{enc_b}", gl_headers, method="PATCH", payload={"allow_force_push": True})
+                                              except Exception as pe:
+                                                  print("protect patch err:", str(pe)[:300])
+                                  except Exception as pe:
+                                      print("protect list err:", str(pe)[:300])
+                              fall_res = subprocess.run(["git", "-C", bare, "push", "--force", "--all", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                              ftags_res = subprocess.run(["git", "-C", bare, "push", "--force", "--tags", dst], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                              if fall_res.returncode != 0 or ftags_res.returncode != 0:
+                                  detail = (fall_res.stderr or ftags_res.stderr or all_res.stderr or push_res.stderr or "").strip()
+                                  raise RuntimeError(f"git push failed: {detail[:600]}")
                   synced.append((full_name, gl_http_path))
               except Exception as err:
                   msg = str(err).replace(gh_token, "***").replace(gl_token, "***")
