@@ -18,6 +18,7 @@ const env={
   MCP_SHARED_SUBJECT:'test-external-agent',
   MCP_OWNER_SUBJECT:'test-canonical-owner',
   MCP_SHARED_SCOPES:'atax:read atax:write atax:verify',
+  ATAX_MCP_VERBOSE: 'true',
   MCP_ALLOWED_ORIGINS:'https://client.example',
   MCP_TOOL_SURFACE:'legacy',
 };
