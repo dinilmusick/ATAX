@@ -1050,3 +1050,87 @@ test('atax_compute_remote_local_mcp_discover & _call emit valid envelopes and ob
   assert.equal(deniedRes.result.status, 'not_allowlisted');
   assert.match(deniedRes.error, /9999/);
 });
+
+test('atax_compute_remote_self_update dispatches to Linux/macOS/Android/iOS workers and drains via heartbeat', async () => {
+  const env = makeTestEnv();
+  const handler = createHandler();
+  const authHeader = { Authorization: `Bearer ${env.ATAX_LOCAL_WORKER_TOKEN}`, 'Content-Type': 'application/json' };
+
+  // Register 4 workers across all platforms
+  for (const w of [
+    { workerId: 'linux-test-1', platform: 'linux', arch: 'x64' },
+    { workerId: 'mac-test-1', platform: 'darwin', arch: 'arm64' },
+    { workerId: 'android-test-1', platform: 'android', arch: 'arm64' },
+    { workerId: 'ios-test-1', platform: 'ios', arch: 'arm64' },
+  ]) {
+    const reg = await handler(
+      new Request('http://127.0.0.1/api/local-workers/register', {
+        method: 'POST',
+        headers: authHeader,
+        body: JSON.stringify(w),
+      }),
+      env
+    );
+    assert.equal(reg.status, 200);
+  }
+
+  const selfUpdateTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_self_update');
+  assert.ok(selfUpdateTool, 'atax_compute_remote_self_update tool must be registered');
+
+  const principal = { id: 'owner-1', scopes: new Set(['atax:read', 'atax:write']) };
+  const fakeFetcher = async (url) => {
+    if (String(url).includes('android-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          appName: 'ATAX Remote',
+          version: '1.2.5',
+          apkUrl: 'https://github.com/dinilsmobileapps/apps/releases/download/android-v1.2.5/atax-remote.apk',
+          packageName: 'com.atax.localworker',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const ctx = { env, fetcher: fakeFetcher };
+
+  // Trigger across all platforms
+  const allRes = await selfUpdateTool.invoke({ all: true, force: true, reason: 'fleet-rollout' }, null, principal, ctx);
+  assert.equal(allRes.ok, true);
+  assert.equal(allRes.dispatchedCount, 4);
+  const androidItem = allRes.results.find((r) => r.workerId === 'android-test-1');
+  assert.ok(androidItem?.command?.triggerId);
+  assert.ok(androidItem?.androidInstallCommand?.installId, 'Android workers should also receive compat android_app_install');
+
+  // Heartbeat on linux-test-1 drains pendingSelfUpdates once
+  const hb1 = await handler(
+    new Request('http://127.0.0.1/api/local-workers/heartbeat', {
+      method: 'POST',
+      headers: authHeader,
+      body: JSON.stringify({ workerId: 'linux-test-1', status: 'idle' }),
+    }),
+    env
+  );
+  assert.equal(hb1.status, 200);
+  const hb1Json = await hb1.json();
+  assert.equal(hb1Json.pendingSelfUpdates.length, 1);
+  assert.equal(hb1Json.pendingSelfUpdates[0].force, true);
+  assert.equal(hb1Json.pendingSelfUpdates[0].reason, 'fleet-rollout');
+
+  const hb2 = await handler(
+    new Request('http://127.0.0.1/api/local-workers/heartbeat', {
+      method: 'POST',
+      headers: authHeader,
+      body: JSON.stringify({ workerId: 'linux-test-1', status: 'idle' }),
+    }),
+    env
+  );
+  const hb2Json = await hb2.json();
+  assert.equal(hb2Json.pendingSelfUpdates.length, 0);
+
+  // Platform filter macos -> darwin
+  const macRes = await selfUpdateTool.invoke({ platform: 'macos' }, null, principal, ctx);
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.dispatchedCount, 1);
+  assert.equal(macRes.results[0].workerId, 'mac-test-1');
+});
