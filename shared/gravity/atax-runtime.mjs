@@ -132,7 +132,7 @@ export function recordGlobalGravityOutcome(resourceId, outcome = {}) {
     runtime.healthTracker.recordSuccess(id, {
       latencyMs: typeof outcome.latencyMs === 'number' ? outcome.latencyMs : undefined,
     });
-    return runtime.healthTracker.getRecord(id);
+    return runtime.healthTracker.getState(id);
   }
   runtime.healthTracker.recordFailure(id, {
     statusCode: typeof outcome.statusCode === 'number' ? outcome.statusCode : undefined,
@@ -141,5 +141,5 @@ export function recordGlobalGravityOutcome(resourceId, outcome = {}) {
     reason: outcome.reason || outcome.error,
     retryable: outcome.retryable !== false,
   });
-  return runtime.healthTracker.getRecord(id);
+  return runtime.healthTracker.getState(id);
 }
