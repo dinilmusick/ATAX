@@ -108,8 +108,10 @@ BEGIN
     'ok', true,
     'reconciledRuns', v_reconciled_runs,
     'reconciledWorkflows', v_reconciled_workflows,
-    'sampleRunIds', v_sample_ids,
-    'cutoff', v_cutoff
+    'reconciledAt', v_now,
+    'cutoff', v_cutoff,
+    'preservedHistoricalRecords', true,
+    'sampleRunIds', to_jsonb(v_sample_ids)
   );
 END;
 $fn$;
