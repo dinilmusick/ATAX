@@ -148,15 +148,14 @@ test('createRemoteWorkerResourceSource normalizes macOS, Linux, Android, and iOS
 });
 
 test('routeUnifiedComputeViaGravity routes Techne, Ferna, Terra, and Hydra through ONE Gravity engine with distinct profiles and remote workers in the compute pool', async () => {
-  const expectedProfiles = [
+  const computeProfiles = [
     ['techne_workflow', 'techne.workflow.v1'],
     ['ferna_furnace', 'ferna.furnace.v1'],
     ['terra_transient', 'terra.transient.v1'],
-    ['terra_burrow', 'terra.burrow.v1'],
     ['hydra_sync', 'hydra.sync.v1'],
   ];
 
-  for (const [domain, expectedProfileId] of expectedProfiles) {
+  for (const [domain, expectedProfileId] of computeProfiles) {
     const res = await routeUnifiedComputeViaGravity({
       domain,
       accounts: SAMPLE_CLOUD_AND_CI_ACCOUNTS,
@@ -174,9 +173,22 @@ test('routeUnifiedComputeViaGravity routes Techne, Ferna, Terra, and Hydra throu
       res.rankedCandidates.some((c) => c.resource?.provider === 'atax_remote'),
       `${domain} must include online atax_remote workers in ranked compute pool`
     );
-    assert.equal(res.selectedProvider, 'atax_remote', `${domain} should prefer healthy included atax_remote worker when online`);
+    assert.equal(res.selectedProvider, 'atax_remote', `${domain} should prefer healthy free atax_remote worker when online`);
     assert.equal(res.selectedIsRemoteWorker, true);
   }
+
+  // Terra persistent hosting uses the same Gravity engine under its distinct hosting profile (`terra.burrow.v1`)
+  const hostingRes = await routeUnifiedComputeViaGravity({
+    domain: 'terra_burrow',
+    accounts: SAMPLE_CLOUD_AND_CI_ACCOUNTS,
+    remoteWorkers: SAMPLE_REMOTE_WORKERS,
+    nowMs: NOW,
+  });
+  assert.equal(hostingRes.engine, 'gravity');
+  assert.equal(hostingRes.domain, 'terra_burrow');
+  assert.equal(hostingRes.profileId, 'terra.burrow.v1');
+  assert.equal(hostingRes.status, 'routed');
+  assert.equal(hostingRes.selectedProvider, 'render');
 
   // When all remote workers are offline, Gravity fails over cleanly to external CI / cloud compute
   const offlineOnly = [SAMPLE_REMOTE_WORKERS[4]];
