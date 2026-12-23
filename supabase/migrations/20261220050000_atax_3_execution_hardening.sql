@@ -53,6 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_atax_workflows_source_provenance
   ON public.atax_capability_workflows (source_workflow_id, source_workflow_revision)
   WHERE source_workflow_id IS NOT NULL;
 
+DROP VIEW IF EXISTS public.atax_workflows;
 CREATE OR REPLACE VIEW public.atax_workflows AS
 SELECT
   id, entity_kind, kind, scope, owner_subject, goal_id, goal_node_id,
