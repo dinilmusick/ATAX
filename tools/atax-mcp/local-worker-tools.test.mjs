@@ -1053,8 +1053,8 @@ test('atax_compute_remote_local_mcp_discover & _call emit valid envelopes and ob
 
 test('atax_compute_remote_self_update dispatches to Linux/macOS/Android/iOS workers and drains via heartbeat', async () => {
   const env = makeTestEnv();
-  const handler = createHandler();
-  const authHeader = { Authorization: `Bearer ${env.ATAX_LOCAL_WORKER_TOKEN}`, 'Content-Type': 'application/json' };
+  const handler = createHandler(fetch, async () => env);
+  const authHeader = { authorization: `Bearer ${env.ATAX_LOCAL_WORKER_TOKEN}`, 'content-type': 'application/json' };
 
   // Register 4 workers across all platforms
   for (const w of [
