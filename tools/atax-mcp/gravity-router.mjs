@@ -11,6 +11,10 @@ import {
   createProfileRegistry,
 } from '../../shared/gravity/index.mjs';
 import {
+  recordGlobalGravityOutcome,
+  resetGlobalAtaxGravityRuntime,
+} from '../../shared/gravity/atax-runtime.mjs';
+import {
   GRAVITY_DOMAIN_PROFILE_IDS,
   GRAVITY_DOMAIN_PROFILES,
   GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
@@ -2121,6 +2125,9 @@ export function resetGravityFailoverState(state = defaultGravityFailoverState) {
   if (state?.accounts instanceof Map) {
     state.accounts.clear();
   }
+  if (state === defaultGravityFailoverState) {
+    resetGlobalAtaxGravityRuntime();
+  }
 }
 
 export function getGravityAccountHealthRecord(state = defaultGravityFailoverState, provider, alias) {
@@ -2281,6 +2288,29 @@ export function classifyGravityFailure(errOrResponse, { nowMs = Date.now() } = {
     };
   }
 
+  const isRunnerUnavailable =
+    errOrResponse?.actionsCancelledZeroSteps === true ||
+    ['RUNNER_UNAVAILABLE', 'ACTIONS_CANCELLED_ZERO_STEPS', 'BUILD_CANCELLED', 'BILLING_REQUIRED'].includes(
+      String(errOrResponse?.code || '').toUpperCase()
+    ) ||
+    /runner[\s_-]*unavailable|cancelled\s+with\s+0\s+steps|actions.*disabled|minutes.*exhausted|spending?\s*limit|billing.*locked/i.test(lower);
+
+  if (isRunnerUnavailable) {
+    return {
+      ok: false,
+      kind: 'runner_unavailable',
+      statusCode: statusCode ?? 503,
+      retryable: true,
+      failoverEligible: true,
+      suspended: false,
+      authFailed: false,
+      rateLimited: false,
+      missingProject: false,
+      cooldownMs: 15 * 60_000,
+      error: rawMessage,
+    };
+  }
+
   const isTransient =
     (statusCode !== null && statusCode >= 500) ||
     /network|timeout|timed out|econnreset|fetch failed|service unavailable|bad gateway|gateway timeout/i.test(lower);
@@ -2338,6 +2368,11 @@ export function recordGravityAccountOutcome(
     rec.lastError = null;
     rec.lastStatusCode = outcome.statusCode ?? 200;
     rec.lastSuccessAt = nowMs;
+    if (state === defaultGravityFailoverState) {
+      for (const resId of [`compute:${rec.provider}:${rec.alias}`, `hosting:${rec.provider}:${rec.alias}`, `${rec.provider}:${rec.alias}`]) {
+        recordGlobalGravityOutcome(resId, { ok: true, statusCode: rec.lastStatusCode });
+      }
+    }
     return rec;
   }
 
@@ -2377,6 +2412,20 @@ export function recordGravityAccountOutcome(
     rec.cooldownUntil = nowMs + cooldownMs * backoffFactor;
     if (rec.consecutiveFailures >= 3) {
       rec.unhealthyUntil = rec.cooldownUntil;
+    }
+  }
+
+  if (state === defaultGravityFailoverState) {
+    const retryAfterSec = cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : undefined;
+    for (const resId of [`compute:${rec.provider}:${rec.alias}`, `hosting:${rec.provider}:${rec.alias}`, `${rec.provider}:${rec.alias}`]) {
+      recordGlobalGravityOutcome(resId, {
+        ok: false,
+        statusCode: rec.lastStatusCode ?? undefined,
+        retryAfterSeconds: retryAfterSec,
+        code: String(classified.kind || 'provider_error').toUpperCase(),
+        reason: rec.lastError || classified.kind,
+        retryable: classified.retryable !== false,
+      });
     }
   }
 

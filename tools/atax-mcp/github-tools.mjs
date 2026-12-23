@@ -1,7 +1,17 @@
-import {resolveProviderAccount,availableAccounts} from './provider-accounts.mjs';
+import {resolveProviderAccount,availableAccounts,buildUnifiedAccounts,resolveUnifiedCredential} from './provider-accounts.mjs';
 import {FMRL_STATUS,validateFmrlAuthorization,normalizeAccountAlias} from './fmrl-authorization.mjs';
 import {hasPrVerificationReceipt} from './pr-preview-verify.mjs';
 import {ensureGithubFmrlPool,configureGithubFmrlRun,releaseGithubFmrlPool} from './fmrl-pool.mjs';
+import {
+  classifyGravityFailure,
+  defaultGravityFailoverState,
+  getGravityAccountHealthRecord,
+  recordGravityAccountOutcome,
+} from './gravity-router.mjs';
+import {
+  SUPPORTED_CI_PROVIDERS,
+  executeCiWithFailover,
+} from './ci-allocator.mjs';
 import {
   normalizeRepoDetails,
   listRepositories,
@@ -129,7 +139,7 @@ async function githubRequest(fetcher, url, token, {method='GET',body, anonymous=
   try {data=await res.json();}catch{throw new Error('GitHub returned invalid JSON');}
   return {status:res.status,ok:true,data};
 }
-function requireOk(res, context){if(!res.ok)throw new Error(`${context} failed (HTTP ${res.status}${res.message?`: ${res.message}`:''})`);return res.data;}
+function requireOk(res, context){if(!res.ok){const e=new Error(`${context} failed (HTTP ${res.status}${res.message?`: ${res.message}`:''})`);e.statusCode=res.status;throw e;}return res.data;}
 async function fetchJobLogLines(fetcher,repo,jobId,token,{throwOnError=false}={}) {
   const url=`${API}/repos/${repo}/actions/jobs/${jobId}/logs`;
   try{
@@ -512,20 +522,127 @@ async function getFmrlStatus(a,db,principal,ctx){
       :'CI failed; persist the failure as a blocker and do not claim success.';
   return result;
 }
+function isGithubAccountQuarantinedInGravity(alias,nowMs=Date.now()){
+  const rec=getGravityAccountHealthRecord(defaultGravityFailoverState,'github',alias);
+  if(!rec)return false;
+  if(rec.state==='suspended'&&typeof rec.suspendedUntil==='number'&&rec.suspendedUntil>nowMs)return true;
+  if(rec.state==='rate_limited'&&typeof rec.rateLimitedUntil==='number'&&rec.rateLimitedUntil>nowMs)return true;
+  if((rec.state==='cooldown'||rec.state==='unhealthy')&&((typeof rec.cooldownUntil==='number'&&rec.cooldownUntil>nowMs)||(typeof rec.unhealthyUntil==='number'&&rec.unhealthyUntil>nowMs)))return true;
+  return false;
+}
+function buildFallbackCiAccountsFromEnv(env,principal,excludeGithubAlias){
+  const excluded=excludeGithubAlias?String(excludeGithubAlias).trim().toUpperCase():null;
+  const supported=new Set(SUPPORTED_CI_PROVIDERS.map((s)=>String(s).toLowerCase()));
+  const seen=new Set();
+  const accounts=[];
+  let unified=[];
+  try{
+    unified=buildUnifiedAccounts(env,principal)||[];
+  }catch{
+    unified=[];
+  }
+  for(const acc of unified){
+    const provider=String(acc?.provider||'').trim().toLowerCase();
+    const alias=String(acc?.alias||'').trim().toUpperCase();
+    if(!provider||!alias||!supported.has(provider))continue;
+    if(provider==='github'&&excluded&&alias===excluded)continue;
+    const key=`${provider}:${alias}`;
+    if(seen.has(key))continue;
+    seen.add(key);
+    accounts.push({provider,alias,enabled:acc.enabled!==false,health:acc.health||{state:'healthy'}});
+  }
+  return accounts;
+}
 async function dispatchWorkflow(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
   const repo=String(a.repository||'');
   if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
-  await repositoryInfo(repo,ctx,selected.token);
   const workflow=String(a.workflow||'');
   if(!/^[A-Za-z0-9_.-]{1,100}\.ya?ml$/.test(workflow)&&!/^\d+$/.test(workflow))
     throw new Error('Invalid workflow filename or ID');
   const ref=a.ref||'main';
-  const body={ref,inputs:a.inputs||{}};
-  const url=`${API}/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`;
-  const res=await githubRequest(ctx.fetcher,url,selected.token,{method:'POST',body});
-  requireOk(res,'GitHub Actions workflow dispatch');
-  return {operation:'workflow_dispatch',account:selected.alias,repository:repo,workflow,ref,status:'dispatched',note:'Workflow dispatched successfully to GitHub Actions.'};
+  const strictGithubOnly=a.strict_github_only===true;
+  const fallbackEnabled=!strictGithubOnly&&a.fallback_to_ci_pool!==false;
+  const nowMs=Date.now();
+  const fallbackAccounts=fallbackEnabled?buildFallbackCiAccountsFromEnv(ctx.env,p,selected.alias):[];
+  const alreadyQuarantined=fallbackEnabled&&fallbackAccounts.length>0&&isGithubAccountQuarantinedInGravity(selected.alias,nowMs);
+
+  let repoInfo=null;
+  let primaryErr=null;
+  let classified=null;
+
+  if(!alreadyQuarantined){
+    try{
+      repoInfo=await repositoryInfo(repo,ctx,selected.token);
+      const body={ref,inputs:a.inputs||{}};
+      const url=`${API}/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`;
+      const res=await githubRequest(ctx.fetcher,url,selected.token,{method:'POST',body});
+      requireOk(res,'GitHub Actions workflow dispatch');
+      recordGravityAccountOutcome(defaultGravityFailoverState,'github',selected.alias,{ok:true,statusCode:res.status||204},nowMs);
+      return {operation:'workflow_dispatch',account:selected.alias,repository:repo,workflow,ref,status:'dispatched',note:'Workflow dispatched successfully to GitHub Actions.'};
+    }catch(err){
+      primaryErr=err;
+      classified=classifyGravityFailure(err,{nowMs});
+      recordGravityAccountOutcome(defaultGravityFailoverState,'github',selected.alias,classified,nowMs);
+      if(!fallbackEnabled||classified.failoverEligible===false||fallbackAccounts.length===0){
+        throw err;
+      }
+    }
+  }else{
+    const rec=getGravityAccountHealthRecord(defaultGravityFailoverState,'github',selected.alias);
+    classified={
+      ok:false,
+      kind:rec?.lastFailureKind||'runner_unavailable',
+      failoverEligible:true,
+      error:rec?.lastError||`GitHub account ${selected.alias} is quarantined in global Gravity failover state.`,
+    };
+  }
+
+  const fallbackResult=await executeCiWithFailover({
+    accounts:fallbackAccounts,
+    request:{
+      repository:repo,
+      ref,
+      branch:ref,
+      workflow,
+      pipeline_parameters:a.inputs||{},
+      runner_os:a.runner_os,
+      preferred_providers:Array.isArray(a.preferred_providers)?a.preferred_providers:undefined,
+      visibility:repoInfo?.private?'private':'public',
+      source_provider:'github',
+      allow_direct_private_github_actions:true,
+      interactive_client:false,
+    },
+    resolveCredential:(prov,alias)=>resolveUnifiedCredential(ctx.env,p,prov,alias),
+    fetcher:ctx.fetcher,
+    gravityFailoverState:defaultGravityFailoverState,
+    nowMs,
+  });
+
+  if(fallbackResult?.ok){
+    return {
+      operation:'workflow_dispatch',
+      status:'dispatched_via_gravity_fallback',
+      fallback_used:true,
+      primary_provider:'github',
+      primary_account:selected.alias,
+      primary_failure:classified?.error||(primaryErr instanceof Error?primaryErr.message:String(primaryErr||'GitHub Actions unavailable')),
+      primary_failure_kind:classified?.kind||'provider_error',
+      provider:fallbackResult.provider,
+      account:fallbackResult.account,
+      tier:fallbackResult.tier,
+      execution_mode:fallbackResult.execution_mode,
+      repository:repo,
+      workflow,
+      ref,
+      execution:fallbackResult.execution,
+      attempts:fallbackResult.attempts||[],
+      note:`GitHub Actions (${selected.alias}) unavailable (${classified?.kind||'failure'}); Gravity automatically routed dispatch to ${fallbackResult.provider}:${fallbackResult.account}.`,
+    };
+  }
+
+  if(primaryErr)throw primaryErr;
+  throw new Error(fallbackResult?.error||fallbackResult?.reason||'GitHub Actions quarantined and no eligible CI fallback provider succeeded.');
 }
 async function rerunWorkflow(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
@@ -568,7 +685,23 @@ async function listWorkflowRuns(a,_db,p,ctx){
         jobs.push(entry);
       }
     }catch{}
-    return {operation:'workflow_run_detail',account:selected.alias,repository:repo,run_id:data.id,name:data.name,status:data.status,conclusion:data.conclusion,html_url:data.html_url,jobs};
+    const actionsCancelledZeroSteps=data.conclusion==='failure'&&jobs.length>0&&jobs.every(j=>j.conclusion==='cancelled'&&(!Array.isArray(j.steps)||j.steps.length===0));
+    if(actionsCancelledZeroSteps){
+      recordGravityAccountOutcome(defaultGravityFailoverState,'github',selected.alias,{
+        ok:false,
+        kind:'runner_unavailable',
+        statusCode:503,
+        retryable:true,
+        failoverEligible:true,
+        suspended:false,
+        authFailed:false,
+        rateLimited:false,
+        missingProject:false,
+        cooldownMs:15*60_000,
+        error:'GitHub Actions job cancelled with 0 steps (runner/billing unavailable).',
+      });
+    }
+    return {operation:'workflow_run_detail',account:selected.alias,repository:repo,run_id:data.id,name:data.name,status:data.status,conclusion:data.conclusion,html_url:data.html_url,jobs,...(actionsCancelledZeroSteps?{actions_cancelled_zero_steps:true,gravity_failover_recorded:true}:{})};
   }
   let url=`${API}/repos/${repo}/actions/runs?per_page=15`;
   if(a.workflow)url=`${API}/repos/${repo}/actions/workflows/${encodeURIComponent(a.workflow)}/runs?per_page=15`;
@@ -938,8 +1071,8 @@ export const githubTools=[
     'POLL one FMRL controller dispatch by correlation request_id until terminal. Reports exact controller result, confirms provisioning+cleanup steps, independently reads the public bridge for HTTP 404, and BLOCKS acceptance without verified deletion. Never infer CI success from dispatch acceptance.',
     'atax:fmrl:execute',one('FMRL status',{request_id:s('Correlation ID returned by atax_fmrl_create_run_dispose',36),account:{type:'string',maxLength:48,description:'Same GitHub account used for dispatch'},dispatched_account:{type:'string',maxLength:48,description:'Optional dispatched_account returned by atax_fmrl_create_run_dispose to enforce account consistency'},run_id:{type:'integer',minimum:1,maximum:9007199254740991,description:'Optional known exact controller GitHub Actions run ID (for >100 recent runs)'}},['request_id']),getFmrlStatus),
   tool('atax_github_workflow_dispatch',
-    'Dispatch a GitHub Actions workflow for a public or private repository directly (preferred over disposable public FMRL-* bridge to protect GitHub accounts from create/clone/delete flags).',
-    'atax:github:create',one('Workflow dispatch',{repository:s('GitHub owner/name repository',205),workflow:s('Workflow filename (e.g. lint.yml, build.yml) or ID',100),ref:s('Git branch or commit SHA (default main)',120),inputs:{type:'object',description:'Optional workflow inputs object'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','workflow']),dispatchWorkflow),
+    'Dispatch a GitHub Actions workflow for a public or private repository, with automatic global Gravity failover to other eligible CI services (CircleCI, Buildkite, Semaphore, AppVeyor, GitLab, Bitbucket, Azure DevOps) when GitHub Actions fails or is quarantined (set strict_github_only=true to disable fallback).',
+    'atax:github:create',one('Workflow dispatch',{repository:s('GitHub owner/name repository',205),workflow:s('Workflow filename (e.g. lint.yml, build.yml) or ID',100),ref:s('Git branch or commit SHA (default main)',120),inputs:{type:'object',description:'Optional workflow inputs object'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'},strict_github_only:{type:'boolean',description:'Disable automatic Gravity failover to other CI services on GitHub failure (default false)'},fallback_to_ci_pool:{type:'boolean',description:'Enable automatic Gravity failover to other CI services when GitHub fails or is quarantined (default true)'},preferred_providers:{type:'array',items:{type:'string'},description:'Optional ordered list of preferred fallback CI providers'},runner_os:s('Optional target runner OS (e.g. macos-15, ubuntu-latest)',64)},['repository','workflow']),dispatchWorkflow),
   tool('atax_github_workflow_rerun',
     'Re-run a GitHub Actions workflow for a public or private repository directly (preferred over disposable public FMRL-* bridge to protect GitHub accounts from create/clone/delete flags).',
     'atax:github:create',one('Workflow rerun',{repository:s('GitHub owner/name repository',205),run_id:{type:'integer',minimum:1,maximum:9007199254740991,description:'GitHub Actions workflow run ID'},failed_only:{type:'boolean',description:'Re-run only failed jobs (default true)'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','run_id']),rerunWorkflow),

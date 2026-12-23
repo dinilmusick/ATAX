@@ -11,8 +11,21 @@ import {
   GRAVITY_DOMAIN_PROFILE_IDS,
   GRAVITY_DOMAINS,
 } from '../gravity-policy.mjs';
+import { FALLBACK_STRATEGIES } from './contract.mjs';
 
 export { GRAVITY_CONTRACT_VERSION, GRAVITY_DOMAIN_PROFILE_IDS, GRAVITY_DOMAINS };
+
+export const DEFAULT_ATAX_FALLBACK_POLICY = Object.freeze({
+  strategies: Object.freeze([
+    FALLBACK_STRATEGIES.ORDERED_RANKED,
+    FALLBACK_STRATEGIES.RELAX_SOFT_CONSTRAINTS,
+    FALLBACK_STRATEGIES.DEGRADED_ALLOWED,
+  ]),
+  maxAttempts: 5,
+  allowUnknownInFallback: true,
+});
+
+let globalAtaxGravityRuntime = null;
 
 export const ATAX_GRAVITY_DOMAIN_BINDINGS = Object.freeze({
   ferna_furnace: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace }),
@@ -52,7 +65,14 @@ function bindRequest(domain, request = {}) {
  * credentials or secret-bearing metadata.
  */
 export function createAtaxGravityRuntime(options = {}) {
-  const engine = createAtaxGravityEngine(options);
+  const engineOptions = {
+    defaultFallbackPolicy: DEFAULT_ATAX_FALLBACK_POLICY,
+    ...options,
+  };
+  if (options.useGlobalHealth === true && !engineOptions.healthTracker) {
+    engineOptions.healthTracker = getGlobalAtaxGravityRuntime().healthTracker;
+  }
+  const engine = createAtaxGravityEngine(engineOptions);
 
   for (const [domain, binding] of Object.entries(ATAX_GRAVITY_DOMAIN_BINDINGS)) {
     if (!engine.profiles.get(binding.profileId)) {
@@ -73,4 +93,53 @@ export function createAtaxGravityRuntime(options = {}) {
       return engine.executeWithFallback(bindRequest(domain, request), executor, executeOptions);
     },
   });
+}
+
+/**
+ * Process-global canonical ATAX Gravity runtime singleton.
+ * Shares live HealthTracker & circuit-breaker state across all registered
+ * routing domains and compute/CI failover callers.
+ */
+export function getGlobalAtaxGravityRuntime(options = {}) {
+  if (!globalAtaxGravityRuntime) {
+    globalAtaxGravityRuntime = createAtaxGravityRuntime({
+      ...options,
+      useGlobalHealth: false,
+    });
+  }
+  return globalAtaxGravityRuntime;
+}
+
+/**
+ * Reset the process-global ATAX Gravity runtime (intended for tests or explicit recovery).
+ */
+export function resetGlobalAtaxGravityRuntime() {
+  if (globalAtaxGravityRuntime?.healthTracker && typeof globalAtaxGravityRuntime.healthTracker.reset === 'function') {
+    globalAtaxGravityRuntime.healthTracker.reset();
+  }
+  globalAtaxGravityRuntime = null;
+}
+
+/**
+ * Record a provider/resource execution outcome into the global Gravity HealthTracker
+ * so all ATAX routing domains immediately observe failures, rate limits, and recoveries.
+ */
+export function recordGlobalGravityOutcome(resourceId, outcome = {}) {
+  const id = String(resourceId || '').trim();
+  if (!id) return null;
+  const runtime = getGlobalAtaxGravityRuntime();
+  if (outcome.ok === true) {
+    runtime.healthTracker.recordSuccess(id, {
+      latencyMs: typeof outcome.latencyMs === 'number' ? outcome.latencyMs : undefined,
+    });
+    return runtime.healthTracker.getState(id);
+  }
+  runtime.healthTracker.recordFailure(id, {
+    statusCode: typeof outcome.statusCode === 'number' ? outcome.statusCode : undefined,
+    retryAfterSeconds: typeof outcome.retryAfterSeconds === 'number' ? outcome.retryAfterSeconds : undefined,
+    code: outcome.code,
+    reason: outcome.reason || outcome.error,
+    retryable: outcome.retryable !== false,
+  });
+  return runtime.healthTracker.getState(id);
 }

@@ -15,6 +15,7 @@ import {
   GRAVITY_CONTRACT_VERSION,
   GRAVITY_DOMAINS,
   createAtaxGravityRuntime,
+  getGlobalAtaxGravityRuntime,
 } from '../../shared/gravity/atax-runtime.mjs';
 import {
   COST_TIERS,
@@ -24,6 +25,12 @@ import {
   assertNoSecretsInDescriptor,
   createAccountPoolResourceSource,
 } from './gravity-resource-sources.mjs';
+import {
+  applyGravityFailoverState,
+  classifyGravityFailure,
+  defaultGravityFailoverState,
+  recordGravityAccountOutcome,
+} from './gravity-router.mjs';
 
 const DEFAULT_REMOTE_HEARTBEAT_TTL_MS = 120_000;
 
@@ -271,13 +278,7 @@ export function resolveModuleGravityDomain(moduleOrCapability = '', workloadType
   return 'techne_workflow';
 }
 
-/**
- * Route any ATAX module workload (Techne, Ferna, Terra, Hydra) through ONE
- * unified Gravity runtime (`createAtaxGravityRuntime()`) with BOTH cloud/CI
- * provider accounts AND connected ATAX Remote workers (macOS, Linux, Android, iOS)
- * evaluated together under the module's specific Gravity profile.
- */
-export async function routeUnifiedComputeViaGravity({
+function buildUnifiedComputeRuntime({
   domain = 'techne_workflow',
   accounts = [],
   remoteWorkers = [],
@@ -285,12 +286,22 @@ export async function routeUnifiedComputeViaGravity({
   request = {},
   nowMs = Date.now(),
   staleAfterMs = DEFAULT_REMOTE_HEARTBEAT_TTL_MS,
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
 } = {}) {
   const gravityDomain = resolveModuleGravityDomain(domain);
   const binding = ATAX_GRAVITY_DOMAIN_BINDINGS[gravityDomain];
-  const runtime = createAtaxGravityRuntime({ clock: () => nowMs });
+  const resolvedHealthTracker = healthTracker || (useGlobalHealth ? getGlobalAtaxGravityRuntime().healthTracker : undefined);
+  const runtime = createAtaxGravityRuntime({
+    clock: () => nowMs,
+    ...(resolvedHealthTracker ? { healthTracker: resolvedHealthTracker } : {}),
+  });
 
-  const normalizedAccounts = Array.isArray(accounts) ? accounts : [];
+  const rawAccounts = Array.isArray(accounts) ? accounts : [];
+  const normalizedAccounts = failoverState
+    ? applyGravityFailoverState(rawAccounts, failoverState, nowMs)
+    : rawAccounts;
   const normalizedWorkers = Array.isArray(remoteWorkers) ? remoteWorkers : [];
 
   runtime.discovery.registerSource(
@@ -323,6 +334,55 @@ export async function routeUnifiedComputeViaGravity({
     },
   };
 
+  return {
+    gravityDomain,
+    binding,
+    runtime,
+    normalizedAccounts,
+    normalizedWorkers,
+    routeRequest,
+  };
+}
+
+/**
+ * Route any ATAX module workload (Techne, Ferna, Terra, Hydra) through ONE
+ * unified Gravity runtime (`createAtaxGravityRuntime()`) backed by the global
+ * shared HealthTracker and failover state, with BOTH cloud/CI provider accounts
+ * AND connected ATAX Remote workers (macOS, Linux, Android, iOS) evaluated
+ * together under the module's specific Gravity profile.
+ */
+export async function routeUnifiedComputeViaGravity({
+  domain = 'techne_workflow',
+  accounts = [],
+  remoteWorkers = [],
+  capability = 'compute',
+  request = {},
+  nowMs = Date.now(),
+  staleAfterMs = DEFAULT_REMOTE_HEARTBEAT_TTL_MS,
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
+} = {}) {
+  const {
+    gravityDomain,
+    binding,
+    runtime,
+    normalizedAccounts,
+    normalizedWorkers,
+    routeRequest,
+  } = buildUnifiedComputeRuntime({
+    domain,
+    accounts,
+    remoteWorkers,
+    capability,
+    request,
+    nowMs,
+    staleAfterMs,
+    healthTracker,
+    failoverState,
+    useGlobalHealth,
+  });
+
   const decision = await runtime.route(gravityDomain, routeRequest, { nowMs });
   const selectedResource = decision.selected?.resource || null;
   const selectedProvider = selectedResource?.provider || null;
@@ -350,5 +410,109 @@ export async function routeUnifiedComputeViaGravity({
     accountsConsidered: normalizedAccounts.length,
     fallback: decision.fallback || null,
     decision,
+  };
+}
+
+/**
+ * Route AND execute any ATAX module workload with automatic multi-candidate
+ * Gravity failover across cloud/CI accounts and ATAX Remote workers, syncing
+ * every outcome into both the global Gravity HealthTracker and failover state.
+ */
+export async function executeUnifiedComputeWithFallback({
+  domain = 'techne_workflow',
+  accounts = [],
+  remoteWorkers = [],
+  capability = 'compute',
+  request = {},
+  executor,
+  nowMs = Date.now(),
+  staleAfterMs = DEFAULT_REMOTE_HEARTBEAT_TTL_MS,
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
+} = {}) {
+  if (typeof executor !== 'function') {
+    throw new TypeError('executeUnifiedComputeWithFallback requires an executor(resource, context) function.');
+  }
+  const {
+    gravityDomain,
+    binding,
+    runtime,
+    normalizedAccounts,
+    normalizedWorkers,
+    routeRequest,
+  } = buildUnifiedComputeRuntime({
+    domain,
+    accounts,
+    remoteWorkers,
+    capability,
+    request,
+    nowMs,
+    staleAfterMs,
+    healthTracker,
+    failoverState,
+    useGlobalHealth,
+  });
+
+  const wrappedExecutor = async (resource, execCtx) => {
+    try {
+      const value = await executor(resource, execCtx);
+      if (failoverState && resource?.provider && resource.provider !== 'atax_remote' && resource?.account) {
+        recordGravityAccountOutcome(
+          failoverState,
+          resource.provider,
+          resource.account,
+          { ok: true },
+          nowMs
+        );
+      }
+      return value;
+    } catch (err) {
+      if (failoverState && resource?.provider && resource.provider !== 'atax_remote' && resource?.account) {
+        const classified = classifyGravityFailure(err, { nowMs });
+        recordGravityAccountOutcome(
+          failoverState,
+          resource.provider,
+          resource.account,
+          classified,
+          nowMs
+        );
+      }
+      throw err;
+    }
+  };
+
+  const execResult = await runtime.executeWithFallback(gravityDomain, routeRequest, wrappedExecutor, { nowMs });
+  const selectedResource = execResult.selected?.resource || null;
+  const selectedProvider = selectedResource?.provider || null;
+  const selectedIsRemoteWorker = selectedProvider === 'atax_remote';
+  const onlineRemoteWorkersCount = normalizedWorkers.filter((w) => isRemoteWorkerOnline(w, nowMs, staleAfterMs)).length;
+
+  return {
+    ok: execResult.ok === true,
+    engine: 'gravity',
+    contractVersion: runtime.contractVersion || GRAVITY_CONTRACT_VERSION,
+    domain: gravityDomain,
+    gravityDomainType: binding.domain,
+    profileId: execResult.decision?.profileId || binding.profileId,
+    status: execResult.status,
+    selected: execResult.selected || null,
+    selectedProvider,
+    selectedResourceId: selectedResource?.id || null,
+    selectedIsRemoteWorker,
+    selectedWorkerId: selectedIsRemoteWorker
+      ? (selectedResource?.metadata?.workerId || selectedResource?.account || null)
+      : null,
+    result: execResult.result ?? null,
+    attempts: Array.isArray(execResult.attempts) ? execResult.attempts : [],
+    failoverUsed: execResult.ok === true && Array.isArray(execResult.attempts) && execResult.attempts.length > 1,
+    rankedCandidates: Array.isArray(execResult.decision?.rankedCandidates) ? execResult.decision.rankedCandidates : [],
+    excludedCandidates: Array.isArray(execResult.decision?.excludedCandidates) ? execResult.decision.excludedCandidates : [],
+    remoteWorkersConsidered: normalizedWorkers.length,
+    onlineRemoteWorkersCount,
+    accountsConsidered: normalizedAccounts.length,
+    fallback: execResult.decision?.fallback || null,
+    decision: execResult.decision || null,
+    error: execResult.error || null,
   };
 }

@@ -13,6 +13,7 @@ import {
   ATAX_GRAVITY_DOMAIN_BINDINGS,
   GRAVITY_DOMAINS,
   createAtaxGravityRuntime,
+  getGlobalAtaxGravityRuntime,
 } from '../../shared/gravity/atax-runtime.mjs';
 import {
   GRAVITY_DATABASE_EDGE_LIMITS,
@@ -26,6 +27,12 @@ import {
 } from '../../shared/gravity-policy.mjs';
 import { getAccountUsage } from './resource-telemetry.mjs';
 import { getProviderManifest } from './provider-manifests.mjs';
+import {
+  applyGravityFailoverState,
+  classifyGravityFailure,
+  defaultGravityFailoverState,
+  recordGravityAccountOutcome,
+} from './gravity-router.mjs';
 
 const FORBIDDEN_SECRET_KEYS = /^(?:token|api_?key|secret|password|passwd|access_?key|private_?key|client_?secret|service_?role|authorization|cookie|credential|bearer|pat)$/i;
 
@@ -964,7 +971,7 @@ export function createUnifiedComputePoolResourceSource({
 /**
  * Routes any ATAX consumer profile through the canonical unified Gravity compute pool.
  */
-export async function routeUnifiedComputeViaGravity({
+function prepareUnifiedComputePoolContext({
   profile = 'techne_workflow',
   accounts = [],
   remoteWorkers = [],
@@ -972,6 +979,9 @@ export async function routeUnifiedComputeViaGravity({
   deployments = [],
   request = {},
   nowMs = Date.now(),
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
 } = {}) {
   const profileKey = String(profile || 'techne_workflow').trim().toLowerCase();
   const binding = ATAX_GRAVITY_DOMAIN_BINDINGS[profileKey];
@@ -979,12 +989,20 @@ export async function routeUnifiedComputeViaGravity({
     throw new Error(`Unknown unified Gravity consumer profile: "${profileKey}"`);
   }
 
-  const runtime = createAtaxGravityRuntime();
+  const resolvedHealthTracker = healthTracker || (useGlobalHealth !== false ? getGlobalAtaxGravityRuntime().healthTracker : undefined);
+  const runtime = createAtaxGravityRuntime({
+    clock: () => nowMs,
+    ...(resolvedHealthTracker ? { healthTracker: resolvedHealthTracker } : {}),
+  });
+  const effectiveAccounts = failoverState
+    ? applyGravityFailoverState(Array.isArray(accounts) ? accounts : [], failoverState, nowMs)
+    : (Array.isArray(accounts) ? accounts : []);
+
   runtime.discovery.registerSource(
     createUnifiedComputePoolResourceSource({
       id: `atax-unified-pool-${profileKey}`,
       domain: binding.domain,
-      accounts,
+      accounts: effectiveAccounts,
       remoteWorkers: [...(Array.isArray(remoteWorkers) ? remoteWorkers : []), ...(Array.isArray(localWorkers) ? localWorkers : [])],
       deployments,
       capability: request.capability || (binding.domain === GRAVITY_DOMAINS.HOSTING ? 'deploy' : 'compute'),
@@ -1030,7 +1048,36 @@ export async function routeUnifiedComputeViaGravity({
           },
         }
       : {}),
+    ...(req.fallback ? { fallback: req.fallback } : {}),
   };
+
+  return { profileKey, binding, runtime, gravityReq };
+}
+
+export async function routeUnifiedComputeViaGravity({
+  profile = 'techne_workflow',
+  accounts = [],
+  remoteWorkers = [],
+  localWorkers = [],
+  deployments = [],
+  request = {},
+  nowMs = Date.now(),
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
+} = {}) {
+  const { profileKey, binding, runtime, gravityReq } = prepareUnifiedComputePoolContext({
+    profile,
+    accounts,
+    remoteWorkers,
+    localWorkers,
+    deployments,
+    request,
+    nowMs,
+    healthTracker,
+    failoverState,
+    useGlobalHealth,
+  });
 
   const decision = await runtime.route(profileKey, gravityReq, { nowMs });
   const selectedRes = decision.selected?.resource || null;
@@ -1066,6 +1113,92 @@ export async function routeUnifiedComputeViaGravity({
     })),
     excludedCandidates: decision.excludedCandidates || [],
     reason: decision.reason || null,
+    evaluatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+export async function executeUnifiedComputeWithFallback({
+  profile = 'techne_workflow',
+  accounts = [],
+  remoteWorkers = [],
+  localWorkers = [],
+  deployments = [],
+  request = {},
+  executor,
+  nowMs = Date.now(),
+  healthTracker = null,
+  failoverState = defaultGravityFailoverState,
+  useGlobalHealth = true,
+} = {}) {
+  if (typeof executor !== 'function') {
+    throw new TypeError('executeUnifiedComputeWithFallback requires an executor(resource, context) function.');
+  }
+  const { profileKey, binding, runtime, gravityReq } = prepareUnifiedComputePoolContext({
+    profile,
+    accounts,
+    remoteWorkers,
+    localWorkers,
+    deployments,
+    request,
+    nowMs,
+    healthTracker,
+    failoverState,
+    useGlobalHealth,
+  });
+
+  const wrappedExecutor = async (resource, execCtx) => {
+    try {
+      const value = await executor(resource, execCtx);
+      if (failoverState && resource?.provider && !isAtaxRemoteProvider(resource.provider) && resource?.account) {
+        recordGravityAccountOutcome(failoverState, resource.provider, resource.account, { ok: true }, nowMs);
+      }
+      return value;
+    } catch (err) {
+      if (failoverState && resource?.provider && !isAtaxRemoteProvider(resource.provider) && resource?.account) {
+        const classified = classifyGravityFailure(err, { nowMs });
+        recordGravityAccountOutcome(failoverState, resource.provider, resource.account, classified, nowMs);
+      }
+      throw err;
+    }
+  };
+
+  const execResult = await runtime.executeWithFallback(profileKey, gravityReq, wrappedExecutor, { nowMs });
+  const selectedRes = execResult.selected?.resource || null;
+
+  return {
+    ok: execResult.ok === true,
+    engine: 'gravity',
+    contractVersion: runtime.contractVersion,
+    domain: binding.domain,
+    profileKey,
+    profileId: binding.profileId,
+    status: execResult.status,
+    selected: selectedRes
+      ? {
+          resourceId: selectedRes.id,
+          provider: selectedRes.provider,
+          account: selectedRes.account,
+          workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
+          executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
+          gravityScore: execResult.selected.gravityScore,
+          reason: `Gravity ${binding.profileId} executed on ${selectedRes.provider}:${selectedRes.account} (score ${execResult.selected.gravityScore.toFixed(3)}).`,
+        }
+      : null,
+    result: execResult.result ?? null,
+    attempts: Array.isArray(execResult.attempts) ? execResult.attempts : [],
+    failoverUsed: execResult.ok === true && Array.isArray(execResult.attempts) && execResult.attempts.length > 1,
+    rankedCandidates: (execResult.decision?.rankedCandidates || []).map((rc) => ({
+      resourceId: rc.resource.id,
+      provider: rc.resource.provider,
+      account: rc.resource.account,
+      workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
+      executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
+      gravityScore: rc.gravityScore,
+    })),
+    excludedCandidates: execResult.decision?.excludedCandidates || [],
+    error: execResult.error || null,
     evaluatedAt: new Date(nowMs).toISOString(),
   };
 }
