@@ -3491,6 +3491,15 @@ export function createCapabilityWorkflowService({
       status: admission?.status || 'admitted',
       executionMode: 'event_driven',
       initialDispatchIds: dispatches.map((d) => d.dispatchId),
+      dispatches: dispatches.map((d) => ({
+        dispatchId: d.dispatchId,
+        nodeId: d.nodeId,
+        targetClass: d.targetClass,
+        targetWorkerId: d.targetWorkerId || null,
+        selectedProvider: d.selectedProvider || null,
+        gravityProfileId: d.gravityProfileId || null,
+        status: d.status,
+      })),
       outboxEvents: outboxEvents.map((e) => ({
         eventId: e.eventId,
         eventType: e.eventType,
