@@ -191,13 +191,14 @@ test('generalized multi-destination chunking dispatches parallel remote + sandbo
   assert.equal(rRec.unlockedDispatches.length, 0);
 
   // Reconcile sandbox chunk — downstream merge + CI wave unlocks
-  const sClaim = await store.claimDispatch(null, { ownerId: PRINCIPAL.id, dispatchId: sandboxDisp.dispatchId, workerId: 'sandbox_pool_1' });
+  const sandboxWorkerId = sandboxDisp.targetWorkerId || 'sandbox_pool_1';
+  const sClaim = await store.claimDispatch(null, { ownerId: PRINCIPAL.id, dispatchId: sandboxDisp.dispatchId, workerId: sandboxWorkerId });
   const sFt = sClaim?.fencingToken || sClaim?.dispatch?.fencingToken || 1;
   const sRec = await dispatcher.reconcileDispatchReceipt({
-    db: null, principal: PRINCIPAL, workflow: wf, run, workerId: 'sandbox_pool_1', dispatchId: sandboxDisp.dispatchId, fencingToken: sFt,
+    db: null, principal: PRINCIPAL, workflow: wf, run, workerId: sandboxWorkerId, dispatchId: sandboxDisp.dispatchId, fencingToken: sFt,
     receipt: createExecutionReceipt({
       dispatchId: sandboxDisp.dispatchId, workflowId: wf.id, runId: run.id, nodeId: sandboxDisp.nodeId,
-      ownerSubject: PRINCIPAL.id, workerId: 'sandbox_pool_1', attempt: 1, fenceToken: sFt, status: 'succeeded',
+      ownerSubject: PRINCIPAL.id, workerId: sandboxWorkerId, attempt: 1, fenceToken: sFt, status: 'succeeded',
       output: { ok: true, executedNodes: ['s1', 's2'], finalOutput: { testsPassed: true } },
     }),
   });
