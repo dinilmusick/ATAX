@@ -31,6 +31,21 @@ import {
 
 const DISTRIBUTED_PROTOCOL = 'atax-workflow-execution-v1';
 
+function stripUndefinedDeep(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item === undefined ? null : item));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      out[k] = stripUndefinedDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function makeError(code, message, details = {}) {
   const err = new Error(message);
   err.code = code;
@@ -125,11 +140,11 @@ export function createRemoteWorkflowAdapter({
       throw makeError('REMOTE_UNAVAILABLE', 'Workflow dispatch store is not configured for remote execution.');
     }
     const dispatchId = `disp_${crypto.randomBytes(8).toString('hex')}`;
-    const safePayload = redactRemoteSecrets(payload);
+    const safePayload = stripUndefinedDeep(redactRemoteSecrets(payload));
     const idempotencyKey = `${run?.id || 'run'}:${node?.id || 'node'}:${dispatchId}`;
     const deadlineMs = Date.now() + Math.max(500, Math.min(Number(timeoutMs || defaultTimeoutMs), 300_000));
 
-    const envelope = {
+    const envelope = stripUndefinedDeep({
       protocol: DISTRIBUTED_PROTOCOL,
       remoteWorkflowProtocol: REMOTE_WORKFLOW_PROTOCOL_VERSION,
       dispatchId,
@@ -151,7 +166,7 @@ export function createRemoteWorkflowAdapter({
           ...safePayload,
         },
       },
-    };
+    });
 
     await dispatchStore.createDispatch(db, {
       dispatchId,
@@ -363,8 +378,8 @@ export function createRemoteWorkflowAdapter({
         payload: {
           workflowName: wfKey,
           inputs: wfInputs,
-          timeoutMs,
-          grantedPermissions: Array.isArray(rawIn.grantedPermissions) ? rawIn.grantedPermissions : undefined,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(Array.isArray(rawIn.grantedPermissions) ? { grantedPermissions: rawIn.grantedPermissions } : {}),
         },
         timeoutMs, abortSignal, provenance,
       });
