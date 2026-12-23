@@ -141,9 +141,11 @@ export function createSingleWorkflowTool({
         includeModuleNodes: { type: 'boolean', description: 'Include registered module node categories and operations (default true).' },
         include_module_nodes: { type: 'boolean', description: 'Alias for includeModuleNodes.' },
       }, [], true),
-      handler: async (a, db, p) => service.discoverCapabilities({
+      handler: async (a, db, p, ctx = {}) => service.discoverCapabilities({
         db,
         principal: p,
+        env: ctx.env || null,
+        fetcher: ctx.fetcher || globalThis.fetch,
         category: a?.category || 'all',
         query: a?.query || '',
         capabilityId: a?.capability_id || a?.capabilityId || null,
@@ -747,9 +749,11 @@ export function createWorkflowPublicTools({
       include_capabilities: { type: 'boolean', description: 'Include capability endpoint nodes (default true).' },
       includeCapabilities: { type: 'boolean', description: 'Alias for include_capabilities.' },
     }),
-    invoke: async (args, db, principal) => service.listAvailableWorkflowNodes({
+    invoke: async (args, db, principal, ctx = {}) => service.listAvailableWorkflowNodes({
       db,
       principal,
+      env: ctx.env || null,
+      fetcher: ctx.fetcher || globalThis.fetch,
       query: args?.query || '',
       capabilityCategory: args?.category || 'all',
       moduleCategory: args?.module_category || args?.moduleCategory || null,

@@ -40,9 +40,11 @@ export function createCapabilityWorkflowTools(service) {
         query: text('Optional natural-language or keyword query (e.g. "inspect a private GitHub repo", "read a GitHub file", "list repository files", "inspect source code", "provider accounts").', 160),
         capability_id: text('Optional exact capability ID or slug (e.g. "atax-platform") to retrieve full endpoint input/output schemas', 120),
       }),
-      async (a, db, p) => service.discoverCapabilities({
+      async (a, db, p, ctx = {}) => service.discoverCapabilities({
         db,
         principal: p,
+        env: ctx.env || null,
+        fetcher: ctx.fetcher || globalThis.fetch,
         category: a.category || 'all',
         query: a.query || '',
         capabilityId: a.capability_id || null,

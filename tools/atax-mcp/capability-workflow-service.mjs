@@ -1411,7 +1411,7 @@ export function createCapabilityWorkflowService({
     return input;
   }
 
-  async function discoverCapabilities({ db, principal, category = 'all', query = '', capabilityId = null, moduleCategory = null, includeModuleNodes = true }) {
+  async function discoverCapabilities({ db, principal, env = null, fetcher = globalThis.fetch, category = 'all', query = '', capabilityId = null, moduleCategory = null, includeModuleNodes = true }) {
     const q = String(query || '').trim().toLowerCase();
     const tokens = tokenizeDiscoveryQuery(q);
     const wantStock = category === 'all' || category === 'stock';
@@ -1618,7 +1618,7 @@ export function createCapabilityWorkflowService({
     let remoteWorkers = [];
     if (effectiveRemoteWorkflowAdapter && typeof effectiveRemoteWorkflowAdapter.listRemoteWorkers === 'function') {
       try {
-        remoteWorkers = await effectiveRemoteWorkflowAdapter.listRemoteWorkers({ query: q });
+        remoteWorkers = await effectiveRemoteWorkflowAdapter.listRemoteWorkers({ query: q, env, fetcher, db });
       } catch {
         remoteWorkers = [];
       }
@@ -2460,6 +2460,8 @@ export function createCapabilityWorkflowService({
             const remoteRes = await effectiveRemoteWorkflowAdapter.executeNode({
               db,
               principal,
+              env,
+              fetcher,
               workflow,
               run,
               node,
@@ -4743,6 +4745,8 @@ export function createCapabilityWorkflowService({
   async function listAvailableWorkflowNodes({
     db,
     principal,
+    env = null,
+    fetcher = globalThis.fetch,
     moduleCategory = null,
     query = '',
     includeCapabilities = true,
@@ -4826,6 +4830,8 @@ export function createCapabilityWorkflowService({
       const discovered = await discoverCapabilities({
         db,
         principal,
+        env,
+        fetcher,
         category: capabilityCategory || 'all',
         query: q,
         includeModuleNodes: false,

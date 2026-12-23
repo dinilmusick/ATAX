@@ -18,6 +18,7 @@
  */
 
 import crypto from 'node:crypto';
+import { createLocalWorkerStore } from './local-worker-store.mjs';
 import {
   REMOTE_DISPATCH_OPS,
   REMOTE_WORKFLOW_NODE_KIND,
@@ -52,17 +53,34 @@ export function createRemoteWorkflowAdapter({
   defaultPollIntervalMs = 250,
   defaultTimeoutMs = 60_000,
 } = {}) {
-  async function listRemoteWorkers({ query = '' } = {}) {
-    if (!localWorkerStore || typeof localWorkerStore.listWorkers !== 'function') {
+  function resolveWorkerStore({ env = null, fetcher = globalThis.fetch, db = null } = {}) {
+    const runtimeEnv = env && typeof env === 'object' ? { ...env } : {};
+    if (!runtimeEnv.__ledgerDb && db && typeof db.request === 'function') {
+      runtimeEnv.__ledgerDb = db;
+    }
+    const hasRemoteDb = Boolean(
+      (runtimeEnv.__ledgerDb && typeof runtimeEnv.__ledgerDb.request === 'function')
+      || ((runtimeEnv.ATAX_SUPABASE_URL || runtimeEnv.SUPABASE_URL) && (runtimeEnv.ATAX_SUPABASE_SERVICE_ROLE_KEY || runtimeEnv.SUPABASE_SERVICE_ROLE_KEY))
+    );
+    if (hasRemoteDb && !runtimeEnv.__localWorkerMemoryStore && (!localWorkerStore || localWorkerStore.backend === 'memory')) {
+      return createLocalWorkerStore(runtimeEnv, fetcher || globalThis.fetch);
+    }
+    return localWorkerStore;
+  }
+
+  async function listRemoteWorkers({ query = '', env = null, fetcher = globalThis.fetch, db = null } = {}) {
+    const activeWorkerStore = resolveWorkerStore({ env, fetcher, db });
+    if (!activeWorkerStore || typeof activeWorkerStore.listWorkers !== 'function') {
       return [];
     }
-    const rawWorkers = await localWorkerStore.listWorkers().catch(() => []);
+    const rawWorkers = await activeWorkerStore.listWorkers().catch(() => []);
     const q = String(query || '').trim().toLowerCase();
+    const genericDiscovery = !q || /^(remote|remotes|remote[\s_-]*workers?|remote[\s_-]*workflows?|workers?|machines?|devices?)$/i.test(q);
     return (Array.isArray(rawWorkers) ? rawWorkers : [])
       .map((w) => normalizeRemoteWorkerDescriptor(w))
       .filter(Boolean)
       .filter((w) => {
-        if (!q) return true;
+        if (genericDiscovery) return true;
         if (w.workerId.toLowerCase().includes(q) || w.os.toLowerCase().includes(q) || w.hostname.toLowerCase().includes(q)) return true;
         if (w.capabilities.some((c) => c.id.toLowerCase().includes(q) || c.name.toLowerCase().includes(q))) return true;
         if (w.localWorkflows.some((wf) => wf.name.toLowerCase().includes(q) || wf.id.toLowerCase().includes(q))) return true;
@@ -70,12 +88,12 @@ export function createRemoteWorkflowAdapter({
       });
   }
 
-  async function requireWorker(workerId) {
+  async function requireWorker(workerId, { env = null, fetcher = globalThis.fetch, db = null } = {}) {
     const targetId = String(workerId || '').trim();
     if (!targetId) {
       throw makeError('REMOTE_INVALID_INPUT', 'Explicit workerId is required (no silent cross-machine fallback).');
     }
-    const workers = await listRemoteWorkers();
+    const workers = await listRemoteWorkers({ env, fetcher, db });
     const match = workers.find((w) => w.workerId === targetId);
     if (!match) {
       throw makeError('REMOTE_UNAVAILABLE', `Remote worker "${targetId}" is not registered.`, { workerId: targetId });
@@ -229,6 +247,8 @@ export function createRemoteWorkflowAdapter({
   async function executeNode({
     db,
     principal,
+    env = null,
+    fetcher = globalThis.fetch,
     workflow,
     run,
     node,
@@ -247,12 +267,12 @@ export function createRemoteWorkflowAdapter({
     const workerId = String(node.workerId || node.targetWorkerId || rawIn.workerId || '').trim();
 
     if (op === 'discover_remotes') {
-      const workers = await listRemoteWorkers({ query: rawIn.query || '' });
+      const workers = await listRemoteWorkers({ query: rawIn.query || '', env, fetcher, db });
       return { ok: true, operation: op, count: workers.length, workers };
     }
 
     // All remaining ops target an explicit remote worker (NO silent fallback).
-    const worker = await requireWorker(workerId);
+    const worker = await requireWorker(workerId, { env, fetcher, db });
 
     const provenance = {
       parentWorkflowId: workflow?.id || null,
