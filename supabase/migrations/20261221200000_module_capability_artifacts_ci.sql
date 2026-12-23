@@ -323,7 +323,7 @@ SELECT public.atax_mcp_capability_artifact_upsert_v1(
     'file_path', 'scripts/ferna-endpoint-parity.mjs',
     'media_type', 'application/javascript',
     'metadata', jsonb_build_object('execution_plane', 'cloud_compute_sandbox', 'allowed_providers', jsonb_build_array('daytona', 'e2b', 'modal', 'blaxel', 'atax_remote_worker'), 'forbid_github_codespaces', true, 'module', 'ferna'),
-    'content', E'#!/usr/bin/env node\nconst baseUrl = String(process.env.BASE_URL || "{{BASE_URL}}").replace(/\\/+$/, "");\nconst endpoints = JSON.parse(process.env.ENDPOINTS_JSON || '\''{{ENDPOINTS_JSON}}'\'' || "[]");\nlet failed = 0;\nfor (const ep of endpoints) {\n  const url = baseUrl + (ep.path || "/");\n  const res = await fetch(url, { method: ep.method || "GET", headers: ep.headers || {}, body: ep.body ? JSON.stringify(ep.body) : undefined });\n  const ok = ep.expectedStatus ? res.status === ep.expectedStatus : res.ok;\n  console.log(JSON.stringify({ url, status: res.status, ok }));\n  if (!ok) failed += 1;\n}\nif (failed > 0) process.exit(1);\n'
+    'content', E'#!/usr/bin/env node\nconst baseUrl = String(process.env.BASE_URL || "{{BASE_URL}}").replace(/\\/+$/, "");\nconst endpoints = JSON.parse(process.env.ENDPOINTS_JSON || ''{{ENDPOINTS_JSON}}'' || "[]");\nlet failed = 0;\nfor (const ep of endpoints) {\n  const url = baseUrl + (ep.path || "/");\n  const res = await fetch(url, { method: ep.method || "GET", headers: ep.headers || {}, body: ep.body ? JSON.stringify(ep.body) : undefined });\n  const ok = ep.expectedStatus ? res.status === ep.expectedStatus : res.ok;\n  console.log(JSON.stringify({ url, status: res.status, ok }));\n  if (!ok) failed += 1;\n}\nif (failed > 0) process.exit(1);\n'
   )
 );
 
