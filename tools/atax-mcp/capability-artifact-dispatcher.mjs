@@ -121,7 +121,7 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
     content: [
       'steps:',
       '  - label: ":hydrive: Hydra GitLab Mirror Sync"',
-      '    command: "python3 scripts/hydra-gitlab-mirror.py --drive-id \"{{DRIVE_ID}}\" --repository \"{{TARGET_REPOSITORY}}\" --max-repos \"{{MAX_REPOS}}\" --vault-broker-url \"{{ATAX_VAULT_BROKER_URL}}\" --vault-lease-token \"{{ATAX_VAULT_LEASE_TOKEN}}\""',
+      '    command: "python3 scripts/hydra-gitlab-mirror.py --drive-id \\"{{DRIVE_ID}}\\" --repository \\"{{TARGET_REPOSITORY}}\\" --max-repos \\"{{MAX_REPOS}}\\" --vault-broker-url \\"{{ATAX_VAULT_BROKER_URL}}\\" --vault-lease-token \\"{{ATAX_VAULT_LEASE_TOKEN}}\\""',
       '',
     ].join('\n'),
   },
@@ -208,7 +208,7 @@ export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
     content: [
       'steps:',
       '  - label: ":hydrive: Hydra Large-Repo B2 Backup"',
-      '    command: "python3 scripts/hydra-b2-backup.py --repository \"{{TARGET_REPOSITORY}}\" --account-alias \"{{GITHUB_ACCOUNT}}\" --bucket-name \"{{B2_BUCKET}}\" --vault-broker-url \"{{ATAX_VAULT_BROKER_URL}}\" --vault-lease-token \"{{ATAX_VAULT_LEASE_TOKEN}}\""',
+      '    command: "python3 scripts/hydra-b2-backup.py --repository \\"{{TARGET_REPOSITORY}}\\" --account-alias \\"{{GITHUB_ACCOUNT}}\\" --bucket-name \\"{{B2_BUCKET}}\\" --vault-broker-url \\"{{ATAX_VAULT_BROKER_URL}}\\" --vault-lease-token \\"{{ATAX_VAULT_LEASE_TOKEN}}\\""',
       '',
     ].join('\n'),
   },
@@ -521,8 +521,10 @@ export async function dispatchCapabilityArtifactToCi({
     capability: 'ci_cd',
     request: {
       requirements: {
-        preferredProviders: ['atax_remote', ...preferredProvidersList],
         ...(artifactForbidsGitHub ? { forbidGitHubCi: true } : {}),
+      },
+      preferences: {
+        providers: ['atax_remote', ...preferredProvidersList],
       },
       ...(artifactForbidsGitHub
         ? { exclusions: { excludedProviders: ['github', 'github_actions', 'codespaces', 'github_codespaces'] } }
