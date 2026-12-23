@@ -161,8 +161,8 @@ export function normalizeRemoteWorkerToGravityDescriptor(
       ...(arch && arch !== 'unknown' ? [arch, `arch:${arch}`] : []),
       ...(protocolVersions.includes('atax-workflow-execution-v1') ? ['workflow_chunk'] : []),
     ])],
-    tier: COST_TIERS.INCLUDED,
-    priority: online ? (status === 'idle' && activeInvocations === 0 ? 85 : 55) : 0,
+    tier: COST_TIERS.FREE,
+    priority: online ? (status === 'idle' && activeInvocations === 0 ? 90 : 60) : 0,
     specs: {
       platform,
       arch,
@@ -177,12 +177,13 @@ export function normalizeRemoteWorkerToGravityDescriptor(
       lastCheckedAt: worker?.last_heartbeat_at || worker?.lastHeartbeatAt || new Date(nowMs).toISOString(),
     },
     quotas: {
-      concurrencyLimit: maxConcurrency,
-      activeConcurrency: activeInvocations,
-      remainingRatio: Math.max(0, Math.min(1, (maxConcurrency - activeInvocations) / maxConcurrency)),
+      concurrency: {
+        limit: maxConcurrency,
+        active: activeInvocations,
+      },
     },
     cost: {
-      tier: COST_TIERS.INCLUDED,
+      tier: COST_TIERS.FREE,
       estimatedCost: 0,
       currency: 'USD',
     },
