@@ -585,3 +585,51 @@ test('Regression: module-level memory localWorkerStore dynamically upgrades to p
   assert.equal(execRes.status, 'completed');
   assert.equal(execRes.finalOutputSummary.passed, true);
 });
+
+test('Regression: remote dispatch envelope omits undefined fields for strict PostgREST RPC validation', async () => {
+  const captured = [];
+  const adapter = createRemoteWorkflowAdapter({
+    localWorkerStore: makeLocalWorkerStore([
+      { workerId: 'mac-mini-01', platform: 'darwin', status: 'idle', metadata: { localRuntime: { active: true, workflows: [] } } },
+    ]),
+    dispatchStore: {
+      async createDispatch(_db, rec) {
+        captured.push(rec);
+        return rec;
+      },
+      async getDispatch(_db, { dispatchId }) {
+        return { dispatchId, status: 'succeeded', receipt: { output: { value: { ok: true, output: { ok: true } } } } };
+      },
+      async cancelDispatches() {
+        return { cancelledCount: 0 };
+      },
+    },
+    defaultPollIntervalMs: 10,
+  });
+
+  await adapter.executeNode({
+    db: null,
+    principal: PRINCIPAL,
+    workflow: { id: 'wf_undef', revision: 1 },
+    run: { id: 'run_undef' },
+    node: { id: 'n1', kind: REMOTE_WORKFLOW_NODE_KIND, operation: 'execute_workflow', workerId: 'mac-mini-01', workflowName: 'demo' },
+    nodeInput: { inputs: { appId: 'com.apple.calculator' } },
+  });
+
+  assert.equal(captured.length, 1);
+  const stack = [captured[0]];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (Array.isArray(cur)) {
+      for (const item of cur) {
+        assert.notEqual(item, undefined);
+        if (item && typeof item === 'object') stack.push(item);
+      }
+    } else if (cur && typeof cur === 'object') {
+      for (const [k, v] of Object.entries(cur)) {
+        assert.notEqual(v, undefined, `Dispatch record key "${k}" must not be undefined`);
+        if (v && typeof v === 'object') stack.push(v);
+      }
+    }
+  }
+});
