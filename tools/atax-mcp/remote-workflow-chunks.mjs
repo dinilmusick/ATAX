@@ -167,9 +167,12 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
 
   const destinations = [];
   const seenDest = new Set();
+  const coalesceControlPlane = Boolean(policy?.coalesceControlPlane);
   for (const r of readyNodes) {
     const d = destById.get(r.nodeId);
     if (!d || d.isPureGlue) continue;
+    const rawNode = nodeById.get(r.nodeId);
+    if (d.targetClass === 'cloudflare_worker' && !coalesceControlPlane && !rawNode?.placement?.coalesce) continue;
     if (!seenDest.has(d.destinationKey)) {
       seenDest.add(d.destinationKey);
       destinations.push(d);
@@ -252,8 +255,8 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     targetClass,
     decisionId: gravityDecision?.decisionId || null,
   };
-  const targetSpec = { class: targetClass };
-  if (chunk.workerId) targetSpec.workerId = chunk.workerId;
+  const resolvedWorkerId = chunk.workerId || sRes?.workerId || gravityMeta.resourceId || `${targetClass}:pool`;
+  const targetSpec = { class: targetClass, workerId: resolvedWorkerId };
   if (chunk.providerHint) targetSpec.provider = chunk.providerHint;
   const envelope = createExecutionEnvelope({
     dispatchId, workflowId: workflow.id, workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
@@ -269,7 +272,7 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
   const dispatch = {
     dispatchId, workflowId: workflow.id, runId: run.id, nodeId: chunk.chunkId, ownerId: principal.id, attempt: 1,
     idempotencyKey: buildIdempotencyKey(run.id, chunk.chunkId, 1), logicalKey: buildLogicalIdempotencyKey(run.id, chunk.chunkId),
-    targetClass, targetWorkerId: chunk.workerId || null, status: 'pending', fencingToken: 1, envelope,
+    targetClass, targetWorkerId: resolvedWorkerId, status: 'pending', fencingToken: 1, envelope,
     fmrlCorrelationId: rootFmrl?.rootRunId || run.id, fmrlDepth: childFmrl.ok ? childFmrl.envelope.depth : 1,
     gravityProfileId: gravityMeta.profileId, selectedProvider: gravityMeta.provider, selectedAccount: gravityMeta.account, selectedResourceId: gravityMeta.resourceId,
     executionEvidence: [`coalesced_nodes:${chunk.nodeOrder.join(',')}`, `target_class:${targetClass}`],
