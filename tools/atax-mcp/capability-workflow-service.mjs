@@ -1849,6 +1849,8 @@ export function createCapabilityWorkflowService({
     }
 
     let workflow;
+    let isEphemeralReadOnlyInline = false;
+    let prebuiltEndpointResolver = null;
     if (workflowId) {
       workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
       if (!workflow) {
@@ -1857,8 +1859,51 @@ export function createCapabilityWorkflowService({
         throw err;
       }
     } else if (definition) {
-      const composed = await composeWorkflow({ db, principal, definition, kind: 'temporary', nowMs });
-      workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId: composed.workflowId, nowMs });
+      const normalizedInlineDef = {
+        schemaVersion: 1,
+        ...definition,
+        ...(Array.isArray(definition?.tags) ? { tags: normalizeWorkflowTags(definition.tags) } : {}),
+      };
+      prebuiltEndpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedInlineDef });
+      const inlineNodes = Array.isArray(normalizedInlineDef.nodes) ? normalizedInlineDef.nodes : [];
+      const READ_ONLY_BUILTIN_KINDS = new Set(['input', 'output', 'transform', 'branch', 'merge', 'filter', 'map', 'reduce', 'eval', 'script']);
+      const allNodesReadOnly = inlineNodes.length > 0 && inlineNodes.every((n) => {
+        const k = n?.kind || 'capability_endpoint';
+        if (READ_ONLY_BUILTIN_KINDS.has(k)) return true;
+        if (k === 'brain_context') {
+          const op = String(n?.operation || n?.input?.operation || '').toLowerCase();
+          return ['get_context', 'viewport', 'search_memory', 'list', 'inspect'].includes(op);
+        }
+        if (k === 'capability_endpoint') {
+          const ep = prebuiltEndpointResolver({
+            category: n.capabilityCategory || 'stock',
+            capabilityId: n.capabilityId,
+            endpointId: n.endpointId,
+          });
+          if (!ep) return false;
+          if (ep.sideEffect === 'read' && !ep.confirmationRequired) return true;
+          const method = String(ep.httpMethod || ep.method || '').toUpperCase();
+          return method === 'GET' && !ep.confirmationRequired;
+        }
+        return false;
+      });
+      if (_depth === 0 && !resumeRunId && !idempotencyKey && !context?.persistInlineRun && allNodesReadOnly) {
+        isEphemeralReadOnlyInline = true;
+        const ephemeralBase = createTemporaryWorkflowRecord({ ownerId: principal.id, definition: normalizedInlineDef, nowMs });
+        workflow = {
+          ...ephemeralBase,
+          entityKind: WORKFLOW_ENTITY_KIND,
+          kind: 'temporary',
+          scope: 'ephemeral',
+          name: normalizedInlineDef.name || ephemeralBase.id,
+          description: normalizedInlineDef.description || '',
+          tags: normalizeWorkflowTags(normalizedInlineDef.tags),
+        };
+        await store.saveWorkflow(null, workflow);
+      } else {
+        const composed = await composeWorkflow({ db, principal, definition, kind: 'temporary', nowMs });
+        workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId: composed.workflowId, nowMs });
+      }
     } else {
       throw new Error('Either workflowId or definition is required to execute a workflow.');
     }
@@ -1906,7 +1951,7 @@ export function createCapabilityWorkflowService({
     });
     budgetTracker.checkDepth(_depth);
 
-    const endpointResolver = await buildEndpointResolver({ db, principal, definition: workflow.definition });
+    const endpointResolver = prebuiltEndpointResolver || await buildEndpointResolver({ db, principal, definition: workflow.definition });
     const knownWorkflowsById = await loadTransitiveWorkflowGraph({
       db,
       principal,
@@ -1934,6 +1979,83 @@ export function createCapabilityWorkflowService({
       if (!inputCheck.valid) {
         const err = new Error(`Workflow input schema validation failed: ${inputCheck.errors.join(' ')}`);
         err.code = 'WORKFLOW_INPUT_SCHEMA_INVALID';
+        throw err;
+      }
+    }
+
+    // Pre-flight node argument validation before starting the run or writing run rows
+    {
+      const preflightNodes = Array.isArray(workflow.definition.nodes) ? workflow.definition.nodes : [];
+      const preflightEdges = Array.isArray(workflow.definition.edges) ? workflow.definition.edges : [];
+      const nodesWithIncoming = new Set(preflightEdges.map((e) => e?.to || e?.target).filter(Boolean));
+      const argIssues = [];
+      const expectedSchemas = {};
+      const containsTemplate = (val) => {
+        if (typeof val === 'string') return val.includes('{{');
+        if (Array.isArray(val)) return val.some(containsTemplate);
+        if (isObj(val)) return Object.values(val).some(containsTemplate);
+        return false;
+      };
+      for (const n of preflightNodes) {
+        if ((n?.kind || 'capability_endpoint') !== 'capability_endpoint') continue;
+        const ep = endpointResolver({
+          category: n.capabilityCategory || 'stock',
+          capabilityId: n.capabilityId,
+          endpointId: n.endpointId,
+        });
+        const schema = ep?.inputSchema;
+        if (!isObj(schema)) continue;
+        const staticInput = isObj(n.input) ? n.input : {};
+        const hasDynamicBinding = nodesWithIncoming.has(n.id) || (isObj(n.inputMapping) && Object.keys(n.inputMapping).length > 0);
+        const requiredFields = Array.isArray(schema.required) ? schema.required : [];
+        const missingRequired = hasDynamicBinding
+          ? []
+          : requiredFields.filter((reqKey) => staticInput[reqKey] === undefined || staticInput[reqKey] === null);
+        const typeErrors = [];
+        if (isObj(schema.properties)) {
+          for (const [propKey, propSchema] of Object.entries(schema.properties)) {
+            if (!(propKey in staticInput)) continue;
+            const val = staticInput[propKey];
+            if (val === undefined || val === null || containsTemplate(val)) continue;
+            if (propSchema?.type === 'string' && typeof val !== 'string') {
+              typeErrors.push(`"${propKey}" must be a string (got ${typeof val})`);
+            } else if (propSchema?.type === 'number' && typeof val !== 'number') {
+              typeErrors.push(`"${propKey}" must be a number (got ${typeof val})`);
+            } else if (propSchema?.type === 'integer' && !Number.isInteger(val)) {
+              typeErrors.push(`"${propKey}" must be an integer`);
+            } else if (propSchema?.type === 'boolean' && typeof val !== 'boolean') {
+              typeErrors.push(`"${propKey}" must be a boolean (got ${typeof val})`);
+            } else if (propSchema?.type === 'array' && !Array.isArray(val)) {
+              typeErrors.push(`"${propKey}" must be an array`);
+            } else if (propSchema?.type === 'object' && !isObj(val)) {
+              typeErrors.push(`"${propKey}" must be an object`);
+            }
+          }
+        }
+        if (missingRequired.length > 0 || typeErrors.length > 0) {
+          argIssues.push({
+            nodeId: n.id,
+            endpointId: n.endpointId,
+            ...(missingRequired.length > 0 ? { missingRequired } : {}),
+            ...(typeErrors.length > 0 ? { typeErrors } : {}),
+          });
+          expectedSchemas[n.id] = {
+            endpointId: n.endpointId,
+            required: requiredFields,
+            properties: schema.properties || {},
+          };
+        }
+      }
+      if (argIssues.length > 0) {
+        const summary = argIssues.map((i) => {
+          const parts = [];
+          if (i.missingRequired?.length) parts.push(`missing required: ${i.missingRequired.join(', ')}`);
+          if (i.typeErrors?.length) parts.push(i.typeErrors.join('; '));
+          return `node "${i.nodeId}" (${i.endpointId}): ${parts.join('; ')}`;
+        }).join(' | ');
+        const err = new Error(`Pre-flight node argument validation failed: ${summary}. Expected inputSchema: ${JSON.stringify(expectedSchemas)}`);
+        err.code = 'INVALID_NODE_ARGUMENTS';
+        err.details = { issues: argIssues, expectedSchemas };
         throw err;
       }
     }
@@ -1983,8 +2105,10 @@ export function createCapabilityWorkflowService({
     run.leaseExpiresAt = new Date(Math.max(nowMs, Date.now()) + effectiveLeaseTimeoutMs + 30_000).toISOString();
     if (cleanIdempotencyKey) run.idempotencyKey = cleanIdempotencyKey;
 
-    // Persist running state before node checkpoints/dispatches to satisfy FK constraints
-    await store.recordRun(db, run);
+    // Persist running state before node checkpoints/dispatches to satisfy FK constraints (skipped for ephemeral one-off read-only inline runs)
+    if (!isEphemeralReadOnlyInline) {
+      await store.recordRun(db, run);
+    }
 
     const nodes = workflow.definition.nodes || [];
     const edges = workflow.definition.edges || [];
@@ -2149,7 +2273,7 @@ export function createCapabilityWorkflowService({
           maxBytes: node.checkpoints.maxBytes || MAX_CHECKPOINT_BYTES,
           nowMs: Date.now(),
         });
-        await store.saveCheckpoint(db, cp);
+        await store.saveCheckpoint(isEphemeralReadOnlyInline ? null : db, cp);
         recordedCheckpoints.push(cp);
       }
 
@@ -3253,7 +3377,7 @@ export function createCapabilityWorkflowService({
             maxBytes: node.checkpoints.maxBytes || MAX_CHECKPOINT_BYTES,
             nowMs: Date.now(),
           });
-          await store.saveCheckpoint(db, cp);
+          await store.saveCheckpoint(isEphemeralReadOnlyInline ? null : db, cp);
           recordedCheckpoints.push(cp);
         }
 
@@ -3465,8 +3589,9 @@ export function createCapabilityWorkflowService({
       configurable: true,
     });
 
-    await store.recordRun(db, run);
-    await store.saveRunDebugTrace(db, {
+    const persistDb = isEphemeralReadOnlyInline ? null : db;
+    await store.recordRun(persistDb, run);
+    await store.saveRunDebugTrace(persistDb, {
       workflowId: workflow.id,
       workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
       runId: run.id,
@@ -3480,6 +3605,9 @@ export function createCapabilityWorkflowService({
       nodes: Array.from(runNodeTraces.values()),
       edges: runEdgeTraces,
     });
+    if (isEphemeralReadOnlyInline) {
+      receipt.persisted = false;
+    }
 
     const linkedGoalId = workflow.goalId || workflow.provenance?.goalId || null;
     const linkedGoalNodeId = workflow.goalNodeId || workflow.provenance?.goalNodeId || null;
