@@ -40,6 +40,7 @@ function harness() {
     scopes: new Set(['atax:read', 'atax:write', 'atax:verify', 'atax:github:read', 'atax:github:create', 'atax:fmrl:execute']),
   };
   const env = {
+    ATAX_MCP_VERBOSE: 'true',
     __ledgerDb: db,
     MCP_ATAX_OWNER_JWT_SUBJECT: 'owner',
     MCP_AUTH_OWNER_SCOPES: 'atax:read atax:write atax:verify atax:github:read atax:github:create atax:fmrl:execute',
