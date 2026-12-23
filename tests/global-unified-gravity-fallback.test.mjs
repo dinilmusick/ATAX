@@ -141,8 +141,16 @@ test('atax_github_workflow_dispatch fails over to external CI on GitHub failure 
   resetGravityFailoverState();
   const dispatchTool = findTool('atax_github_workflow_dispatch');
   const runsTool = findTool('atax_github_workflow_runs');
-  const env = { GH_KEY_SUNILGOVINDA: 'ghp_test', CIRCLECI_KEY_TODADJP: 'cci_test' };
-  const principal = { scopes: ['atax:github:create', 'atax:github:read'] };
+  const env = {
+    MCP_SHARED_TOKEN_SHA256: 'test-sha256',
+    GH_KEY_SUNILGOVINDA: 'ghp_test',
+    CIRCLECI_KEY_TODADJP: 'cci_test',
+  };
+  const principal = {
+    authMethod: 'shared',
+    id: 'atax-mcp-operator',
+    scopes: ['atax:github:create', 'atax:github:read'],
+  };
 
   let ghCalls = 0;
   let cciCalls = 0;
