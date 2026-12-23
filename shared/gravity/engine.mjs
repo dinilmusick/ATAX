@@ -90,11 +90,66 @@ function isRetryableFailure(err) {
   const status = typeof err.statusCode === 'number'
     ? err.statusCode
     : (typeof err.status === 'number' ? err.status : null);
-  if (status === 429 || status === 408) return true;
-  if (status !== null && status >= 500 && status <= 599) return true;
-  if (status !== null && status >= 400 && status < 500) return false;
   const code = typeof err.code === 'string' ? err.code.toUpperCase() : '';
-  return ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'RATE_LIMITED', 'TEMPORARY_UNAVAILABLE'].includes(code);
+  const failureKind = typeof err.failureKind === 'string' ? err.failureKind.toLowerCase() : '';
+  const msg = typeof err.message === 'string' ? err.message : '';
+  if (status === 401) return false;
+  if (status === 429 || status === 408 || status === 402) return true;
+  if (status !== null && status >= 500 && status <= 599) return true;
+  if (status === 403) {
+    if ([
+      'QUOTA_EXCEEDED',
+      'BILLING_REQUIRED',
+      'RATE_LIMITED',
+      'ACCOUNT_SUSPENDED',
+      'RUNNER_UNAVAILABLE',
+      'CAPACITY_EXHAUSTED',
+      'PROVIDER_UNAVAILABLE',
+    ].includes(code)) return true;
+    if ([
+      'rate_limited',
+      'quota_exhausted',
+      'billing_required',
+      'suspended',
+      'runner_unavailable',
+      'service_unavailable',
+    ].includes(failureKind)) return true;
+    if (/quota|billing|payment|spend\s*limit|rate[\s-]?limit|suspended|runner\s*unavailable|minutes\s*exhausted|actions.*disabled/i.test(msg)) {
+      return true;
+    }
+    return false;
+  }
+  if (status !== null && status >= 400 && status < 500) return false;
+  if ([
+    'rate_limited',
+    'quota_exhausted',
+    'billing_required',
+    'suspended',
+    'runner_unavailable',
+    'transient_5xx',
+    'timeout',
+    'network_error',
+    'service_unavailable',
+    'build_cancelled',
+  ].includes(failureKind)) return true;
+  return [
+    'ETIMEDOUT',
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'EAI_AGAIN',
+    'RATE_LIMITED',
+    'TEMPORARY_UNAVAILABLE',
+    'QUOTA_EXCEEDED',
+    'BILLING_REQUIRED',
+    'RUNNER_UNAVAILABLE',
+    'BUILD_CANCELLED',
+    'ACTIONS_CANCELLED_ZERO_STEPS',
+    'PROVIDER_UNAVAILABLE',
+    'ACCOUNT_SUSPENDED',
+    'CAPACITY_EXHAUSTED',
+    'SERVICE_UNAVAILABLE',
+    'DISPATCH_FAILED',
+  ].includes(code);
 }
 
 /**
