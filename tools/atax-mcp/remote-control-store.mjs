@@ -56,6 +56,7 @@ const fallbackControlMemory = {
   auditLogs: [],
   nativeLaunchQueue: new Map(), // workerId -> array of pending launches
   androidInstallQueue: new Map(), // workerId -> array of pending APK install prompts
+  selfUpdateQueue: new Map(), // workerId -> array of pending remote self-update triggers
   androidCommands: new Map(), // commandId -> row
   androidCapabilities: new Map(), // workerId -> capability row
   messages: new Map(), // workerId or grp_* -> array of 30-day rolling messages
@@ -78,6 +79,7 @@ function getControlMemory(env) {
         auditLogs: [],
         nativeLaunchQueue: new Map(),
         androidInstallQueue: new Map(),
+        selfUpdateQueue: new Map(),
         androidCommands: new Map(),
         androidCapabilities: new Map(),
         messages: new Map(),
@@ -1371,6 +1373,74 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       });
 
       return command;
+    },
+
+    // -------------------------------------------------------------------------
+    // Remote Worker Self-Update Dispatch (Linux, macOS, Android, iOS)
+    // -------------------------------------------------------------------------
+
+    async queueSelfUpdate(workerId, updateReq = {}, { actor = 'atax' } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const force = Boolean(updateReq?.force);
+      let manifestUrl = null;
+      if (updateReq?.manifestUrl !== undefined && updateReq?.manifestUrl !== null && String(updateReq.manifestUrl).trim() !== '') {
+        const rawUrl = String(updateReq.manifestUrl).trim().slice(0, 2048);
+        if (!rawUrl.startsWith('https://')) {
+          throw Object.assign(new Error('manifestUrl must be an HTTPS URL'), { status: 400 });
+        }
+        manifestUrl = rawUrl;
+      }
+      const targetVersion = updateReq?.targetVersion ? String(updateReq.targetVersion).trim().slice(0, 64) : null;
+      const reason = updateReq?.reason ? String(updateReq.reason).trim().slice(0, 300) : null;
+
+      const command = {
+        triggerId: randomId('upd'),
+        workerId,
+        force,
+        manifestUrl,
+        targetVersion,
+        reason,
+        requestedBy: actor,
+        createdAt: nowIso(),
+      };
+
+      const queue = mem.selfUpdateQueue.get(workerId) || [];
+      queue.push(command);
+      mem.selfUpdateQueue.set(workerId, queue.slice(-10));
+
+      emitEvent(mem, {
+        table: 'atax_remote_self_update',
+        eventType: 'INSERT',
+        record: command,
+        commitTimestamp: command.createdAt,
+      });
+
+      if (cfg && env?.__ledgerDb && typeof env.__ledgerDb.broadcastRealtime === 'function') {
+        await env.__ledgerDb.broadcastRealtime('public', 'atax_remote_self_update', command).catch(() => {});
+      }
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: 'remote_self_update',
+        targetType: 'worker_runtime',
+        targetId: workerId,
+        outcome: 'dispatched',
+        details: { triggerId: command.triggerId, force, manifestUrl, targetVersion, reason },
+      });
+
+      return command;
+    },
+
+    async consumePendingSelfUpdates(workerId) {
+      if (!isValidWorkerId(workerId)) return [];
+      const queue = mem.selfUpdateQueue.get(workerId) || [];
+      if (queue.length > 0) {
+        mem.selfUpdateQueue.delete(workerId);
+      }
+      return queue;
     },
 
     // -------------------------------------------------------------------------
