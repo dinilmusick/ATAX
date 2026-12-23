@@ -873,6 +873,156 @@ const remoteManagementTools = [
   ),
 
   tool(
+    'atax_compute_remote_self_update',
+    'Trigger remote self-update on one, several, or all enrolled ATAX Remote workers (Linux, macOS, Android, iOS) over Realtime SSE and heartbeat queue. Optionally pushes a compatible android_app_install APK prompt for Android workers.',
+    'atax:write',
+    schema({
+      workerId: { type: 'string', minLength: 2, maxLength: 80, description: 'Single target ATAX Remote workerId.' },
+      workerIds: {
+        type: 'array',
+        items: { type: 'string', minLength: 2, maxLength: 80 },
+        maxItems: 50,
+        description: 'Explicit list of target ATAX Remote workerIds.',
+      },
+      platform: {
+        type: 'string',
+        enum: ['all', 'linux', 'darwin', 'macos', 'android', 'ios'],
+        description: 'Filter target workers by platform (macos is an alias for darwin).',
+      },
+      all: { type: 'boolean', description: 'Trigger self-update on all enrolled workers.' },
+      force: { type: 'boolean', description: 'Force update check/install even if auto-update is paused or version matches.' },
+      manifestUrl: { type: 'string', minLength: 10, maxLength: 2048, description: 'Optional HTTPS release manifest URL override.' },
+      targetVersion: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional expected target version.' },
+      reason: { type: 'string', maxLength: 300, description: 'Optional human-readable reason for the update trigger.' },
+      includeOffline: { type: 'boolean', description: 'Queue self-update for currently offline workers so they apply it on reconnect (default true).' },
+      compatAndroidInstall: { type: 'boolean', description: 'Also dispatch android_app_install from android-latest.json for Android workers (default true).' },
+    }),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const fetcher = ctx?.fetcher || fetch;
+
+      const workers = await store.listWorkers({ staleAfterSeconds: DEFAULT_STALE_HEARTBEAT_SECONDS });
+      const getWid = (w) => String(w?.worker_id || w?.workerId || '').trim();
+      const workerById = new Map(workers.map((w) => [getWid(w), w]).filter(([id]) => Boolean(id)));
+      const includeOffline = args.includeOffline !== false;
+      const compatAndroidInstall = args.compatAndroidInstall !== false;
+
+      const targetIds = [];
+      const seen = new Set();
+      const addId = (id) => {
+        const clean = assertTargetWorkerId(id);
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          targetIds.push(clean);
+        }
+      };
+
+      if (args.workerId) addId(args.workerId);
+      if (Array.isArray(args.workerIds)) {
+        for (const id of args.workerIds) addId(id);
+      }
+
+      const rawPlatform = args.platform ? String(args.platform).toLowerCase() : null;
+      const normPlatform = rawPlatform === 'macos' ? 'darwin' : rawPlatform;
+      if (targetIds.length === 0) {
+        for (const w of workers) {
+          if (!includeOffline && !w.online) continue;
+          const wp = String(w.platform || '').toLowerCase();
+          const normWp = wp === 'macos' ? 'darwin' : wp;
+          if (normPlatform && normPlatform !== 'all' && normWp !== normPlatform) continue;
+          const wid = getWid(w);
+          if (isValidWorkerId(wid)) addId(wid);
+        }
+      }
+
+      if (targetIds.length === 0) {
+        return { ok: true, dispatchedCount: 0, results: [], note: 'No matching ATAX Remote workers found.' };
+      }
+
+      let cachedAndroidManifest = undefined;
+      const loadAndroidManifest = async () => {
+        if (cachedAndroidManifest !== undefined) return cachedAndroidManifest;
+        const candidateUrls = args.manifestUrl
+          ? [args.manifestUrl]
+          : [
+              'https://raw.githubusercontent.com/dinilsdesktopapps/apps/main/android-latest.json',
+              'https://raw.githubusercontent.com/dinilsmobileapps/apps/main/android-latest.json',
+            ];
+        cachedAndroidManifest = null;
+        for (const url of candidateUrls) {
+          try {
+            const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+            if (res && res.ok) {
+              cachedAndroidManifest = await res.json();
+              break;
+            }
+          } catch {
+            // try next manifest URL
+          }
+        }
+        return cachedAndroidManifest;
+      };
+
+      const results = [];
+      for (const wid of targetIds) {
+        const meta = workerById.get(wid) || null;
+        const command = await control.queueSelfUpdate(
+          wid,
+          {
+            force: Boolean(args.force),
+            manifestUrl: args.manifestUrl,
+            targetVersion: args.targetVersion,
+            reason: args.reason,
+          },
+          { actor }
+        );
+
+        let androidInstallCommand = null;
+        const detectedPlatform = String(meta?.platform || '').toLowerCase();
+        const isAndroid =
+          detectedPlatform === 'android' ||
+          normPlatform === 'android' ||
+          wid.toLowerCase().includes('android');
+
+        if (compatAndroidInstall && isAndroid) {
+          const manifest = await loadAndroidManifest();
+          const apkUrl = manifest?.apkUrl || manifest?.downloadUrl || null;
+          if (apkUrl && String(apkUrl).startsWith('https://')) {
+            try {
+              androidInstallCommand = await control.queueAndroidAppInstall(
+                wid,
+                {
+                  appName: manifest.appName || 'ATAX Remote',
+                  apkUrl: String(apkUrl),
+                  packageName: manifest.packageName || 'com.atax.localworker',
+                  versionName: manifest.version || args.targetVersion || undefined,
+                  sha256: manifest.sha256 || undefined,
+                  notes: args.reason || manifest.releaseNotes || 'Remote self-update triggered by ATAX',
+                },
+                { actor }
+              );
+            } catch {
+              // Non-fatal: primary self_update event was already dispatched
+            }
+          }
+        }
+
+        results.push({
+          workerId: wid,
+          platform: meta?.platform || normPlatform || 'unknown',
+          online: Boolean(meta?.online),
+          command,
+          ...(androidInstallCommand ? { androidInstallCommand } : {}),
+        });
+      }
+
+      return { ok: true, dispatchedCount: results.length, results };
+    }
+  ),
+
+  tool(
     'atax_compute_remote_message_send',
     'Send a message to an ATAX Remote direct thread (workerId) or Group Chat channel (groupId). Supports @model mentions to collaborate/plan in text with other registered LLM models (with -10/+10 message context) and @brain / #vision / #goal / #task mentions that automatically inject workspace entity context.',
     'atax:write',

@@ -1582,6 +1582,11 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               safeSend(encodeSse('android_app_install', rec));
               return;
             }
+            if (table === 'atax_remote_self_update') {
+              if (workerId && rec?.workerId && rec.workerId !== workerId) return;
+              safeSend(encodeSse('self_update', rec));
+              return;
+            }
             if (table === 'atax_remote_chat_groups') {
               const gid = rec?.group_id || rec?.groupId || null;
               const members = Array.isArray(rec?.member_worker_ids || rec?.memberWorkerIds)
@@ -1700,6 +1705,13 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                   } else if (event === 'atax_remote_android_app_install' && payload) {
                     handleChange({
                       table: 'atax_remote_android_app_install',
+                      eventType: 'INSERT',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  } else if (event === 'atax_remote_self_update' && payload) {
+                    handleChange({
+                      table: 'atax_remote_self_update',
                       eventType: 'INSERT',
                       record: payload,
                       commitTimestamp: new Date().toISOString(),
@@ -2189,7 +2201,8 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         effectiveConfig: body.effectiveConfig,
         recentNativeLaunchResults: body.recentNativeLaunchResults,
       });
-      return json({ ok: true, worker });
+      const pendingSelfUpdates = await controlStore.consumePendingSelfUpdates(String(body.workerId));
+      return json({ ok: true, worker, pendingSelfUpdates });
     }
 
     const nativeResultMatch = url.pathname.match(/^\/api\/local-workers\/native-apps\/([a-zA-Z0-9._-]+)\/result$/);
