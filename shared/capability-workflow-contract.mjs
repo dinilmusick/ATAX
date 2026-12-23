@@ -172,10 +172,18 @@ export const FAN_IN_COLLECTION_TARGET_FIELDS = Object.freeze([
   'fanIn',
 ]);
 
+import {
+  REMOTE_WORKFLOW_NODE_KIND,
+  validateRemoteWorkflowNode,
+} from './remote-workflow-protocol.mjs';
+
+export { REMOTE_WORKFLOW_NODE_KIND };
+
 export const WORKFLOW_NODE_KINDS = Object.freeze([
   'capability_endpoint',
   WORKFLOW_INVOKE_NODE_KIND,
   LEGACY_SUBWORKFLOW_NODE_KIND,
+  REMOTE_WORKFLOW_NODE_KIND,
   'branch',
   'script',
   'eval',
@@ -735,6 +743,13 @@ export function validateWorkflowDefinition(definition, options = {}) {
       errors.push(`Node "${id}" has invalid moduleCategory "${node.moduleCategory}". Allowed: ${WORKFLOW_MODULE_CATEGORIES.join(', ')}.`);
     }
 
+    if (kind === REMOTE_WORKFLOW_NODE_KIND) {
+      const rwCheck = validateRemoteWorkflowNode(node);
+      if (!rwCheck.valid) {
+        errors.push(...rwCheck.errors);
+      }
+    }
+
     if (node.checkpoints !== undefined) {
       if (!node.checkpoints || typeof node.checkpoints !== 'object' || Array.isArray(node.checkpoints)) {
         errors.push(`Node "${id}" checkpoints must be an object with optional boolean input/output flags.`);
@@ -1077,6 +1092,18 @@ export function buildBoundedExecutionReceipt({
   };
 }
 
+const NESTED_WORKFLOW_NODE_KINDS = new Set([
+  'workflow_invoke',
+  'sub_workflow',
+  'nested_workflow',
+  'subworkflow',
+  'workflow_ref',
+]);
+
+function extractNestedWorkflowTargetId(node) {
+  return node?.targetWorkflowId || node?.subWorkflowId || node?.workflowId || node?.target_workflow_id || null;
+}
+
 export function extractWorkflowDependencies(definition) {
   const explicit = Array.isArray(definition?.dependencies) ? definition.dependencies : [];
   const deps = new Set();
@@ -1087,11 +1114,17 @@ export function extractWorkflowDependencies(definition) {
   for (const node of nodes) {
     if (!node || typeof node !== 'object') continue;
     const kind = String(node.kind || '');
-    if (kind === 'sub_workflow' || kind === 'nested_workflow') {
-      const targetId = node.workflowId || node.targetWorkflowId || node.target_workflow_id || null;
+    if (NESTED_WORKFLOW_NODE_KINDS.has(kind)) {
+      const targetId = extractNestedWorkflowTargetId(node);
       if (typeof targetId === 'string' && targetId.trim()) {
         deps.add(`workflow:${targetId.trim()}`);
       }
+    } else if (kind === REMOTE_WORKFLOW_NODE_KIND) {
+      const worker = String(node.workerId || node.targetWorkerId || node.input?.workerId || 'dynamic').trim();
+      const target = String(
+        node.workflowName || node.remoteWorkflowName || node.sourceWorkflowId || node.input?.workflowName || node.operation || node.input?.operation || 'remote'
+      ).trim();
+      deps.add(`remote_workflow:${worker}:${target}`);
     } else if (kind === 'capability_endpoint' && node.endpointId) {
       const cap = node.capabilityId || 'stock';
       deps.add(`capability:${cap}/${node.endpointId}`);
@@ -1108,8 +1141,8 @@ export function extractSubworkflowIds(definition) {
   for (const node of nodes) {
     if (!node || typeof node !== 'object') continue;
     const kind = String(node.kind || '');
-    if (kind === 'sub_workflow' || kind === 'nested_workflow') {
-      const targetId = node.workflowId || node.targetWorkflowId || node.target_workflow_id || null;
+    if (NESTED_WORKFLOW_NODE_KINDS.has(kind)) {
+      const targetId = extractNestedWorkflowTargetId(node);
       if (typeof targetId === 'string' && targetId.trim()) ids.add(targetId.trim());
     }
   }
@@ -1144,8 +1177,10 @@ export function computeWorkflowGraphSignature(definition) {
         kind,
         capabilityId: n.capabilityId || null,
         endpointId: n.endpointId || null,
-        operation: n.operation || null,
-        workflowId: n.workflowId || n.targetWorkflowId || n.target_workflow_id || null,
+        operation: n.operation || n.input?.operation || null,
+        workflowId: extractNestedWorkflowTargetId(n),
+        workerId: kind === REMOTE_WORKFLOW_NODE_KIND ? (n.workerId || n.targetWorkerId || n.input?.workerId || null) : null,
+        remoteWorkflowName: kind === REMOTE_WORKFLOW_NODE_KIND ? (n.workflowName || n.remoteWorkflowName || n.input?.workflowName || null) : null,
         expression: n.expression || n.condition || null,
       });
       return { origId: String(n.id || ''), key };

@@ -19,7 +19,43 @@ export type WorkflowOperationSource =
   | 'registered_contract'
   | 'live_capability'
   | 'nested_workflow'
+  | 'remote_worker'
   | 'backend_registry';
+
+export interface DiscoveredRemoteWorkflowEntry {
+  id: string;
+  name: string;
+  description?: string;
+  sourceType?: 'local' | 'global';
+  revision?: number;
+  tags?: string[];
+  inputSchema?: Record<string, unknown> | null;
+  outputSchema?: Record<string, unknown> | null;
+}
+
+export interface DiscoveredRemoteWorker {
+  workerId: string;
+  hostname?: string;
+  os: string;
+  arch?: string;
+  availability: string;
+  online: boolean;
+  automationDriver?: {
+    engine?: string;
+    driver?: string | null;
+    ready?: boolean;
+    installed?: boolean;
+    maturity?: string;
+  };
+  capabilities?: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    enabled?: boolean;
+    healthy?: boolean;
+  }>;
+  localWorkflows?: DiscoveredRemoteWorkflowEntry[];
+}
 
 export interface DiscoveredWorkflowOperation {
   id: string;
@@ -28,6 +64,7 @@ export interface DiscoveredWorkflowOperation {
     | 'capability_endpoint'
     | 'workflow_invoke'
     | 'sub_workflow'
+    | 'remote_workflow'
     | 'branch'
     | 'brain_context'
     | 'neura_brain_context'
@@ -49,6 +86,13 @@ export interface DiscoveredWorkflowOperation {
   capabilityId?: string;
   capabilitySlug?: string;
   targetWorkflowId?: string;
+  remoteWorkerId?: string;
+  remoteOs?: string;
+  remoteAvailability?: string;
+  remoteWorkflowName?: string;
+  remoteCapabilities?: string[];
+  inputSchema?: Record<string, unknown> | null;
+  outputSchema?: Record<string, unknown> | null;
   branchKind?: BranchingNodeKind;
 }
 
@@ -228,6 +272,7 @@ export function discoverWorkflowModuleCatalog(params: {
   currentWorkflowId: string;
   allSubWorkflowNodes: WorkflowSubWorkflowNodeItem[];
   backendOperations?: BackendRegisteredOperationRecord[];
+  remoteWorkers?: DiscoveredRemoteWorker[];
 }): WorkflowModuleCategoryCatalog[] {
   const {
     capabilities,
@@ -235,6 +280,7 @@ export function discoverWorkflowModuleCatalog(params: {
     currentWorkflowId,
     allSubWorkflowNodes,
     backendOperations = [],
+    remoteWorkers = [],
   } = params;
 
   const byModule: Record<AtaxModuleId, DiscoveredWorkflowOperation[]> = {
@@ -307,6 +353,60 @@ export function discoverWorkflowModuleCatalog(params: {
         permissionScope: 'execute',
         targetWorkflowId: wf.id,
       });
+    }
+  }
+
+  if (REGISTERED_NODE_KINDS_SET.has('remote_workflow')) {
+    for (const rw of remoteWorkers) {
+      const capIds = (rw.capabilities || []).filter((c) => c.enabled !== false).map((c) => c.id);
+      const driverNote = rw.automationDriver?.driver
+        ? `Appium/${rw.automationDriver.driver} (${rw.automationDriver.ready ? 'ready' : 'unavailable'})`
+        : 'Appium status unreported';
+      byModule.techne.push({
+        id: `remote:${rw.workerId}`,
+        moduleId: 'techne',
+        nodeKind: 'remote_workflow',
+        operation: 'discover_workflows',
+        label: `Remote: ${rw.workerId} (${rw.os})`,
+        description: `${rw.availability} · ${driverNote} · ${capIds.length} capabilities`,
+        source: 'remote_worker',
+        inputPorts: ['in'],
+        outputPorts: ['out'],
+        requiresConfirmation: false,
+        permissionScope: 'read',
+        remoteWorkerId: rw.workerId,
+        remoteOs: rw.os,
+        remoteAvailability: rw.availability,
+        remoteCapabilities: capIds,
+      });
+      for (const lwf of rw.localWorkflows || []) {
+        const inputProps = lwf.inputSchema && typeof lwf.inputSchema === 'object' && 'properties' in lwf.inputSchema
+          ? Object.keys((lwf.inputSchema as { properties?: Record<string, unknown> }).properties || {})
+          : [];
+        const outputProps = lwf.outputSchema && typeof lwf.outputSchema === 'object' && 'properties' in lwf.outputSchema
+          ? Object.keys((lwf.outputSchema as { properties?: Record<string, unknown> }).properties || {})
+          : [];
+        byModule.techne.push({
+          id: `remote_wf:${rw.workerId}:${lwf.name}`,
+          moduleId: 'techne',
+          nodeKind: 'remote_workflow',
+          operation: 'execute_workflow',
+          label: `${rw.workerId} → ${lwf.name}`,
+          description: lwf.description || `Remote ${lwf.sourceType || 'local'} workflow on ${rw.workerId} (${rw.os}, ${rw.availability})`,
+          source: 'remote_worker',
+          inputPorts: inputProps.length > 0 ? inputProps : ['inputs'],
+          outputPorts: outputProps.length > 0 ? outputProps : ['output'],
+          requiresConfirmation: false,
+          permissionScope: 'execute',
+          remoteWorkerId: rw.workerId,
+          remoteOs: rw.os,
+          remoteAvailability: rw.availability,
+          remoteWorkflowName: lwf.name,
+          remoteCapabilities: capIds,
+          inputSchema: lwf.inputSchema || null,
+          outputSchema: lwf.outputSchema || null,
+        });
+      }
     }
   }
 

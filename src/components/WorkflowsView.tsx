@@ -89,11 +89,13 @@ import {
   BrainContextWorkflowNode,
   FernaFurnaceWorkflowNode,
   HydraDriveWorkflowNode,
+  RemoteWorkflowNode,
   StorageVolumeWorkflowNode,
   TerraBurrowWorkflowNode,
   type BrainContextWorkflowNodeData,
   type FernaFurnaceWorkflowNodeData,
   type HydraDriveWorkflowNodeData,
+  type RemoteWorkflowNodeData,
   type TerraBurrowWorkflowNodeData,
 } from './WorkflowNodes';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
@@ -155,6 +157,7 @@ import { DeletableEdge } from './DeletableEdge';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import {
   discoverWorkflowModuleCatalog,
+  type DiscoveredRemoteWorker,
   type DiscoveredWorkflowOperation,
 } from '../utils/workflowModuleCatalog';
 import {
@@ -186,6 +189,7 @@ const WORKFLOW_NODE_TYPES: NodeTypes = {
   fernaFurnaceNode: FernaFurnaceWorkflowNode,
   terraBurrowNode: TerraBurrowWorkflowNode,
   brainContextNode: BrainContextWorkflowNode,
+  remoteWorkflowNode: RemoteWorkflowNode,
   storageVolumeNode: StorageVolumeWorkflowNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
@@ -349,6 +353,7 @@ interface WorkflowCanvasProps {
   workflow: WorkflowDefinition;
   allWorkflows: WorkflowDefinition[];
   capabilities: CapabilityRecord[];
+  remoteWorkers: DiscoveredRemoteWorker[];
   workflowTrail: WorkflowDefinition[];
   onBackToGrid: () => void;
   onNavigateToTrailIndex: (index: number) => void;
@@ -362,6 +367,7 @@ function WorkflowCanvas({
   workflow,
   allWorkflows,
   capabilities,
+  remoteWorkers,
   workflowTrail,
   onBackToGrid,
   onNavigateToTrailIndex,
@@ -550,6 +556,81 @@ function WorkflowCanvas({
       // ignore storage quota errors
     }
   }, [brainContextNodes, workflow.id]);
+
+  const [remoteWorkflowNodes, setRemoteWorkflowNodes] = useState<Array<RemoteWorkflowNodeData & { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(`atax_wf_remote_nodes_${workflow.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(`atax_wf_remote_nodes_${workflow.id}`, JSON.stringify(remoteWorkflowNodes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [remoteWorkflowNodes, workflow.id]);
+
+  const executeRemoteWorkflowNode = useCallback(async (nodeItem: RemoteWorkflowNodeData) => {
+    setRemoteWorkflowNodes((prev) =>
+      prev.map((n) => (n.id === nodeItem.id ? { ...n, lastStatus: 'running', lastResultSummary: 'Dispatching to remote worker...' } : n))
+    );
+    try {
+      let parsedInputs: Record<string, unknown> = {};
+      if (nodeItem.inputsJson && nodeItem.inputsJson.trim()) {
+        parsedInputs = JSON.parse(nodeItem.inputsJson) as Record<string, unknown>;
+      }
+      const res = await fetch('/api/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: `rwf_${Date.now()}`,
+          method: 'tools/call',
+          params: {
+            name: 'atax_workflow',
+            arguments: {
+              operation: 'execute',
+              input: {
+                definition: {
+                  name: `UI Remote Node: ${nodeItem.workflowName || nodeItem.workerId}`,
+                  nodes: [
+                    {
+                      id: nodeItem.id,
+                      kind: 'remote_workflow',
+                      operation: nodeItem.operation || 'execute_workflow',
+                      workerId: nodeItem.workerId,
+                      workflowName: nodeItem.workflowName,
+                      input: { inputs: parsedInputs },
+                    },
+                  ],
+                  edges: [],
+                  outputNodeId: nodeItem.id,
+                },
+              },
+            },
+          },
+        }),
+      });
+      const payload = (await res.json()) as { result?: { structuredContent?: Record<string, unknown> }; error?: { message?: string } };
+      const sc = payload?.result?.structuredContent;
+      const failed = Boolean(payload?.error || sc?.status === 'failed');
+      const summary = failed
+        ? String(payload?.error?.message || (sc?.failure as { message?: string } | undefined)?.message || 'Remote execution failed')
+        : JSON.stringify(sc?.finalOutputSummary ?? sc ?? { ok: true }).slice(0, 140);
+      setRemoteWorkflowNodes((prev) =>
+        prev.map((n) => (n.id === nodeItem.id ? { ...n, lastStatus: failed ? 'failed' : 'completed', lastResultSummary: summary } : n))
+      );
+    } catch (err) {
+      setRemoteWorkflowNodes((prev) =>
+        prev.map((n) => (n.id === nodeItem.id ? { ...n, lastStatus: 'failed', lastResultSummary: err instanceof Error ? err.message : String(err) } : n))
+      );
+    }
+  }, []);
   const handleAddBrainContextNode = useCallback(() => {
     const idx = brainContextNodes.length;
     setBrainContextNodes((prev) => [
@@ -950,6 +1031,24 @@ function WorkflowCanvas({
             setBrainContextNodes((prev) =>
               prev.map((item) => (item.id === bn.id ? { ...item, ...patch } : item))
             );
+          },
+        },
+      });
+    }
+    for (const rn of remoteWorkflowNodes) {
+      list.push({
+        id: rn.id,
+        type: 'remoteWorkflowNode',
+        position: { x: rn.x, y: rn.y },
+        data: {
+          ...rn,
+          onUpdateNode: (patch: Partial<RemoteWorkflowNodeData>) => {
+            setRemoteWorkflowNodes((prev) =>
+              prev.map((item) => (item.id === rn.id ? { ...item, ...patch } : item))
+            );
+          },
+          onExecuteNode: () => {
+            void executeRemoteWorkflowNode(rn);
           },
         },
       });
@@ -1533,6 +1632,7 @@ function WorkflowCanvas({
       persistCustomEdges((prev) =>
         prev.filter((e) => e.source !== nodeId && e.target !== nodeId)
       );
+      setRemoteWorkflowNodes((prev) => prev.filter((n) => n.id !== nodeId));
       setSavedPositions((prev) => {
         const scopeMap = prev[scopeKey];
         if (!scopeMap || !(nodeId in scopeMap)) return prev;
@@ -1639,8 +1739,9 @@ function WorkflowCanvas({
         workflows: allWorkflows,
         currentWorkflowId: workflow.id,
         allSubWorkflowNodes: allSubWorkflowNodesLive,
+        remoteWorkers,
       }),
-    [allSubWorkflowNodesLive, allWorkflows, capabilities, workflow.id]
+    [allSubWorkflowNodesLive, allWorkflows, capabilities, remoteWorkers, workflow.id]
   );
 
   const validatableNodes = useMemo<ValidatableWorkflowNode[]>(() => {
@@ -1700,6 +1801,15 @@ function WorkflowCanvas({
         moduleId: 'neura',
         operation: bn.operation,
         label: bn.label || 'Brain Context',
+      });
+    }
+    for (const rn of remoteWorkflowNodes) {
+      list.push({
+        id: rn.id,
+        kind: 'remote_workflow',
+        moduleId: 'techne',
+        operation: rn.operation,
+        label: rn.label || rn.workflowName || rn.workerId,
       });
     }
     for (const br of branchingNodes) {
@@ -1848,6 +1958,31 @@ function WorkflowCanvas({
             operation: op.operation as TerraBurrowWorkflowNodeData['operation'],
             x: 920 + (idx % 3) * 340,
             y: 220 + Math.floor(idx / 3) * 220,
+          },
+        ]);
+        markInstanceEditedIfNeeded();
+        return;
+      }
+      if (op.nodeKind === 'remote_workflow' && op.remoteWorkerId) {
+        const idx = remoteWorkflowNodes.length;
+        setRemoteWorkflowNodes((prev) => [
+          ...prev,
+          {
+            id: `remote_${Date.now().toString(36)}`,
+            label: op.label,
+            workerId: op.remoteWorkerId!,
+            os: op.remoteOs || 'unknown',
+            availability: op.remoteAvailability || 'available',
+            operation: (op.operation as RemoteWorkflowNodeData['operation']) || 'execute_workflow',
+            workflowName: op.remoteWorkflowName || '',
+            capabilities: op.remoteCapabilities || [],
+            inputSchema: op.inputSchema || null,
+            outputSchema: op.outputSchema || null,
+            inputsJson: '{}',
+            lastStatus: 'idle',
+            lastResultSummary: null,
+            x: 240 + (idx % 3) * 360,
+            y: 440 + Math.floor(idx / 3) * 240,
           },
         ]);
         markInstanceEditedIfNeeded();
@@ -2945,6 +3080,7 @@ function WorkflowCanvas({
 export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsViewProps) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
+  const [remoteWorkers, setRemoteWorkers] = useState<DiscoveredRemoteWorker[]>([]);
   const [workflowStack, setWorkflowStack] = useState<string[]>([]);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [detailWorkflow, setDetailWorkflow] = useState<WorkflowDefinition | null>(null);
@@ -3025,13 +3161,18 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
     async (signal?: AbortSignal) => {
       onLoadingChange?.(true);
       try {
-        const [capRes] = await Promise.all([
+        const [capRes, remoteRes] = await Promise.all([
           fetch('/api/substrate/capabilities', { signal }),
+          fetch('/api/remote', { signal }).catch(() => null),
           pullVisualStateFromServer(),
         ]);
         if (capRes.ok) {
           const payload = (await capRes.json()) as Partial<CapabilitiesSubstrateResponse>;
           setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
+        }
+        if (remoteRes && remoteRes.ok) {
+          const remotePayload = (await remoteRes.json()) as { remoteWorkers?: DiscoveredRemoteWorker[] };
+          setRemoteWorkers(Array.isArray(remotePayload.remoteWorkers) ? remotePayload.remoteWorkers : []);
         }
         setWorkflows(loadWorkflows());
       } catch {
@@ -3108,6 +3249,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           workflow={activeWorkflow}
           allWorkflows={workflows}
           capabilities={capabilities}
+          remoteWorkers={remoteWorkers}
           workflowTrail={workflowTrail}
           onBackToGrid={() => setWorkflowStack([])}
           onNavigateToTrailIndex={(idx) =>

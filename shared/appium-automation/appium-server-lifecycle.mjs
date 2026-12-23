@@ -69,7 +69,7 @@ export class AppiumServerLifecycle {
     }
   }
 
-  async start({ appiumBin = 'appium', startupTimeoutMs = 15000 } = {}) {
+  async start({ appiumBin = 'appium', appiumHome = null, env = {}, logPath = null, startupTimeoutMs = 15000 } = {}) {
     const existing = await this.checkHealth(1500);
     if (existing.healthy) {
       return { started: false, reused: true, endpointUrl: this.endpointUrl };
@@ -77,10 +77,24 @@ export class AppiumServerLifecycle {
 
     const args = ['--address', this.host, '--port', String(this.port)];
     if (this.basePath) args.push('--base-path', this.basePath);
+    if (logPath) args.push('--log', String(logPath));
 
+    const spawnEnv = {
+      ...process.env,
+      ...env,
+      ...(appiumHome ? { APPIUM_HOME: String(appiumHome) } : {}),
+    };
+
+    let stderrTail = '';
     this.process = spawn(appiumBin, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env },
+      env: spawnEnv,
+    });
+    this.process.stderr?.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-4096);
+    });
+    this.process.stdout?.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-4096);
     });
 
     const deadline = Date.now() + startupTimeoutMs;
@@ -88,7 +102,7 @@ export class AppiumServerLifecycle {
       if (this.process.exitCode !== null) {
         throw new AutomationError(
           'SERVER_UNAVAILABLE',
-          `Appium exited early with code ${this.process.exitCode}`
+          `Appium exited early with code ${this.process.exitCode}${stderrTail ? `: ${stderrTail.trim().slice(-600)}` : ''}`
         );
       }
       const health = await this.checkHealth(1000);
@@ -99,7 +113,7 @@ export class AppiumServerLifecycle {
     }
 
     await this.stop();
-    throw new AutomationError('TIMEOUT', `Appium server did not become ready within ${startupTimeoutMs}ms`);
+    throw new AutomationError('TIMEOUT', `Appium server did not become ready within ${startupTimeoutMs}ms${stderrTail ? `: ${stderrTail.trim().slice(-600)}` : ''}`);
   }
 
   async stop() {

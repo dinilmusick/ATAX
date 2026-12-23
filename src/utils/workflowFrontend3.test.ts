@@ -381,3 +381,47 @@ test('Workflow validation UX detects transitive cycles, typed port mismatches, a
   assert.equal(ready.readinessState, 'ready');
   assert.deepEqual(ready.permissionScopes, ['read']);
 });
+
+test('discoverWorkflowModuleCatalog dynamically exposes remote workers, OS, availability, capabilities, local workflows, and I/O schemas', () => {
+  const categories = discoverWorkflowModuleCatalog({
+    capabilities: [],
+    workflows: [],
+    currentWorkflowId: 'wf-root',
+    allSubWorkflowNodes: [],
+    remoteWorkers: [
+      {
+        workerId: 'mac-mini-01',
+        os: 'macos',
+        availability: 'available',
+        online: true,
+        automationDriver: { engine: 'appium', driver: 'mac2', ready: true, installed: true, maturity: 'ga_official' },
+        capabilities: [{ id: 'local.automation.inspect_ui', name: 'Inspect UI', enabled: true, healthy: true }],
+        localWorkflows: [
+          {
+            id: 'lwf_1',
+            name: 'create_note',
+            description: 'Create and verify note',
+            sourceType: 'local',
+            revision: 2,
+            inputSchema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } } },
+            outputSchema: { type: 'object', properties: { verified: { type: 'boolean' } } },
+          },
+        ],
+      },
+    ],
+  });
+  const techne = categories.find((c) => c.moduleId === 'techne')!;
+  const workerNode = techne.operations.find((o) => o.id === 'remote:mac-mini-01');
+  assert.ok(workerNode);
+  assert.equal(workerNode.nodeKind, 'remote_workflow');
+  assert.equal(workerNode.remoteOs, 'macos');
+  assert.equal(workerNode.remoteAvailability, 'available');
+  assert.deepEqual(workerNode.remoteCapabilities, ['local.automation.inspect_ui']);
+
+  const wfNode = techne.operations.find((o) => o.id === 'remote_wf:mac-mini-01:create_note');
+  assert.ok(wfNode);
+  assert.equal(wfNode.nodeKind, 'remote_workflow');
+  assert.equal(wfNode.operation, 'execute_workflow');
+  assert.deepEqual(wfNode.inputPorts, ['title', 'body']);
+  assert.deepEqual(wfNode.outputPorts, ['verified']);
+});
