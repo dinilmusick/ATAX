@@ -56,7 +56,7 @@ jobs:
           MAX_REPOS: ${{ inputs.max_repos || '50' }}
         run: |
           python3 - << 'PYEOF'
-          import json, os, re, subprocess, tempfile, urllib.parse, urllib.request, urllib.error
+          import json, os, re, socket, subprocess, tempfile, time, urllib.parse, urllib.request, urllib.error
 
           run_id = os.environ.get("RUN_ID", "")
           gh_token = os.environ["GH_MIRROR_TOKEN"].strip()
@@ -66,11 +66,23 @@ jobs:
           max_repos = max(1, min(200, int(os.environ.get("MAX_REPOS", "50") or "50")))
           reserved = re.compile(r"^FMRL(?:-|$)", re.IGNORECASE)
 
-          def http_json(url, headers, method="GET", payload=None):
+          def http_json(url, headers, method="GET", payload=None, retries=4, timeout=45):
               data = json.dumps(payload).encode() if payload is not None else None
-              req = urllib.request.Request(url, data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  return json.loads(resp.read().decode())
+              for attempt in range(1, retries + 1):
+                  req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as resp:
+                          return json.loads(resp.read().decode())
+                  except urllib.error.HTTPError as exc:
+                      if exc.code in (429, 500, 502, 503, 504) and attempt < retries:
+                          time.sleep(2 ** (attempt - 1))
+                          continue
+                      raise
+                  except (TimeoutError, socket.timeout, urllib.error.URLError):
+                      if attempt < retries:
+                          time.sleep(2 ** (attempt - 1))
+                          continue
+                      raise
 
           gh_headers = {
               "Authorization": f"Bearer {gh_token}",
