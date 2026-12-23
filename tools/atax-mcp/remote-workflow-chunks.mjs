@@ -44,6 +44,14 @@ export const REMOTE_CHUNK_CAPABILITY_ENDPOINTS = new Set([
   'atax_compute_remote_native_app_launch',
   'atax_compute_remote_app_deploy',
   'atax_compute_remote_app_lifecycle',
+  'atax_compute_remote_android_apps_list',
+  'atax_compute_remote_android_app_launch',
+  'atax_compute_remote_android_open_url',
+  'atax_compute_remote_android_accessibility_status',
+  'atax_compute_remote_android_accessibility_command',
+  'atax_compute_remote_ios_open_url',
+  'atax_compute_remote_ios_run_shortcut',
+  'atax_compute_remote_ios_notify',
 ]);
 
 export const PURE_IN_CHUNK_NODE_KINDS = new Set([
@@ -120,6 +128,14 @@ export function mapEndpointToRemoteOp(node) {
   if (ep === 'atax_remote_mcp_discover' || ep === 'atax_compute_remote_local_mcp_discover') return 'mcp.discover';
   if (ep === 'atax_remote_mcp_call' || ep === 'atax_compute_remote_local_mcp_call') return 'mcp.call';
   if (ep === 'atax_compute_remote_job_submit' || ep === 'atax_compute_local_job_submit') return 'command';
+  if (ep === 'atax_compute_remote_android_apps_list') return 'android.list_apps';
+  if (ep === 'atax_compute_remote_android_app_launch') return 'android.launch_app';
+  if (ep === 'atax_compute_remote_android_open_url') return 'android.open_url';
+  if (ep === 'atax_compute_remote_android_accessibility_status') return 'android.accessibility_status';
+  if (ep === 'atax_compute_remote_android_accessibility_command') return 'android.accessibility_command';
+  if (ep === 'atax_compute_remote_ios_open_url') return 'ios.open_url';
+  if (ep === 'atax_compute_remote_ios_run_shortcut') return 'ios.run_shortcut';
+  if (ep === 'atax_compute_remote_ios_notify') return 'ios.notify';
   const raw = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
   return typeof raw.operation === 'string' ? raw.operation : null;
 }
