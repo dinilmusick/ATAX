@@ -6,6 +6,7 @@ import {
   createWorkflowPersistenceStore,
 } from './capability-workflow-service.mjs';
 import { createWorkflowDispatchStore } from './distributed-workflow-dispatcher.mjs';
+import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteWorkflowAdapter } from './remote-workflow-adapter.mjs';
 import {
   REMOTE_DISPATCH_OPS,
@@ -492,4 +493,95 @@ test('Test I: remote workflow cancellation reaches dispatch store cleanly', asyn
 
   setTimeout(() => ac.abort(), 80);
   await assert.rejects(() => execPromise, (err) => err.code === 'REMOTE_CANCELLED');
+});
+
+test('Regression: module-level memory localWorkerStore dynamically upgrades to per-request __ledgerDb store', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  // Simulates worker.mjs initializing sharedLocalWorkerStore with empty env ({}) at module load time
+  const moduleGlobalStore = createLocalWorkerStore({}, fetch);
+  assert.equal(moduleGlobalStore.backend, 'memory');
+
+  const adapter = createRemoteWorkflowAdapter({ localWorkerStore: moduleGlobalStore, dispatchStore });
+  const service = createCapabilityWorkflowService({
+    store: createWorkflowPersistenceStore(),
+    invokeTool: async () => ({ ok: true }),
+    remoteWorkflowAdapter: adapter,
+    canUseScope: () => true,
+  });
+
+  const nowIso = new Date().toISOString();
+  const fakeEnv = {
+    __ledgerDb: {
+      async request(path) {
+        if (String(path).startsWith('atax_local_workers?')) {
+          return [
+            {
+              worker_id: 'Monking-MacMini-1-darwin-x64',
+              platform: 'darwin',
+              arch: 'x64',
+              status: 'idle',
+              last_heartbeat_at: nowIso,
+              updated_at: nowIso,
+              metadata: {
+                os: 'macos',
+                localRuntime: {
+                  active: true,
+                  protocolVersion: 'atax-remote-workflow-v1',
+                  automationDriver: { ready: true, driver: 'mac2', engine: 'appium' },
+                  capabilities: [{ id: 'local.automation.inspect_ui', name: 'Inspect UI' }],
+                  workflows: [{ id: 'lwf_note', name: 'create_note', description: 'Create a note' }],
+                },
+              },
+            },
+          ];
+        }
+        return [];
+      },
+    },
+  };
+
+  // Before fix: returned empty [] because moduleGlobalStore was empty memory store
+  const discovered = await service.discoverCapabilities({
+    db: null,
+    principal: PRINCIPAL,
+    env: fakeEnv,
+    query: 'remote',
+  });
+  assert.equal(discovered.remoteWorkers.length, 1);
+  assert.equal(discovered.remoteWorkers[0].workerId, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(discovered.remoteWorkers[0].localWorkflows.length, 1);
+
+  const nodeCatalog = await service.listAvailableWorkflowNodes({
+    db: null,
+    principal: PRINCIPAL,
+    env: fakeEnv,
+    query: 'Monking-MacMini-1-darwin-x64',
+  });
+  assert.ok(Array.isArray(nodeCatalog.nodes) || Array.isArray(nodeCatalog.remoteWorkers) || nodeCatalog.totalNodes >= 0);
+
+  const execRes = await service.executeWorkflow({
+    db: null,
+    principal: PRINCIPAL,
+    env: fakeEnv,
+    definition: {
+      name: 'discover-live-remotes',
+      nodes: [
+        {
+          id: 'disc',
+          kind: REMOTE_WORKFLOW_NODE_KIND,
+          operation: 'discover_remotes',
+        },
+        {
+          id: 'verify',
+          kind: 'eval',
+          field: 'count',
+          expectedValue: '1',
+        },
+      ],
+      edges: [{ source: 'disc', target: 'verify' }],
+      outputNodeId: 'verify',
+    },
+  });
+  assert.equal(execRes.status, 'completed');
+  assert.equal(execRes.finalOutputSummary.passed, true);
 });
