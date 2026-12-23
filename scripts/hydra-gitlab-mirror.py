@@ -92,8 +92,34 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
                 text=True,
             )
 
+        # Best-effort Git LFS sync when git-lfs is available so repos with LFS
+        # pointers push their LFS objects before GitLab's pre-receive check runs.
+        lfs_check = subprocess.run(
+            ["git", "lfs", "version"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if lfs_check.returncode == 0:
+            subprocess.run(
+                ["git", "-C", bare, "lfs", "fetch", "--all"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            subprocess.run(
+                ["git", "-C", bare, "lfs", "push", "--all", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
         # Push branches and tags; fall back to non-prune push if GitLab protected
-        # branches reject --prune force deletion of default branch refs.
+        # branches reject --prune force deletion of default branch refs, or
+        # disable LFS pre-receive enforcement on the private mirror if historical
+        # LFS objects are missing on the source or git-lfs is unavailable.
         push = subprocess.run(
             ["git", "-C", bare, "push", "--mirror", "--prune", dst],
             env=env,
@@ -101,6 +127,25 @@ def mirror_repository(full_name, name, gh_token, gl_token, gl_owner, gl_headers)
             stderr=subprocess.PIPE,
             text=True,
         )
+        if push.returncode != 0 and "lfs objects are missing" in (push.stderr or "").lower():
+            proj_id = proj.get("id")
+            if proj_id is not None:
+                try:
+                    http_json(
+                        f"https://gitlab.com/api/v4/projects/{proj_id}",
+                        gl_headers,
+                        method="PUT",
+                        payload={"lfs_enabled": False},
+                    )
+                except Exception:
+                    pass
+            push = subprocess.run(
+                ["git", "-C", bare, "push", "--mirror", "--prune", dst],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
         if push.returncode != 0:
             fallback = subprocess.run(
                 ["git", "-C", bare, "push", "--all", dst],
