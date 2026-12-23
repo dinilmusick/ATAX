@@ -487,10 +487,20 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         platformReleases = cached.platformReleases || { macos: null, linux: null };
       } else {
         try {
-          const resp = await fetcher(`https://api.github.com/repos/${repo}/releases?per_page=20`, makeFetchOpts(ghHeaders));
-          if (resp && resp.ok) {
-            const rawList = await resp.json();
-            const list = (Array.isArray(rawList) ? rawList : []).filter((r) => r && !r.draft && !r.prerelease);
+          let resp = await fetcher(`https://api.github.com/repos/${repo}/releases?per_page=20`, makeFetchOpts(ghHeaders));
+          let rawList = resp && resp.ok ? await resp.json() : null;
+          if (!Array.isArray(rawList)) {
+            const latestResp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, makeFetchOpts(ghHeaders));
+            if (latestResp && latestResp.ok) {
+              const latestObj = await latestResp.json();
+              if (latestObj && typeof latestObj === 'object') {
+                resp = latestResp;
+                rawList = [latestObj];
+              }
+            }
+          }
+          if (Array.isArray(rawList)) {
+            const list = rawList.filter((r) => r && !r.draft && !r.prerelease);
             releaseChecked = true;
             if (list.length > 0) {
               if (list[0]?.tag_name) latestVersion = String(list[0].tag_name);
@@ -576,11 +586,18 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       if (cachedMobile && now - cachedMobile.fetchedAt < effectiveDownloadsCacheTtlMs) {
         mobileState = cachedMobile.state;
       } else {
-        const [androidManifest, iosManifest, mobileReleasesRaw] = await Promise.all([
+        const [androidManifest, iosManifest, mobileReleasesRaw0] = await Promise.all([
           fetchJsonSafe(androidManifestUrl, rawHeaders),
           fetchJsonSafe(iosManifestUrl, rawHeaders),
           fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases?per_page=20`, ghHeaders),
         ]);
+        let mobileReleasesRaw = Array.isArray(mobileReleasesRaw0) ? mobileReleasesRaw0 : null;
+        if (!mobileReleasesRaw) {
+          const mobileLatest = await fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases/latest`, ghHeaders);
+          if (mobileLatest && typeof mobileLatest === 'object') {
+            mobileReleasesRaw = [mobileLatest];
+          }
+        }
         const mobileList = (Array.isArray(mobileReleasesRaw) ? mobileReleasesRaw : []).filter(
           (r) => r && !r.draft && !r.prerelease
         );
