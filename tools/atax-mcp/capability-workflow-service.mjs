@@ -1836,6 +1836,7 @@ export function createCapabilityWorkflowService({
       return admitWorkflowRun({
         db,
         principal,
+        env,
         workflowId,
         definition,
         inputs,
@@ -3637,6 +3638,7 @@ export function createCapabilityWorkflowService({
   async function admitWorkflowRun({
     db,
     principal,
+    env = {},
     workflowId = null,
     definition = null,
     inputs = {},
@@ -3760,10 +3762,22 @@ export function createCapabilityWorkflowService({
     };
     run.admittedAt = new Date(nowMs).toISOString();
 
+    const effectiveEnv = env && Object.keys(env).length > 0 ? env : (context?.env || {});
+    const originDeploymentId = String(
+      workflow?.originDeploymentId ||
+        workflow?.registeredFromDeploymentId ||
+        workflow?.metadata?.originDeploymentId ||
+        effectiveEnv?.ATAX_DEPLOYMENT_ID ||
+        ''
+    ).trim() || null;
+    const workflowWithOrigin = originDeploymentId && !workflow?.originDeploymentId
+      ? { ...workflow, originDeploymentId }
+      : workflow;
+
     const activeDispatcher =
       context.dispatcher ||
       dispatcher ||
-      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore });
+      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore, env: effectiveEnv });
 
     // Persist durable run record in workflow store before acknowledging
     await store.recordRun(db, run);
@@ -3772,7 +3786,7 @@ export function createCapabilityWorkflowService({
       await activeDispatcher.admitAndDecomposeRun({
         db,
         principal,
-        workflow,
+        workflow: workflowWithOrigin,
         run,
         inputs: run.inputsSnapshot,
         confirmed,
