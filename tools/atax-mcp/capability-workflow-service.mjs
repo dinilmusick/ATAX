@@ -3902,20 +3902,14 @@ export function createCapabilityWorkflowService({
   }
 
   /**
-   * Resumes a workflow run after a coordinator restart by reconciling durable
-   * dispatch records and hydrating already-completed node outputs without
-   * re-executing completed nodes.
+   * Resumes a workflow run by reconciling durable dispatch state only.
+   * Workload execution remains with external workers and outbox consumers.
    */
   async function resumeWorkflowRun({
     db,
     principal,
-    env = {},
-    fetcher = globalThis.fetch,
     workflowId,
     runId,
-    inputs = {},
-    confirmed = false,
-    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
     nowMs = Date.now(),
     context = {},
   }) {
@@ -3941,7 +3935,7 @@ export function createCapabilityWorkflowService({
       throw err;
     }
     const runHistory = await store.listRuns(db, { ownerId: principal.id, workflowId, limit: 100, nowMs });
-    const run = runHistory.find((item) => item.id === runId);
+    const run = runHistory.find((item) => (item.id || item.runId || item.run_id) === runId);
     if (!run) {
       const err = new Error(`Workflow run "${runId}" not found.`);
       err.code = 'RUN_NOT_FOUND';
