@@ -1135,11 +1135,12 @@ export function mapGravityResourceToTargetClass(resource = null) {
   const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
   if (
     metaTargetClass === 'cloudflare_worker' ||
+    metaTargetClass === 'atax_deployment' ||
     resource.resourceKind === 'cloudflare_worker' ||
     ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(provider)
   ) {
-    const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only and cannot execute workflow nodes.');
-    err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+    const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only and cannot execute workflow nodes.');
+    err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
     throw err;
   }
   if (TARGET_CLASSES.includes(metaTargetClass)) {
@@ -1723,7 +1724,6 @@ export function createDistributedWorkflowDispatcher({
   const adapterByClass = new Map();
   const defaultAdapters = [
     createRemoteDeviceTargetAdapter({ dispatchStore, pollIntervalMs }),
-    createHttpPushTargetAdapter({ targetClass: 'atax_deployment', fetcher, getAuthHeader, dispatchStore }),
     createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
     createNonRepoCiTargetAdapter({ dispatchStore, env, fetcher }),
     createGenericComputeTargetAdapter({ targetClass: 'cloud_sandbox', dispatchStore }),
@@ -2377,8 +2377,8 @@ export function createDistributedWorkflowDispatcher({
         node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
       });
       const selectedRes = gravityDecision?.selected || null;
-      if (node?.placement?.targetClass === 'cloudflare_worker') {
-        const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
+      if (['cloudflare_worker', 'atax_deployment'].includes(node?.placement?.targetClass)) {
+        const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only.');
         err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
         throw err;
       }
