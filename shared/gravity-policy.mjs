@@ -812,11 +812,11 @@ export function createAtaxGravityProfileRegistry() {
         {
           id: 'atax-policy-rule-9',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'Only the deployment that originated this workflow is excluded; peer ATAX deployments may execute compatible bounded workflow chunks.',
+          reason: 'Non-repository CI is skipped for bounded Techne capability/eval nodes when an eligible Cloudflare deployment has capacity.',
           predicate: (resource, request) => {
-            const originDeploymentId = String(request?.requirements?.originDeploymentId || '').trim();
-            const workerId = String(resource?.metadata?.workerId || resource?.specs?.workerId || '').trim();
-            return Boolean(originDeploymentId && workerId && workerId === originDeploymentId);
+            if (request?.requirements?.excludeNonRepoCiForBoundedTechne !== true) return false;
+            const execClass = String(resource?.specs?.executionClass || resource?.metadata?.targetClass || '').trim();
+            return execClass === 'non_repo_ci';
           },
         },
         {
