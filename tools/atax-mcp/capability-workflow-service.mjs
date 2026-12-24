@@ -3818,6 +3818,14 @@ export function createCapabilityWorkflowService({
       typeof execCtx.waitUntil === 'function' &&
       typeof activeDispatcher.drainPendingOutboxDispatches === 'function'
     ) {
+      const drainEnv = effectiveEnv?.__workflowService
+        ? effectiveEnv
+        : new Proxy(effectiveEnv, {
+            get(t, k, r) {
+              if (k === '__workflowService') return { executeWorkflow };
+              return Reflect.get(t, k, r);
+            },
+          });
       const drainTask = (async () => {
         const MAX_AUTO_DRAIN_WAVES = 16;
         let shouldContinue = true;
@@ -3829,7 +3837,7 @@ export function createCapabilityWorkflowService({
             targetClasses: AUTO_DRAIN_TARGET_CLASSES,
             limit: Math.max(5, dispatches.length),
             leaseSeconds: 60,
-            env: effectiveEnv,
+            env: drainEnv,
             onReceipt: async ({ dispatch, target, result, receipt }) => {
               const targetWorkflowId = dispatch?.workflowId || workflow.id;
               const targetRunId = dispatch?.runId || admission?.runId || run.id;
