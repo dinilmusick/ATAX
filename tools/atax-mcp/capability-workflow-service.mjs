@@ -1928,7 +1928,7 @@ export function createCapabilityWorkflowService({
     if (_depth === 0 && !resumeRunId && executionMode !== 'sync') {
       const chunkRes = await tryExecuteFullRemoteChunk({
         workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
-        awaitCompletion, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
+        awaitCompletion, allowSingleRemoteChunk: false, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
       });
       if (chunkRes) return chunkRes;
     }
