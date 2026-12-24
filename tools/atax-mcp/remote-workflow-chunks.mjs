@@ -2,7 +2,6 @@ function isObj(v) { return Boolean(v && typeof v === 'object' && !Array.isArray(
 
 export const CANONICAL_CHUNK_TARGET_CLASSES = new Set([
   'remote_device',
-  'atax_deployment',
   'cloud_remote',
   'non_repo_ci',
   'cloud_sandbox',
@@ -14,7 +13,6 @@ const TARGET_CLASS_ALIASES = Object.freeze({
   local_worker: 'remote_device',
   local_daemon: 'remote_device',
   atax_remote: 'remote_device',
-  atax_deployment: 'atax_deployment',
   cloud_remote: 'cloud_remote',
   cloud_compute: 'cloud_remote',
   cloud_worker: 'cloud_remote',
@@ -104,9 +102,9 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
   const forbidCi = isRepoOrBurrowNode(node);
   const requestedTargetClass = String(node?.placement?.targetClass || planNode?.targetClass || '').trim().toLowerCase();
-  if (['cloudflare_worker', 'serverless', 'control_plane'].includes(requestedTargetClass)) {
-    const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
-    err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+  if (['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass)) {
+    const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only.');
+    err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
     throw err;
   }
 
@@ -207,12 +205,10 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
 
   const destinations = [];
   const seenDest = new Set();
-  const coalesceControlPlane = Boolean(policy?.coalesceControlPlane);
   for (const r of readyNodes) {
     const d = destById.get(r.nodeId);
     if (!d || d.isPureGlue) continue;
     const rawNode = nodeById.get(r.nodeId);
-    if (d.targetClass === 'cloudflare_worker' && !coalesceControlPlane && !rawNode?.placement?.coalesce) continue;
     if (!seenDest.has(d.destinationKey)) {
       seenDest.add(d.destinationKey);
       destinations.push(d);
