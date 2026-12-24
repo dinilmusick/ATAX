@@ -23,7 +23,6 @@ export const TARGET_CLASSES = Object.freeze([
   'cloud_remote',
   'non_repo_ci',
   'cloud_sandbox',
-  'cloudflare_worker',
   'persistent_hosting',
 ]);
 
