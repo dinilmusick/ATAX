@@ -125,9 +125,10 @@ test('generic workflow nodes never default to Cloudflare Worker execution', () =
     () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'atax_deployment' } }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
-  assert.throws(
-    () => classifyNodeComputeDestination({ ...generic, placement: { provider: 'cloudflare' } }),
-    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  assert.equal(
+    classifyNodeComputeDestination({ ...generic, placement: { provider: 'cloudflare', targetClass: 'cloud_remote' } }).targetClass,
+    'cloud_remote',
+    'A separately registered external Cloud Remote worker is distinct from the ATAX control-plane Worker'
   );
   const localOnly = { ...generic, id: 'local_only', placement: { mode: 'local_only' } };
   assert.equal(classifyNodeComputeDestination(localOnly).localOnly, true);
