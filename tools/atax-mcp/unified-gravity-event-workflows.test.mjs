@@ -1774,3 +1774,39 @@ test('E2E 2-node DAG auto-drains wave 2 across peer deployment and preserves nod
     globalThis.fetch = origFetch;
   }
 });
+
+test('enqueueOutboxEvent persists wave-2 outbox events to Supabase PostgREST when db.request is available', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const requests = [];
+  const fakeDb = {
+    async request(path, init = {}) {
+      requests.push({ path, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+      return [JSON.parse(init.body)];
+    },
+  };
+
+  const res = await dispatchStore.enqueueOutboxEvent(
+    fakeDb,
+    {
+      ownerId: 'owner-1',
+      eventType: 'dispatch.ready',
+      workflowId: 'wf-1',
+      runId: 'run-1',
+      dispatchId: 'disp-wave-2',
+      nodeId: 'e2',
+      targetClass: 'cloud_remote',
+      gravityProfileId: 'techne.workflow.v1',
+      correlationId: 'run-1',
+      idempotencyKey: 'dispatch.ready:disp-wave-2',
+    },
+    { nowMs: NOW }
+  );
+
+  assert.equal(res.enqueued, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, 'workflow_event_outbox?on_conflict=idempotency_key');
+  assert.equal(requests[0].method, 'POST');
+  assert.equal(requests[0].body.dispatch_id, 'disp-wave-2');
+  assert.equal(requests[0].body.target_class, 'cloud_remote');
+  assert.equal(requests[0].body.status, 'pending');
+});

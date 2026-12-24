@@ -3831,17 +3831,20 @@ export function createCapabilityWorkflowService({
             leaseSeconds: 60,
             env: effectiveEnv,
             onReceipt: async ({ dispatch, target, result, receipt }) => {
+              const targetWorkflowId = dispatch?.workflowId || workflow.id;
+              const targetRunId = dispatch?.runId || admission?.runId || run.id;
+              const isOwnRun = targetWorkflowId === workflow.id && targetRunId === (admission?.runId || run.id);
               const recRes = await reconcileWorkflowDispatchReceipt({
                 db,
                 principal,
-                workflowId: workflow.id,
-                runId: admission?.runId || run.id,
+                workflowId: targetWorkflowId,
+                runId: targetRunId,
                 workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
                 dispatchId: dispatch?.dispatchId,
                 fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
                 receipt,
-                inputs: run.inputsSnapshot,
-                confirmed,
+                inputs: isOwnRun ? run.inputsSnapshot : {},
+                confirmed: isOwnRun ? confirmed : false,
                 nowMs: Date.now(),
                 env: effectiveEnv,
                 context: { ...context, env: effectiveEnv, dispatcher: activeDispatcher },
