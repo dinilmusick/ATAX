@@ -1621,8 +1621,8 @@ export function createCloudflareWorkerTargetAdapter() {
   return {
     targetClass: 'cloudflare_worker',
     async execute() {
-      const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers cannot execute workflow workloads.');
-      err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+      const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers cannot execute workflow workloads.');
+      err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
       throw err;
     },
   };
@@ -2885,7 +2885,7 @@ export function createDistributedWorkflowDispatcher({
         estimatedDurationSeconds: Math.ceil(readyNode.budgets.timeoutMs / 1000),
       });
       const selectedRes = gravityDecision?.selected || null;
-      if (node?.placement?.targetClass === 'cloudflare_worker') {
+      if (['cloudflare_worker', 'atax_deployment'].includes(node?.placement?.targetClass)) {
         const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
         err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
         throw err;
