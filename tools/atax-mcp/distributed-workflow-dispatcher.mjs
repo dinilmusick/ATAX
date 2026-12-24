@@ -2841,6 +2841,7 @@ export function createDistributedWorkflowDispatcher({
         },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
+      if (gravityDecision?.selected) mapGravityResourceToTargetClass(gravityDecision.selected);
       const built = buildChunkDispatchArtifacts({
         chunk, workflow, run, principal, inputs, rootFmrl: null, gravityDecision, nowMs,
         helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
