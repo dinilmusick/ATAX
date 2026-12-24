@@ -827,8 +827,8 @@ export const defaultWorkflowDispatchStore = createWorkflowDispatchStore();
 /**
  * Aggregates and normalizes execution targets from existing ATAX registries:
  *  - `atax_local_workers` (Linux, macOS, Android, iOS Remote apps)
- *  - `atax_workers` (peer ATAX deployments)
- *  - optional `cloud_remote` targets (future Cloudflare / Vercel Remote deployments)
+ *  - `atax_workers` deployments (filtered out as control-plane-only)
+ *  - optional external `cloud_remote` targets (Cloudflare Worker replicas are forbidden)
  */
 export async function listNormalizedExecutionTargets({
   localWorkerStore = null,
