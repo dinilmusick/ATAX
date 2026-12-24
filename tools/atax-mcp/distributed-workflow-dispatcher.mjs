@@ -983,11 +983,21 @@ export function createRemoteDeviceTargetAdapter({
  * HTTP push adapter for external `cloud_remote` targets only
  * implementing `POST <endpoint>/api/remote/dispatches/execute` with `atax-workflow-execution-v1`.
  */
+async function signPeerDispatchPayload(secret, timestampSec, rawBody) {
+  const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
+  const enc = new TextEncoder();
+  const key = await subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sigBuf = await subtle.sign('HMAC', key, enc.encode(`${timestampSec}.${rawBody}`));
+  const hex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `t=${timestampSec},v1=${hex}`;
+}
+
 export function createHttpPushTargetAdapter({
   targetClass = 'cloud_remote',
   fetcher = globalThis.fetch,
   getAuthHeader = null,
   dispatchStore = defaultWorkflowDispatchStore,
+  env = {},
 } = {}) {
   if (targetClass === 'atax_deployment' || targetClass === 'cloudflare_worker') {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: ATAX and Cloudflare deployments cannot execute workflow workloads.');
@@ -1007,6 +1017,18 @@ export function createHttpPushTargetAdapter({
         err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
         throw err;
       }
+      const runtimeEnv = target?.env || env || {};
+      const originDeploymentId = String(
+        envelope?.policy?.originDeploymentId ||
+          envelope?.gravity?.originDeploymentId ||
+          runtimeEnv?.ATAX_DEPLOYMENT_ID ||
+          ''
+      ).trim();
+      if (originDeploymentId && target?.workerId && String(target.workerId).trim() === originDeploymentId) {
+        const err = new Error('ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN: Originating deployment cannot execute its own workflow workload.');
+        err.code = 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN';
+        throw err;
+      }
       const baseUrl = String(target?.appUrl || target?.endpointUrl || target?.endpointIdentity || '').trim().replace(/\/+$/, '');
       if (!baseUrl.startsWith('https://') && !baseUrl.startsWith('http://')) {
         const err = new Error(`Target "${target?.workerId}" does not expose a valid HTTP endpoint URL.`);
@@ -1022,8 +1044,13 @@ export function createHttpPushTargetAdapter({
       });
       const activeDispatch = claimed || dispatch;
       const fencedEnvelope = { ...envelope, fenceToken: activeDispatch.fencingToken };
+      const rawBody = JSON.stringify(fencedEnvelope);
 
       const authHeader = typeof getAuthHeader === 'function' ? await getAuthHeader(target) : null;
+      const peerSecret = String(runtimeEnv?.ATAX_SUPABASE_SECRET_KEY || runtimeEnv?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      const peerSig = peerSecret
+        ? await signPeerDispatchPayload(peerSecret, Math.floor(nowProvider() / 1000), rawBody).catch(() => null)
+        : null;
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => controller.abort(), Math.max(250, timeoutMs));
       const onParentAbort = () => controller.abort();
@@ -1035,9 +1062,11 @@ export function createHttpPushTargetAdapter({
           headers: {
             'content-type': 'application/json',
             'x-atax-protocol': DISTRIBUTED_WORKFLOW_PROTOCOL,
+            ...(originDeploymentId ? { 'x-atax-origin-deployment-id': originDeploymentId } : {}),
+            ...(peerSig ? { 'x-atax-peer-signature': peerSig } : {}),
             ...(authHeader ? { authorization: authHeader } : {}),
           },
-          body: JSON.stringify(fencedEnvelope),
+          body: rawBody,
           signal: controller.signal,
         });
 
@@ -1746,7 +1775,7 @@ export function createDistributedWorkflowDispatcher({
   const adapterByClass = new Map();
   const defaultAdapters = [
     createRemoteDeviceTargetAdapter({ dispatchStore, pollIntervalMs }),
-    createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
+    createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore, env }),
     createNonRepoCiTargetAdapter({ dispatchStore, env, fetcher }),
     createGenericComputeTargetAdapter({ targetClass: 'cloud_sandbox', dispatchStore }),
     createGenericComputeTargetAdapter({ targetClass: 'persistent_hosting', dispatchStore }),
@@ -2427,6 +2456,9 @@ export function createDistributedWorkflowDispatcher({
         childRunId: `${run.id}:${node.id}`,
       });
 
+      const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim() || null;
+      const selectedAppUrl = String(selectedRes?.appUrl || selectedRes?.metadata?.appUrl || selectedRes?.endpointIdentity || '').trim();
+      const safeSelectedAppUrl = selectedAppUrl.startsWith('http://') || selectedAppUrl.startsWith('https://') ? selectedAppUrl : null;
       const gravityMeta = selectedRes
         ? {
             profileId: gravityDecision.profileId || planNode.gravityProfile,
@@ -2435,6 +2467,8 @@ export function createDistributedWorkflowDispatcher({
             resourceId: selectedRes.resourceId || selectedRes.id || null,
             targetClass,
             decisionId: gravityDecision.decisionId || null,
+            ...(safeSelectedAppUrl ? { targetAppUrl: safeSelectedAppUrl } : {}),
+            ...(originDeploymentId ? { originDeploymentId } : {}),
           }
         : {
             profileId: planNode.gravityProfile,
@@ -2443,6 +2477,7 @@ export function createDistributedWorkflowDispatcher({
             resourceId: null,
             targetClass,
             decisionId: null,
+            ...(originDeploymentId ? { originDeploymentId } : {}),
           };
 
       const envelope = createExecutionEnvelope({
@@ -2465,6 +2500,7 @@ export function createDistributedWorkflowDispatcher({
           capabilityCategory: node.capabilityCategory || node.category || 'stock',
           capabilityId: node.capabilityId || null,
           endpointId: node.endpointId || null,
+          ...(node.operation ? { operation: node.operation } : {}),
           label: node.label || node.id,
           timeoutMs: planNode.budgets.timeoutMs,
         },
@@ -2472,6 +2508,7 @@ export function createDistributedWorkflowDispatcher({
           confirmationSatisfied: planNode.confirmationSatisfied,
           maxAttempts: planNode.budgets.maxAttempts,
           leaseSeconds: planNode.budgets.leaseSeconds,
+          ...(originDeploymentId ? { originDeploymentId } : {}),
         },
         fmrl: childFmrl.ok ? childFmrl.envelope : null,
         gravity: gravityMeta,
@@ -3076,10 +3113,11 @@ export function createDistributedWorkflowDispatcher({
   async function drainPendingOutboxDispatches({
     db,
     consumerId = 'atax-coordinator-consumer',
-    targetClasses = ['non_repo_ci', 'cloud_sandbox'],
+    targetClasses = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
     limit = 5,
     leaseSeconds = 60,
     env: runtimeEnv = env,
+    onReceipt = null,
     nowMs = nowProvider(),
   } = {}) {
     const events = await dispatchStore.pollOutboxEvents(db, {
@@ -3119,19 +3157,53 @@ export function createDistributedWorkflowDispatcher({
       }
 
       try {
+        const envelope = dispatch.envelope || {};
+        const originDeploymentId = String(
+          envelope?.policy?.originDeploymentId ||
+            envelope?.gravity?.originDeploymentId ||
+            runtimeEnv?.ATAX_DEPLOYMENT_ID ||
+            ''
+        ).trim() || null;
+        let targetWorkerId = dispatch.targetWorkerId || `${dispatch.selectedProvider || dispatch.targetClass}:${consumerId}`;
+        let targetAppUrl = String(
+          envelope?.gravity?.targetAppUrl ||
+            envelope?.target?.appUrl ||
+            dispatch.targetAppUrl ||
+            ''
+        ).trim() || null;
+
+        if (dispatch.targetClass === 'cloud_remote' && (!targetAppUrl || (originDeploymentId && targetWorkerId === originDeploymentId))) {
+          const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null).catch(() => []);
+          const cloudPeers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
+            t.targetClass === 'cloud_remote' &&
+            t.online !== false &&
+            (!originDeploymentId || String(t.workerId || '').trim() !== originDeploymentId) &&
+            String(t.appUrl || t.endpointIdentity || '').startsWith('http')
+          );
+          const matched = cloudPeers.find((t) => String(t.workerId || '').trim() === String(targetWorkerId).trim()) || cloudPeers[0] || null;
+          if (matched) {
+            targetWorkerId = matched.workerId;
+            targetAppUrl = String(matched.appUrl || matched.endpointIdentity).trim();
+          }
+        }
+
         const target = {
-          workerId: dispatch.targetWorkerId || `${dispatch.selectedProvider || dispatch.targetClass}:${consumerId}`,
+          workerId: targetWorkerId,
           targetClass: dispatch.targetClass,
           provider: dispatch.selectedProvider || null,
+          ...(targetAppUrl ? { appUrl: targetAppUrl } : {}),
           env: runtimeEnv,
         };
         const result = await adapter.execute({
           db,
           target,
           dispatch,
-          envelope: dispatch.envelope || {},
+          envelope,
           nowProvider,
         });
+        if (typeof onReceipt === 'function' && result?.receipt) {
+          await onReceipt({ db, dispatch, target, result, receipt: result.receipt, nowMs: nowProvider() }).catch(() => undefined);
+        }
         await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs: nowProvider() }).catch(() => undefined);
         processed.push({
           eventId,
