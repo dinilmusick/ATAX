@@ -1133,7 +1133,11 @@ export function mapGravityResourceToTargetClass(resource = null) {
     throw err;
   }
   const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
-  if (metaTargetClass === 'cloudflare_worker' || resource.resourceKind === 'cloudflare_worker' || (provider === 'cloudflare' && resource.metadata?.runtime === 'cloudflare-worker')) {
+  if (
+    metaTargetClass === 'cloudflare_worker' ||
+    resource.resourceKind === 'cloudflare_worker' ||
+    (provider === 'cloudflare' && resource.resourceKind !== 'atax_deployment')
+  ) {
     const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only and cannot execute workflow nodes.');
     err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
     throw err;
@@ -1586,10 +1590,6 @@ export function createNonRepoCiTargetAdapter({
   };
 }
 
-/**
- * Unified adapter for bounded Cloudflare Worker execution under the same
- * atomic claim, fencing, and receipt lifecycle contract.
- */
 /**
  * Legacy adapter retained only to fail closed for persisted/third-party callers.
  * Cloudflare Workers are the ATAX control plane and must never execute workflow nodes.
