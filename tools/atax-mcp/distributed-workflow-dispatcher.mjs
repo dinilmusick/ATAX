@@ -1147,17 +1147,27 @@ export function mapGravityResourceToTargetClass(resource = null) {
     throw err;
   }
   const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
+  const cloudflareHostingTarget = provider === 'cloudflare' && (
+    metaTargetClass === 'persistent_hosting' ||
+    resource.metadata?.persistentHosting === true ||
+    ['hosting', 'deployment', 'persistent_hosting'].includes(String(resource.resourceKind || '').toLowerCase())
+  );
   if (
     metaTargetClass === 'cloudflare_worker' ||
     metaTargetClass === 'atax_deployment' ||
     resource.resourceKind === 'cloudflare_worker' ||
     resource.resourceKind === 'atax_deployment' ||
-    ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(provider)
+    ['cloudflare_workers', 'atax_deployment'].includes(provider) ||
+    (provider === 'cloudflare' && (
+      resource.metadata?.runtime === 'cloudflare-worker' ||
+      !cloudflareHostingTarget
+    ))
   ) {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only and cannot execute workflow nodes.');
     err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
     throw err;
   }
+  if (cloudflareHostingTarget) return 'persistent_hosting';
   if (TARGET_CLASSES.includes(metaTargetClass)) {
     return metaTargetClass;
   }
