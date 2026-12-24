@@ -2,11 +2,11 @@
 
 Status: **Foundational design / implementation handoff**
 
-This document establishes the transport-neutral contract for delegating Capability Workflow execution units to other ATAX execution environments. It is deliberately compatible with the current Linux, macOS, Android, and iOS ATAX Remote applications. Future Cloudflare and Vercel Remote deployments MUST implement the same contract; they MUST NOT require a second workflow protocol.
+This document establishes the transport-neutral contract for delegating Capability Workflow execution units to other ATAX execution environments. It is deliberately compatible with the current Linux, macOS, Android, and iOS ATAX Remote applications. Future external cloud compute deployments may implement the same contract; they MUST NOT require a second workflow protocol. The Cloudflare Worker hosting the ATAX MCP control plane and ATAX application deployments are never workflow workload targets.
 
 ## 1. Objective
 
-Allow one ATAX MCP entry deployment to coordinate a Capability Workflow while eligible nodes or bounded nested workflows execute on other registered ATAX instances.
+Allow the ATAX MCP control plane to coordinate a Techne Workflow while its nodes execute on external ATAX Remote workers, non-repository CI, and external cloud compute resources.
 
 The coordinator remains responsible for workflow semantics, dependency readiness, durable run state, reconciliation, and the final workflow receipt. Execution targets perform only the assigned bounded unit and return a verifiable result.
 
@@ -16,7 +16,8 @@ This is a fleet execution layer, not a replacement workflow engine, a global sch
 
 - Do not replace or fork the existing Capability Workflow engine.
 - Do not invoke capability endpoints through a new direct execution path. Capability execution remains exclusively through Capability Workflows.
-- Do not require Cloudflare or Vercel Remote applications for the first implementation.
+- Do not execute workflow nodes in the Cloudflare Worker or ATAX application deployment. Cloudflare performs validation, durable admission, decomposition, dispatch, and reconciliation only.
+- Do not require Vercel Remote or other future external cloud targets for the first implementation.
 - Do not require every node to run remotely; local execution remains a valid placement.
 - Do not introduce a permanently resident central scheduler or a single global active worker.
 - Do not transfer or hydrate an entire Brain to an execution target.
@@ -29,7 +30,7 @@ Implementation MUST inspect and reuse these existing contracts rather than dupli
 - Server-side Capability Workflow execution, dependency wiring, workflow revisions, run history, checkpoints, authorization, and bounded receipts in `tools/atax-mcp/capability-workflow-service.mjs` and the shared workflow contract.
 - Recursive FMRL v2.1 envelope and receipt rollup in `tools/atax-mcp/fmrl-recursive-envelope.mjs`.
 - WorkSocket claim / occupy / completion and execution-environment delegation surfaces.
-- ATAX deployment registration, health, and deployment proxy facilities.
+- ATAX deployment registration and health may be used for control-plane/hosting metadata, but ATAX deployments are not workflow execution targets.
 - Existing Remote worker registration, heartbeat, queue, and compute execution facilities.
 - Existing Remote fleet parity contract in `docs/atax-remote-fleet-parity-contract.md`.
 
@@ -37,15 +38,14 @@ The current MCP consolidation contract is authoritative: use the supported conso
 
 ## 4. Execution environment model
 
-An execution environment is any registered ATAX runtime able to accept a bounded workflow execution unit.
+An execution environment is an eligible external runtime able to accept a bounded workflow execution unit. The Cloudflare Worker and ATAX application deployments are control-plane-only and categorically ineligible.
 
 Initial target classes:
 
 | Target class | Initial members |
 |---|---|
 | `remote_device` | Linux, macOS, Android, iOS ATAX Remote |
-| `atax_deployment` | Existing ATAX server deployments |
-| `cloud_remote` | Future Cloudflare and Vercel ATAX Remote deployments |
+| `cloud_remote` | Future external cloud compute targets (for example, eligible Vercel Remote deployments); never the Cloudflare Worker hosting ATAX |
 
 The target class is descriptive, not a separate protocol. Every target implements the same logical contract and advertises a capability/runtime profile.
 
@@ -204,7 +204,7 @@ The first implementation targets the four existing Remote apps:
 
 The contract MUST be independent of platform-specific process APIs. Mobile targets may be unavailable while suspended; dispatch policy must respect actual online/foreground/background execution capability and never promise continuous availability.
 
-Future Cloudflare and Vercel Remote apps implement the same registration, advertisement, authenticated acceptance, execution, artifact, and receipt contracts. They are additional adapters/targets, not a protocol fork.
+Future external cloud compute apps may implement the same registration, advertisement, authenticated acceptance, execution, artifact, and receipt contracts. The ATAX Cloudflare Worker and ATAX deployments remain control-plane-only and must never accept workflow workload dispatches.
 
 ## 11. Required implementation work
 
@@ -223,7 +223,7 @@ Future Cloudflare and Vercel Remote apps implement the same registration, advert
 - Add a shared logical Remote execution contract.
 - Implement/adapt Linux and macOS first, then Android and iOS without changing the protocol.
 - Reuse existing authenticated Remote messaging/transport and local worker queue where appropriate.
-- Add deployment target adapter for existing ATAX deployments; leave Cloudflare/Vercel Remote-specific packaging as a future adapter.
+- Do not add an execution adapter for ATAX deployments or the Cloudflare Worker. Add adapters only for eligible external cloud compute targets.
 
 ### D. Verification
 - Unit tests for schema, policy, idempotency, FMRL inheritance, cycle/depth, and receipt validation.
@@ -246,7 +246,7 @@ The delegation layer is complete only when:
 7. Nested delegation obeys Recursive FMRL v2.1 depth, cycle, budget, scarcity, and receipt-rollup rules.
 8. No full Brain dump or secret is required to execute a delegated node.
 9. Existing local-only workflows continue to pass unchanged.
-10. Cloudflare/Vercel can be added later by implementing the same target adapter contract, without modifying the workflow envelope or coordinator semantics.
+10. Additional external cloud compute providers can be added later by implementing the same target adapter contract. Cloudflare Worker and ATAX deployment targets remain excluded.
 
 ## 13. Suggested implementation sequence for the completing agent
 
@@ -274,9 +274,9 @@ The completing agent owns implementation, migrations, tests, deployment verifica
   - `tools/remote-workflow-executor/adapters/macos-adapter.mjs`
   - `tools/remote-workflow-executor/adapters/android-adapter.mjs` (enforces `foreground_active`, `foreground_service`, `bg_task_bounded`, `suspended`)
   - `tools/remote-workflow-executor/adapters/ios-adapter.mjs` (enforces `foreground_active`, `bg_task_bounded` 25s limit, `suspended`)
-  - `tools/remote-workflow-executor/adapters/cloud-remote-adapter.mjs` (future-ready interface for Cloudflare Workers and Vercel Remote targets)
+  - `tools/remote-workflow-executor/adapters/cloud-remote-adapter.mjs` (future-ready interface for eligible external cloud compute targets; not for the ATAX Cloudflare Worker)
 
 ### Verification Suites
 - `tools/atax-mcp/distributed-workflow-contract.test.mjs` — fleet normalization, placement, security, secret/Brain-dump/artifact guards, FMRL v2.1 inheritance.
 - `tools/atax-mcp/distributed-workflow-execution.test.mjs` — E2E multi-target acceptance (local + parallel Linux & macOS + dependent merge), nested `sub_workflow` FMRL rollup, idempotency, lease expiry, late receipt rejection, failover retry, coordinator restart (`resumeWorkflowRun`), cancellation, and partial failure isolation.
-- `tools/atax-mcp/remote-platform-parity.test.mjs` — Linux/macOS HTTP `/api/remote/dispatches/*` parity, Android/iOS background restriction parity, and future Cloudflare/Vercel `cloud_remote` fleet parity.
+- `tools/atax-mcp/remote-platform-parity.test.mjs` — Linux/macOS HTTP `/api/remote/dispatches/*` parity, Android/iOS background restriction parity, and future eligible external cloud-compute fleet parity.
