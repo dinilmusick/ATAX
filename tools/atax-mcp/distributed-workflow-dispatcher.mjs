@@ -1765,9 +1765,11 @@ export function createDistributedWorkflowDispatcher({
   async function resolveTargets(workflow = null) {
     if (typeof listTargets === 'function') {
       const raw = await listTargets();
-      return (Array.isArray(raw) ? raw : [])
+      const normalized = (Array.isArray(raw) ? raw : [])
         .map((t) => normalizeExecutionTarget(t, { nowMs: nowProvider() }))
         .filter(Boolean);
+      const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim();
+      return originDeploymentId ? normalized.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : normalized;
     }
     const targets = await listNormalizedExecutionTargets({
       localWorkerStore,
