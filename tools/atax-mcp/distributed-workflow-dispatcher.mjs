@@ -849,7 +849,7 @@ export async function listNormalizedExecutionTargets({
   if (typeof listDeployments === 'function') {
     const deployments = await listDeployments().catch(() => []);
     for (const dep of Array.isArray(deployments) ? deployments : []) {
-      rawTargets.push({ ...dep, targetClass: dep.target_class || dep.targetClass || 'atax_deployment' });
+      rawTargets.push({ ...dep, targetClass: dep.target_class || dep.targetClass || 'cloud_remote' });
     }
   }
 
@@ -1000,7 +1000,7 @@ export function createHttpPushTargetAdapter({
     async execute({ db, target, dispatch, envelope, timeoutMs = 30_000, nowProvider = () => Date.now(), signal = null }) {
       const providerKey = String(target?.provider || target?.providerId || '').trim().toLowerCase();
       if (
-        ['cloudflare_workers', 'atax_deployment'].includes(providerKey) ||
+        ['atax_deployment'].includes(providerKey) ||
         ['cloudflare_worker', 'atax_deployment'].includes(target?.targetClass)
       ) {
         const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: ATAX and Cloudflare deployments cannot execute workflow workloads.');
@@ -1157,7 +1157,7 @@ export function mapGravityResourceToTargetClass(resource = null) {
     metaTargetClass === 'atax_deployment' ||
     resource.resourceKind === 'cloudflare_worker' ||
     resource.resourceKind === 'atax_deployment' ||
-    ['cloudflare_workers', 'atax_deployment'].includes(provider)
+    provider === 'atax_deployment'
   ) {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only and cannot execute workflow nodes.');
     err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
@@ -1167,6 +1167,7 @@ export function mapGravityResourceToTargetClass(resource = null) {
   if (TARGET_CLASSES.includes(metaTargetClass)) {
     return metaTargetClass;
   }
+  if (provider === 'cloudflare_workers') return 'cloud_remote';
   if (isAtaxRemoteProvider(provider) || resource.resourceKind === 'remote_worker') {
     return 'remote_device';
   }
@@ -2291,6 +2292,7 @@ export function createDistributedWorkflowDispatcher({
       estimatedDurationSeconds: estimatedDurationSeconds ?? Math.ceil((Number(node?.timeoutMs) || 30_000) / 1000),
       payloadBytes: payloadBytes ?? 0,
       allowDatabaseEdge: node?.placement?.allowDatabaseEdge === true,
+      originDeploymentId: String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim() || null,
     };
 
     if (typeof routeCompute === 'function') {
