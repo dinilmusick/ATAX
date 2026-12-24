@@ -911,8 +911,11 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
     nowMs: NOW + 5000,
   });
 
-  assert.equal(resumed.status, 'completed');
-  assert.deepEqual(localCalls, ['atax_step_b'], 'n1 must NOT re-execute on resume; only n2 runs');
+  assert.equal(resumed.executionMode, 'event_driven');
+  assert.equal(resumed.status, 'running');
+  assert.equal(resumed.completedNodeIds.includes('n1'), true);
+  assert.equal(resumed.pendingDispatchIds.length, 1, 'Only the unfinished n2 dispatch remains pending');
+  assert.deepEqual(localCalls, [], 'Resume must not execute workflow nodes in the MCP coordinator');
 });
 
 // ---------------------------------------------------------------------------
