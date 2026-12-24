@@ -121,7 +121,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
     } else if (kind === 'terra_burrow' || ep.startsWith('atax_terra_') || ep.startsWith('atax_compute_app_')) {
       targetClass = 'persistent_hosting';
     } else {
-      targetClass = 'cloud_remote';
+      targetClass = 'remote_device';
     }
   }
 
