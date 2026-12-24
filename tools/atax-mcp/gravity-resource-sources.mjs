@@ -747,7 +747,7 @@ export function createUnifiedComputePoolResourceSource({
         }));
       }
 
-      // 2. Peer ATAX / Cloudflare Worker deployments (explicitly bounded workloads only)
+      // 2. Registered ATAX deployment replicas. The originating deployment is filtered by the Gravity request; peer replicas are bounded cloud-remote workers.
       for (const dep of Array.isArray(deployments) ? deployments : []) {
         const depId = String(dep.workerId || dep.worker_id || dep.id || dep.scriptId || '').trim();
         if (!depId) continue;
@@ -786,7 +786,7 @@ export function createUnifiedComputePoolResourceSource({
                 edge: true,
                 persistence: 'persistent',
                 executionClass: 'persistent_hosting',
-                targetClass: dep.targetClass || 'atax_deployment',
+                targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               }
             : {
@@ -799,18 +799,18 @@ export function createUnifiedComputePoolResourceSource({
                 persistentHostingOnly: false,
                 boundedWorkflowOnly: true,
                 maxDurationSeconds: 25,
-                executionClass: 'cloudflare_worker',
-                targetClass: dep.targetClass || 'cloudflare_worker',
+                executionClass: 'cloud_remote',
+                targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               },
           preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.45,
-          tags: ['cloudflare_worker', 'bounded_compute'],
+          tags: ['atax_deployment', 'cloud_remote', 'bounded_compute'],
           metadata: {
             providerId: provider,
             workerId: depId,
             alias: String(dep.account || dep.alias || depId).toUpperCase(),
             appUrl: dep.appUrl || dep.endpointUrl || null,
-            targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloudflare_worker'),
+            targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloud_remote'),
           },
         }));
       }
@@ -1023,6 +1023,7 @@ function prepareUnifiedComputePoolContext({
       ...(req.gpuRequired === true ? { gpuRequired: true } : {}),
       ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
       ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
+      ...(req.originDeploymentId ? { originDeploymentId: String(req.originDeploymentId) } : {}),
       ...(req.heavyExecution === true ? { heavyExecution: true } : {}),
       ...(req.isWorkflowOrchestration === true ? { isWorkflowOrchestration: true } : {}),
       ...(req.lightweightOnly === true ? { lightweightOnly: true } : {}),

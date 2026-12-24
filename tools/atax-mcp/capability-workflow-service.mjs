@@ -1836,6 +1836,7 @@ export function createCapabilityWorkflowService({
       return admitWorkflowRun({
         db,
         principal,
+        env,
         workflowId,
         definition,
         inputs,
@@ -1928,7 +1929,7 @@ export function createCapabilityWorkflowService({
     if (_depth === 0 && !resumeRunId && executionMode !== 'sync') {
       const chunkRes = await tryExecuteFullRemoteChunk({
         workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
-        awaitCompletion, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
+        awaitCompletion, allowSingleRemoteChunk: false, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
       });
       if (chunkRes) return chunkRes;
     }
@@ -3637,6 +3638,7 @@ export function createCapabilityWorkflowService({
   async function admitWorkflowRun({
     db,
     principal,
+    env = {},
     workflowId = null,
     definition = null,
     inputs = {},
@@ -3760,10 +3762,22 @@ export function createCapabilityWorkflowService({
     };
     run.admittedAt = new Date(nowMs).toISOString();
 
+    const effectiveEnv = env && Object.keys(env).length > 0 ? env : (context?.env || {});
+    const originDeploymentId = String(
+      workflow?.originDeploymentId ||
+        workflow?.registeredFromDeploymentId ||
+        workflow?.metadata?.originDeploymentId ||
+        effectiveEnv?.ATAX_DEPLOYMENT_ID ||
+        ''
+    ).trim() || null;
+    const workflowWithOrigin = originDeploymentId && !workflow?.originDeploymentId
+      ? { ...workflow, originDeploymentId }
+      : workflow;
+
     const activeDispatcher =
       context.dispatcher ||
       dispatcher ||
-      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore });
+      createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore, env: effectiveEnv });
 
     // Persist durable run record in workflow store before acknowledging
     await store.recordRun(db, run);
@@ -3772,7 +3786,7 @@ export function createCapabilityWorkflowService({
       await activeDispatcher.admitAndDecomposeRun({
         db,
         principal,
-        workflow,
+        workflow: workflowWithOrigin,
         run,
         inputs: run.inputsSnapshot,
         confirmed,
@@ -3902,20 +3916,16 @@ export function createCapabilityWorkflowService({
   }
 
   /**
-   * Resumes a workflow run after a coordinator restart by reconciling durable
-   * dispatch records and hydrating already-completed node outputs without
-   * re-executing completed nodes.
+   * Resumes a workflow run by reconciling durable dispatch state only.
+   * Workload execution remains with external workers and outbox consumers.
    */
   async function resumeWorkflowRun({
     db,
     principal,
-    env = {},
-    fetcher = globalThis.fetch,
     workflowId,
     runId,
     inputs = {},
     confirmed = false,
-    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
     nowMs = Date.now(),
     context = {},
   }) {
@@ -3923,38 +3933,100 @@ export function createCapabilityWorkflowService({
     if (!workflowId || !runId) throw new Error('workflowId and runId are required to resume a workflow run.');
 
     const activeDispatcher = context.dispatcher || dispatcher || null;
-    const prehydratedOutputs = new Map();
-
-    if (activeDispatcher?.dispatchStore) {
-      await activeDispatcher.dispatchStore.reconcileExpiredLeases(db, { runId, nowMs });
-      const dispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
-        ownerId: principal.id,
-        runId,
-      });
-      for (const d of dispatches) {
-        if (d.status === 'succeeded' && isObj(d.receipt)) {
-          const val = isObj(d.receipt.output) && Object.prototype.hasOwnProperty.call(d.receipt.output, 'value')
-            ? d.receipt.output.value
-            : d.receipt.output;
-          prehydratedOutputs.set(d.nodeId, val);
-        }
-      }
+    if (!activeDispatcher?.dispatchStore) {
+      const err = new Error('EVENT_DRIVEN_RESUME_UNAVAILABLE: Durable dispatch storage is required to resume a workflow run.');
+      err.code = 'EVENT_DRIVEN_RESUME_UNAVAILABLE';
+      throw err;
     }
 
-    return executeWorkflow({
-      db,
-      principal,
-      env,
-      fetcher,
-      workflowId,
-      inputs,
-      confirmed,
-      timeoutMs,
-      nowMs,
-      context,
-      resumeRunId: runId,
-      prehydratedOutputs,
+    const expiredDispatches = await activeDispatcher.dispatchStore.reconcileExpiredLeases(db, { runId, nowMs });
+    const dispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId,
     });
+    const workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!workflow) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const runHistory = await store.listRuns(db, { ownerId: principal.id, workflowId, limit: 100, nowMs });
+    const run = runHistory.find((item) => (item.id || item.runId || item.run_id) === runId) || {
+      id: runId,
+      workflowId,
+      workflowRevision: workflow.revision,
+      definitionSnapshot: workflow.definition,
+      ownerId: principal.id,
+      status: 'running',
+      inputsSnapshot: inputs,
+      correlationId: runId,
+    };
+
+    // A receipt can be durable while its downstream-unlock transaction was
+    // interrupted. Reconcile every already-succeeded receipt again; dispatcher
+    // reconciliation is idempotent and only creates still-missing ready dispatches.
+    for (const completedDispatch of dispatches.filter((d) => d.status === 'succeeded' && isObj(d.receipt))) {
+      const workerId = completedDispatch.workerId || completedDispatch.targetWorkerId;
+      if (!workerId) continue;
+      await reconcileWorkflowDispatchReceipt({
+        db,
+        principal,
+        workflowId,
+        runId,
+        workerId,
+        dispatchId: completedDispatch.dispatchId,
+        fencingToken: completedDispatch.fencingToken,
+        receipt: completedDispatch.receipt,
+        inputs: isObj(run.inputsSnapshot) ? run.inputsSnapshot : inputs,
+        confirmed,
+        nowMs,
+        context: { ...context, dispatcher: activeDispatcher },
+      });
+    }
+
+    const refreshedDispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId,
+    });
+    dispatches.splice(0, dispatches.length, ...refreshedDispatches);
+
+    const completedNodeIds = dispatches.filter((d) => d.status === 'succeeded').map((d) => d.nodeId);
+    const pendingDispatchIds = dispatches.filter((d) => d.status === 'pending').map((d) => d.dispatchId);
+    const activeDispatchIds = dispatches.filter((d) => d.status === 'accepted' || d.status === 'running').map((d) => d.dispatchId);
+    const expiredDispatchIds = (Array.isArray(expiredDispatches) ? expiredDispatches : []).map((d) => d.dispatchId);
+    const hasActiveDispatch = dispatches.some((d) => ['pending', 'accepted', 'running'].includes(d.status));
+    const allSucceeded = dispatches.length > 0 && dispatches.every((d) => d.status === 'succeeded');
+    const hasTerminalFailure = dispatches.some((d) => ['failed', 'timed_out', 'cancelled', 'rejected'].includes(d.status));
+    const status = run.status === 'completed' || allSucceeded
+      ? 'completed'
+      : hasActiveDispatch
+        ? 'running'
+        : expiredDispatchIds.length > 0
+          ? 'needs_reconciliation'
+          : run.status === 'failed' || hasTerminalFailure
+            ? 'failed'
+            : 'running';
+
+    return {
+      resumed: true,
+      executionMode: 'event_driven',
+      workflowId,
+      runId,
+      status,
+      completedNodeIds,
+      pendingDispatchIds,
+      activeDispatchIds,
+      expiredDispatchIds,
+      requiresReconciliation: expiredDispatchIds.length > 0,
+      dispatches: dispatches.map((d) => ({
+        dispatchId: d.dispatchId,
+        nodeId: d.nodeId,
+        status: d.status,
+        targetClass: d.targetClass,
+        selectedProvider: d.selectedProvider || null,
+      })),
+      message: 'The existing durable dispatch graph remains authoritative. Resume does not execute workflow nodes in the MCP Worker; external workers and outbox consumers continue processing persisted dispatches.',
+    };
   }
 
   async function cancelWorkflowRun({ db, principal, runId, reason = 'cancelled_by_user', context = {} }) {
@@ -4073,7 +4145,11 @@ export function createCapabilityWorkflowService({
 
   async function rerunWorkflow(params) {
     if (!params.workflowId) throw new Error('workflowId is required to rerun a workflow.');
-    return executeWorkflow(params);
+    return executeWorkflow({
+      ...params,
+      executionMode: 'event_driven',
+      awaitCompletion: false,
+    });
   }
 
   async function getCheckpoint({ db, principal, workflowId, runId, nodeId, phase, nowMs = Date.now() }) {

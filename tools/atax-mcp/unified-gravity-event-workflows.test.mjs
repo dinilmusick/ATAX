@@ -276,6 +276,42 @@ test('3. Codespaces is categorically forbidden at the final Gravity eligibility 
 // ---------------------------------------------------------------------------
 // 4. Repository-hosted CI exclusion for general Techne compute
 // ---------------------------------------------------------------------------
+test('Only the workflow-origin ATAX deployment is excluded; peer deployments are eligible cloud-remote workers', async () => {
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ targetClass: 'cloudflare_worker' }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ targetClass: 'atax_deployment' }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+  assert.equal(
+    mapGravityResourceToTargetClass({ provider: 'cloudflare_workers', targetClass: 'cloud_remote' }),
+    'cloud_remote',
+    'A peer ATAX Cloudflare deployment is a valid distributed workflow execution target'
+  );
+
+  const deployments = [
+    { id: 'origin-deployment', workerId: 'origin-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://origin.example.workers.dev' },
+    { id: 'peer-deployment', workerId: 'peer-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://peer.example.workers.dev' },
+  ];
+  const peerDecision = await routeTechneWorkflowNodeViaGravity(
+    { accounts: [], localWorkers: [], deployments },
+    { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
+    NOW
+  );
+  assert.equal(peerDecision.ok, true);
+  assert.equal(peerDecision.selected.workerId, 'peer-deployment');
+
+  const originOnlyDecision = await routeTechneWorkflowNodeViaGravity(
+    { accounts: [], localWorkers: [], deployments: [deployments[0]] },
+    { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
+    NOW
+  );
+  assert.equal(originOnlyDecision.ok, false, 'The deployment that registered the workflow must not execute its own workload');
+  assert.equal(originOnlyDecision.selected, null);
+});
+
 test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
   const repoCiOnlyPool = {
     accounts: [
@@ -372,8 +408,8 @@ test('7. Durable workflow admission persists run, snapshot, dispatches, and comp
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
         { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
       ],
       edges: [
@@ -403,7 +439,7 @@ test('7. Durable workflow admission persists run, snapshot, dispatches, and comp
     runId: ack.runId,
   });
   assert.equal(persistedDispatches.length, 2);
-  assert.equal(persistedDispatches[0].selectedProvider, 'atax_remote');
+  assert.equal(persistedDispatches.some((d) => d.selectedProvider === 'atax_remote'), true);
 
   // Verify compact outbox events (no full workflow definitions!)
   const outbox = await dispatchStore.listOutboxEventsForRun(null, {
@@ -462,7 +498,7 @@ test('9. Concurrent competing consumers (Worker replicas / Remote workers) conte
       attempt: 1,
       idempotencyKey: 'r_race:n1:1',
       logicalKey: 'r_race:n1',
-      targetClass: 'cloudflare_worker',
+      targetClass: 'remote_device',
       targetWorkerId: null,
       status: 'pending',
       fencingToken: 1,
@@ -472,9 +508,9 @@ test('9. Concurrent competing consumers (Worker replicas / Remote workers) conte
   );
 
   const [c1, c2, c3] = await Promise.all([
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-a', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-b', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-c', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-a', targetClasses: ['remote_device'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-b', targetClasses: ['remote_device'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-c', targetClasses: ['remote_device'], nowMs: NOW }),
   ]);
 
   const winners = [c1, c2, c3].filter(Boolean);
@@ -679,8 +715,8 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
         { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
       ],
       edges: [
@@ -692,8 +728,13 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     nowMs: NOW,
   });
 
-  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
-  const c2 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+  const rootDispatches = await dispatchStore.listDispatchesForRun(null, { ownerId: principal.id, runId: ack.runId });
+  const n1Pending = rootDispatches.find((d) => d.nodeId === 'n1');
+  const n2Pending = rootDispatches.find((d) => d.nodeId === 'n2');
+  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: n1Pending.targetWorkerId, dispatchId: n1Pending.dispatchId, nowMs: NOW });
+  const c2 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: n2Pending.targetWorkerId, dispatchId: n2Pending.dispatchId, nowMs: NOW });
+  const workerId1 = c1.targetWorkerId;
+  const workerId2 = c2.targetWorkerId;
 
   // Complete only n1 -> n3 MUST remain locked
   const r1 = await service.reconcileWorkflowDispatchReceipt({
@@ -701,7 +742,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     workflowId: ack.workflowId,
     runId: ack.runId,
-    workerId: 'remote-linux-01',
+    workerId: workerId1,
     dispatchId: c1.dispatchId,
     fencingToken: c1.fencingToken,
     receipt: createExecutionReceipt({
@@ -709,7 +750,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: c1.nodeId,
-      workerId: 'remote-linux-01',
+      workerId: workerId1,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c1.fencingToken,
@@ -726,7 +767,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     workflowId: ack.workflowId,
     runId: ack.runId,
-    workerId: 'remote-linux-01',
+    workerId: workerId2,
     dispatchId: c2.dispatchId,
     fencingToken: c2.fencingToken,
     receipt: createExecutionReceipt({
@@ -734,7 +775,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: c2.nodeId,
-      workerId: 'remote-linux-01',
+      workerId: workerId2,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c2.fencingToken,
@@ -764,7 +805,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: 'n3',
-      workerId: 'remote-linux-01',
+      workerId: workerId1,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c3.fencingToken,
@@ -874,8 +915,8 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
       outputNodeId: 'n2',
@@ -885,7 +926,11 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
 
   // Complete n1 before simulated coordinator crash/restart
   const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
-  await dispatchStore.completeDispatch(null, {
+  await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
     workerId: 'remote-linux-01',
     dispatchId: c1.dispatchId,
     fencingToken: c1.fencingToken,
@@ -900,6 +945,7 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
       fenceToken: c1.fencingToken,
       output: { fromN1: 'cached' },
     }),
+    nowMs: NOW + 1000,
   });
 
   // Simulate fresh coordinator calling resumeWorkflowRun
@@ -911,8 +957,11 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
     nowMs: NOW + 5000,
   });
 
-  assert.equal(resumed.status, 'completed');
-  assert.deepEqual(localCalls, ['atax_step_b'], 'n1 must NOT re-execute on resume; only n2 runs');
+  assert.equal(resumed.executionMode, 'event_driven');
+  assert.equal(resumed.status, 'running');
+  assert.equal(resumed.completedNodeIds.includes('n1'), true);
+  assert.equal(resumed.pendingDispatchIds.length, 1, 'Only the unfinished n2 dispatch remains pending');
+  assert.deepEqual(localCalls, [], 'Resume must not execute workflow nodes in the MCP coordinator');
 });
 
 // ---------------------------------------------------------------------------
@@ -930,8 +979,8 @@ test('16. Cancellation marks dispatches cancelled and non-retryable failure prev
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
     },
@@ -948,8 +997,8 @@ test('16. Cancellation marks dispatches cancelled and non-retryable failure prev
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
     },
@@ -1085,7 +1134,7 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
   const drain = await dispatcher.drainPendingOutboxDispatches({
     db: null,
     consumerId: 'atax-worker-cron-consumer',
-    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    targetClasses: ['non_repo_ci', 'cloud_sandbox'],
     limit: 5,
     nowMs: NOW,
   });
@@ -1105,9 +1154,185 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
   const drain2 = await dispatcher.drainPendingOutboxDispatches({
     db: null,
     consumerId: 'atax-worker-cron-consumer',
-    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    targetClasses: ['non_repo_ci', 'cloud_sandbox'],
     limit: 5,
     nowMs: NOW + 1000,
   });
   assert.equal(drain2.polled, 0);
+});
+
+test('E2E peer deployment execution: origin excludes itself (409 guard), outbox drains via HMAC-signed HTTP push to peer deployment, and receipt reconciles', async () => {
+  const { createHandler } = await import('./worker.mjs');
+  const { createWorkingBrain, resetBrainState } = await import('./brain-store.mjs');
+  const { createSessionBindingRpcHandler } = await import('./test-session-bootstrap.mjs');
+
+  resetBrainState('all');
+  const sharedSecret = 'test-shared-supabase-secret-for-peer-hmac-0123456789';
+  const originDeploymentId = 'worker-origin-a';
+  const peerDeploymentId = 'worker-peer-b';
+  const sessionId = 'e2e-peer-session-1';
+  const wb = createWorkingBrain({ name: 'E2E Peer Brain', description: 'Peer execution E2E test' }).workingBrain;
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const db = {
+    async rpc(name, args) {
+      const sr = handleSessionRpc(name, args);
+      if (sr !== undefined) return sr;
+      return null;
+    },
+  };
+
+  const baseEnv = {
+    ATAX_SUPABASE_SECRET_KEY: sharedSecret,
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-e2e',
+    __ledgerDb: db,
+  };
+  const originEnv = { ...baseEnv, ATAX_DEPLOYMENT_ID: originDeploymentId };
+  const peerEnv = { ...baseEnv, ATAX_DEPLOYMENT_ID: peerDeploymentId };
+
+  const originHandler = createHandler(fetch, async (e) => ({ ...originEnv, ...e }));
+  const peerHandler = createHandler(fetch, async (e) => ({ ...peerEnv, ...e }));
+
+  const { routeRpc } = await import('./worker.mjs');
+  const bindRes = await routeRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'bind-e2e-wb',
+      method: 'tools/call',
+      params: {
+        name: 'atax_workflow',
+        arguments: { operation: 'session.brain.select', input: { working_brain_id: wb.id } },
+      },
+    },
+    { id: 'owner-e2e', ownerSubject: 'owner-e2e', authMethod: 'jwt', scopes: new Set(['atax:admin', 'atax:read', 'atax:write']) },
+    originEnv,
+    fetch,
+    null,
+    { sessionId },
+  );
+  assert.equal(bindRes?.result?.isError, undefined, JSON.stringify(bindRes));
+
+  const dispatchStore = createWorkflowDispatchStore();
+  const peerPushCalls = [];
+  const peerFetcher = async (url, init) => {
+    peerPushCalls.push({ url: String(url), headers: init?.headers || {} });
+    assert.equal(String(url), 'https://peer-b.workers.dev/api/remote/dispatches/execute');
+    return peerHandler(
+      new Request(String(url), {
+        method: init?.method || 'POST',
+        headers: {
+          ...(init?.headers || {}),
+          'mcp-session-id': sessionId,
+        },
+        body: init?.body,
+      }),
+      peerEnv,
+    );
+  };
+
+  const nowIso = new Date().toISOString();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    env: originEnv,
+    fetcher: peerFetcher,
+    listDeployments: async () => [
+      {
+        worker_id: originDeploymentId,
+        app_url: 'https://origin-a.workers.dev',
+        status: 'active',
+        provider: 'cloudflare_workers',
+        last_heartbeat_at: nowIso,
+      },
+      {
+        worker_id: peerDeploymentId,
+        app_url: 'https://peer-b.workers.dev',
+        status: 'active',
+        provider: 'cloudflare_workers',
+        last_heartbeat_at: nowIso,
+      },
+    ],
+  });
+
+  const resolved = await dispatcher.resolveTargets({ originDeploymentId });
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].workerId, peerDeploymentId);
+  assert.equal(resolved[0].targetClass, 'cloud_remote');
+  assert.equal(resolved[0].appUrl, 'https://peer-b.workers.dev');
+
+  const workflow = {
+    id: 'wf_e2e_peer_1',
+    revision: 1,
+    ownerId: 'owner-e2e',
+    originDeploymentId,
+    definition: {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: 'step_intro',
+          kind: 'capability_endpoint',
+          capabilityCategory: 'stock',
+          capabilityId: 'atax-brains',
+          endpointId: 'atax_brain_working_list',
+          input: {},
+          placement: { targetClass: 'cloud_remote' },
+        },
+      ],
+      edges: [],
+      outputNodeId: 'step_intro',
+    },
+  };
+  const run = {
+    id: 'run_e2e_peer_1',
+    workflowId: workflow.id,
+    workflowRevision: 1,
+    definitionSnapshot: workflow.definition,
+    ownerId: 'owner-e2e',
+    status: 'admitted',
+  };
+
+  const admitted = await dispatcher.admitAndDecomposeRun({
+    db: null,
+    principal: { id: 'owner-e2e' },
+    workflow,
+    run,
+    inputs: {},
+  });
+  assert.equal(admitted.dispatches.length, 1);
+  const envelope = admitted.dispatches[0].envelope;
+  assert.equal(envelope.policy.originDeploymentId, originDeploymentId);
+
+  // Defense-in-depth: sending this envelope to Origin Worker A MUST be rejected with 409
+  const selfExecRes = await originHandler(
+    new Request('https://origin-a.workers.dev/api/remote/dispatches/execute', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-atax-origin-deployment-id': originDeploymentId,
+      },
+      body: JSON.stringify(envelope),
+    }),
+    { ...originEnv, ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true' },
+  );
+  assert.equal(selfExecRes.status, 409);
+  const selfExecJson = await selfExecRes.json();
+  assert.equal(selfExecJson.code, 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN');
+
+  // Outbox drain on Origin Worker A pushes to Peer Worker B with HMAC signature, executes, and reconciles!
+  let reconciledReceipt = null;
+  const drainRes = await dispatcher.drainPendingOutboxDispatches({
+    db: null,
+    consumerId: originDeploymentId,
+    env: originEnv,
+    onReceipt: async ({ receipt }) => {
+      reconciledReceipt = receipt;
+    },
+  });
+  assert.equal(drainRes.processedCount, 1);
+  assert.equal(drainRes.failedCount, 0);
+  assert.equal(peerPushCalls.length, 1);
+  assert.ok(peerPushCalls[0].headers['x-atax-peer-signature'], 'Peer push must include HMAC signature');
+  assert.equal(peerPushCalls[0].headers['x-atax-origin-deployment-id'], originDeploymentId);
+  assert.ok(reconciledReceipt, 'Peer execution must return a valid receipt');
+  assert.equal(reconciledReceipt.status, 'succeeded', JSON.stringify(reconciledReceipt));
+  assert.equal(reconciledReceipt.workerId, peerDeploymentId);
+  assert.ok(Array.isArray(reconciledReceipt.output?.value?.workingBrains), JSON.stringify(reconciledReceipt.output));
 });

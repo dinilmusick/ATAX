@@ -280,7 +280,13 @@ export function createDashboardWorker(
       if (sbUrl && sbKey) {
         try {
           const dispMod = (await import('./tools/atax-mcp/distributed-workflow-dispatcher.mjs')) as Record<string, any>;
-          const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env: mergedEnv });
+          const cronEnv = {
+            ...mergedEnv,
+            ...(mergedEnv.ATAX_DEPLOYMENT_ID || workerState?.workerId
+              ? { ATAX_DEPLOYMENT_ID: String(mergedEnv.ATAX_DEPLOYMENT_ID || workerState?.workerId) }
+              : {}),
+          };
+          const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env: cronEnv });
           const rpcDb = {
             async rpc(fnName: string, params: Record<string, unknown> = {}) {
               const r = await fetch(`${sbUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`, {
@@ -304,10 +310,10 @@ export function createDashboardWorker(
           await dispatcher.drainPendingOutboxDispatches({
             db: rpcDb,
             consumerId: workerState?.workerId || 'atax-worker-cron-consumer',
-            targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+            targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
             limit: 5,
             leaseSeconds: 60,
-            env: mergedEnv,
+            env: cronEnv,
           });
         } catch {
           // Non-fatal: pending outbox events remain durable in Supabase for the next consumer tick.
@@ -403,8 +409,17 @@ export function createDashboardWorker(
           await hydrateBrainStateFromSupabase(typedEnv);
         }
         const beforeUpdatedAt = getBrainStateUpdatedAt();
+        if (
+          !workerState?.workerId &&
+          String(env.APP_URL || '').trim() &&
+          (url.pathname === '/mcp' || url.pathname === '/api/remote/dispatches/execute' || url.pathname === '/api/local-workers/dispatches/execute')
+        ) {
+          await ensureWorkerRegistered(env, requestCfColo).catch(() => undefined);
+        }
+        const resolvedDeploymentId = String(env.ATAX_DEPLOYMENT_ID || workerState?.workerId || '').trim();
         const mcpEnv = {
           ...env,
+          ...(resolvedDeploymentId ? { ATAX_DEPLOYMENT_ID: resolvedDeploymentId } : {}),
           __isSettingsSessionAuthenticated: () =>
             settingsFactory(env as Record<string, string | undefined>).authenticated(request),
           __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>

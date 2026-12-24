@@ -2,11 +2,9 @@ function isObj(v) { return Boolean(v && typeof v === 'object' && !Array.isArray(
 
 export const CANONICAL_CHUNK_TARGET_CLASSES = new Set([
   'remote_device',
-  'atax_deployment',
   'cloud_remote',
   'non_repo_ci',
   'cloud_sandbox',
-  'cloudflare_worker',
   'persistent_hosting',
 ]);
 
@@ -15,7 +13,6 @@ const TARGET_CLASS_ALIASES = Object.freeze({
   local_worker: 'remote_device',
   local_daemon: 'remote_device',
   atax_remote: 'remote_device',
-  atax_deployment: 'atax_deployment',
   cloud_remote: 'cloud_remote',
   cloud_compute: 'cloud_remote',
   cloud_worker: 'cloud_remote',
@@ -25,9 +22,6 @@ const TARGET_CLASS_ALIASES = Object.freeze({
   ci: 'non_repo_ci',
   cloud_sandbox: 'cloud_sandbox',
   sandbox: 'cloud_sandbox',
-  cloudflare_worker: 'cloudflare_worker',
-  serverless: 'cloudflare_worker',
-  control_plane: 'cloudflare_worker',
   persistent_hosting: 'persistent_hosting',
 });
 
@@ -99,7 +93,7 @@ export function isRepoOrBurrowNode(node) {
   return REPO_OR_BURROW_PREFIXES.some((prefix) => ep.startsWith(prefix));
 }
 
-export function classifyNodeComputeDestination(node, planNode = null) {
+export function classifyNodeComputeDestination(node, planNode = null, { externalOnly = false } = {}) {
   const kind = String(node?.kind || node?.type || 'capability_endpoint').toLowerCase();
   const isPureGlue = PURE_IN_CHUNK_NODE_KINDS.has(kind);
   const inp = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
@@ -107,6 +101,26 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const workerId = extractNodeTargetWorkerId(node);
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
   const forbidCi = isRepoOrBurrowNode(node);
+  const requestedTargetClass = String(node?.placement?.targetClass || planNode?.targetClass || '').trim().toLowerCase();
+  if (!externalOnly && String(node?.placement?.mode || '').trim().toLowerCase() === 'local_only') {
+    return {
+      targetClass: 'local_only',
+      providerHint,
+      workerId,
+      destinationKey: `local_only:${node.id}`,
+      isPureGlue: false,
+      localOnly: true,
+    };
+  }
+  const requestedProvider = String(providerHint || '').trim().toLowerCase();
+  if (
+    ['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass) ||
+    ['cloudflare_workers', 'atax_deployment'].includes(requestedProvider)
+  ) {
+    const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only.');
+    err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
+    throw err;
+  }
 
   let targetClass = normalizeChunkTargetClass(node?.placement?.targetClass)
     || normalizeChunkTargetClass(planNode?.targetClass);
@@ -121,13 +135,13 @@ export function classifyNodeComputeDestination(node, planNode = null) {
     } else if (kind === 'terra_burrow' || ep.startsWith('atax_terra_') || ep.startsWith('atax_compute_app_')) {
       targetClass = 'persistent_hosting';
     } else {
-      targetClass = 'cloudflare_worker';
+      targetClass = 'remote_device';
     }
   }
 
   // Repos & burrows must never be routed to CI unless explicitly overridden via placement.targetClass
   if (forbidCi && targetClass === 'non_repo_ci' && !node?.placement?.targetClass) {
-    targetClass = workerId ? 'remote_device' : 'cloudflare_worker';
+    targetClass = 'remote_device';
   }
 
   const destinationKey = targetClass === 'remote_device'
@@ -189,7 +203,7 @@ function defaultProviderForTargetClass(targetClass) {
   return 'cloudflare';
 }
 
-export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, resolveGravityProfile, minChunkSize = 2 }) {
+export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, resolveGravityProfile, minChunkSize = 2, externalOnly = false }) {
   const nodes = Array.isArray(definitionSnapshot?.nodes) ? definitionSnapshot.nodes : [];
   const edges = Array.isArray(definitionSnapshot?.edges) ? definitionSnapshot.edges : [];
   const readyNodes = Array.isArray(decomposition?.readyNodes) ? decomposition.readyNodes : [];
@@ -199,18 +213,16 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const planById = new Map(plannedNodes.map((p) => [p.nodeId, p]));
-  const destById = new Map(nodes.map((n) => [n.id, classifyNodeComputeDestination(n, planById.get(n.id))]));
+  const destById = new Map(nodes.map((n) => [n.id, classifyNodeComputeDestination(n, planById.get(n.id), { externalOnly })]));
   const completedSet = new Set(Array.isArray(decomposition?.completedNodeIds) ? decomposition.completedNodeIds : []);
   const pendingSet = new Set(plannedNodes.filter((p) => p.state === 'in_progress' || p.state === 'pending' || p.state === 'dispatched').map((p) => p.nodeId));
 
   const destinations = [];
   const seenDest = new Set();
-  const coalesceControlPlane = Boolean(policy?.coalesceControlPlane);
   for (const r of readyNodes) {
     const d = destById.get(r.nodeId);
-    if (!d || d.isPureGlue) continue;
+    if (!d || d.isPureGlue || d.localOnly) continue;
     const rawNode = nodeById.get(r.nodeId);
-    if (d.targetClass === 'cloudflare_worker' && !coalesceControlPlane && !rawNode?.placement?.coalesce) continue;
     if (!seenDest.has(d.destinationKey)) {
       seenDest.add(d.destinationKey);
       destinations.push(d);
@@ -226,7 +238,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
     for (const r of readyNodes) {
       if (assigned.has(r.nodeId)) continue;
       const d = destById.get(r.nodeId);
-      if (d && !d.isPureGlue && d.destinationKey === dest.destinationKey) {
+      if (d && !d.isPureGlue && !d.localOnly && d.destinationKey === dest.destinationKey) {
         chunkSet.add(r.nodeId);
         order.push(r.nodeId);
       }
@@ -239,7 +251,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
         if (chunkSet.has(nid) || assigned.has(nid) || completedSet.has(nid) || pendingSet.has(nid)) continue;
         const d = destById.get(nid);
         if (!d) continue;
-        const sameDest = !d.isPureGlue && d.destinationKey === dest.destinationKey;
+        const sameDest = !d.isPureGlue && !d.localOnly && d.destinationKey === dest.destinationKey;
         if (!sameDest && !d.isPureGlue) continue;
         const deps = Array.isArray(p.dependencies) ? p.dependencies : (Array.isArray(p.dependsOn) ? p.dependsOn : []);
         if (deps.length > 0 && deps.every((dep) => completedSet.has(dep) || chunkSet.has(dep)) && deps.some((dep) => chunkSet.has(dep))) {
@@ -285,6 +297,9 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
   const targetClass = normalizeChunkTargetClass(chunk.targetClass) || 'remote_device';
   const dispatchId = createDispatchId();
   const childFmrl = rootFmrl ? spawnChildEnvelope(rootFmrl, { subtaskKey: `${workflow.id}:${chunk.chunkId}`, childRunId: `${run.id}:${chunk.chunkId}` }) : { ok: false, envelope: null };
+  const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || '').trim() || null;
+  const targetAppUrl = String(sRes?.appUrl || sRes?.metadata?.appUrl || sRes?.endpointIdentity || '').trim();
+  const safeTargetAppUrl = targetAppUrl.startsWith('http://') || targetAppUrl.startsWith('https://') ? targetAppUrl : null;
   const gravityMeta = {
     profileId: gravityDecision?.profileId || chunk.gravityProfile,
     provider: sRes?.provider || chunk.providerHint || defaultProviderForTargetClass(targetClass),
@@ -292,6 +307,8 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     resourceId: sRes?.resourceId || sRes?.id || chunk.workerId || chunk.destinationKey || targetClass,
     targetClass,
     decisionId: gravityDecision?.decisionId || null,
+    ...(safeTargetAppUrl ? { targetAppUrl: safeTargetAppUrl } : {}),
+    ...(originDeploymentId ? { originDeploymentId } : {}),
   };
   const resolvedWorkerId = chunk.workerId || sRes?.workerId || gravityMeta.resourceId || `${targetClass}:pool`;
   const targetSpec = { class: targetClass, workerId: resolvedWorkerId };
@@ -302,7 +319,7 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     target: targetSpec, attempt: 1, fenceToken: 1, timeoutMs: chunk.timeoutMs,
     inputs: { operation: 'workflow.chunk', chunkId: chunk.chunkId, targetClass, destinationKey: chunk.destinationKey || null, workerId: chunk.workerId || null, nodeOrder: chunk.nodeOrder, nodes: chunk.nodes, edges: chunk.edges, workflowInputs: isObj(inputs) ? inputs : {} },
     nodeSpec: { kind: 'workflow_chunk', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_workflow_chunk_execute', label: `${targetClass} Chunk (${chunk.nodeOrder.length} nodes -> ${chunk.workerId || chunk.providerHint || 'gravity-pool'})`, timeoutMs: chunk.timeoutMs },
-    policy: { confirmationSatisfied: chunk.confirmationSatisfied, maxAttempts: chunk.maxAttempts, leaseSeconds: chunk.leaseSeconds },
+    policy: { confirmationSatisfied: chunk.confirmationSatisfied, maxAttempts: chunk.maxAttempts, leaseSeconds: chunk.leaseSeconds, ...(originDeploymentId ? { originDeploymentId } : {}) },
     fmrl: childFmrl.ok ? childFmrl.envelope : null, gravity: gravityMeta, ownerSubject: principal.id, nowMs,
   });
   const envCheck = validateExecutionEnvelope(envelope, { parentFmrl: rootFmrl, ownerSubject: principal.id });
@@ -326,7 +343,7 @@ const SUBREQUEST_SAFE_POLL_BACKOFF_MS = [400, 600, 900, 1200, 1600, 2000, 2500, 
 
 export async function tryExecuteFullRemoteChunk({
   workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
-  awaitCompletion, db, principal, entityKind, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore,
+  awaitCompletion, allowSingleRemoteChunk = true, db, principal, entityKind, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore,
 }) {
   const nodes = Array.isArray(workflow?.definition?.nodes) ? workflow.definition.nodes : [];
   if (nodes.length < 2) return null;
@@ -353,18 +370,18 @@ export async function tryExecuteFullRemoteChunk({
   );
   const distinctTargets = new Set(
     nodes
-      .map((n) => classifyNodeComputeDestination(n))
-      .filter((d) => !d.isPureGlue)
+       .map((n) => classifyNodeComputeDestination(n))
+      .filter((d) => !d.isPureGlue && !d.localOnly)
       .map((d) => d.targetClass)
   );
-  const isHeavyOrHeterogeneous = isLiveDistributedRuntime && (
+  const hasLocalOnlyNodes = probe.unchunkedReadyNodes.some((node) => String(node?.placement?.mode || '').trim().toLowerCase() === 'local_only');
+  const isHeavyOrHeterogeneous = isLiveDistributedRuntime && !hasLocalOnlyNodes && (
     probe.chunks.length > 1 ||
-    (probe.chunks.length === 1 && !isSingleRemoteChunk) ||
     distinctTargets.size >= 2 ||
     nodes.length >= 5
   );
 
-  if (!isSingleRemoteChunk && !isHeavyOrHeterogeneous) {
+  if ((isSingleRemoteChunk && !allowSingleRemoteChunk) || (!isSingleRemoteChunk && !isHeavyOrHeterogeneous)) {
     return null;
   }
 

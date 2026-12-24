@@ -23,6 +23,7 @@ import {
 } from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
 import { normalizeRemoteWorkerDescriptor } from '../../shared/remote-workflow-protocol.mjs';
+import { createExecutionReceipt } from '../../shared/distributed-workflow-contract.mjs';
 import {
   extractVaultBindingsFromAppRow,
   isForbiddenAppEnvKey,
@@ -61,6 +62,23 @@ async function sha256Hex(text) {
   const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
   const digest = new Uint8Array(await subtle.digest('SHA-256', encoder.encode(text)));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyPeerDispatchSignature(req, rawBody, env) {
+  const sigHeader = String(req.headers.get('x-atax-peer-signature') || '').trim();
+  const secret = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sigHeader || !secret) return false;
+  const match = /^t=(\d+),v1=([0-9a-f]{64})$/i.exec(sigHeader);
+  if (!match) return false;
+  const ts = Number(match[1]);
+  const providedHex = match[2].toLowerCase();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) return false;
+  const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
+  const key = await subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const expectedBuf = await subtle.sign('HMAC', key, encoder.encode(`${ts}.${rawBody}`));
+  const expectedHex = Array.from(new Uint8Array(expectedBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+  return timingSafeEqualHex(providedHex, expectedHex);
 }
 
 function bytesToBase64(uint8) {
@@ -1329,6 +1347,216 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         status: proxied.status,
         headers: respHeaders,
       });
+    }
+
+    // Peer ATAX deployment workflow-chunk/node execution endpoint (/api/remote/dispatches/execute)
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/dispatches/execute') {
+      const rawBody = await req.text();
+      if (encoder.encode(rawBody).byteLength > MAX_BODY_BYTES) {
+        return json({ error: 'Payload too large' }, 413);
+      }
+      const peerSigOk = await verifyPeerDispatchSignature(req, rawBody, env).catch(() => false);
+      const authResult = peerSigOk
+        ? { ok: true, boundWorkerId: null, peerSigned: true }
+        : await authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store);
+      if (!authResult.ok) {
+        return json({ error: 'Unauthorized peer dispatch execution request' }, 401);
+      }
+      let envelope;
+      try {
+        envelope = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        return json({ error: 'Invalid JSON body' }, 400);
+      }
+      if (!envelope || typeof envelope !== 'object') {
+        return json({ error: 'Execution envelope object is required' }, 400);
+      }
+
+      const selfDeploymentId = String(env?.ATAX_DEPLOYMENT_ID || env?.__workerDeploymentId || '').trim();
+      const originDeploymentId = String(
+        envelope?.originDeploymentId ||
+          envelope?.policy?.originDeploymentId ||
+          envelope?.gravity?.originDeploymentId ||
+          req.headers.get('x-atax-origin-deployment-id') ||
+          ''
+      ).trim();
+
+      if (selfDeploymentId && originDeploymentId && selfDeploymentId === originDeploymentId) {
+        return json(
+          {
+            ok: false,
+            code: 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN',
+            error: 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN: Originating deployment cannot execute its own workflow workload.',
+            originDeploymentId,
+            selfDeploymentId,
+          },
+          409
+        );
+      }
+
+      const workflowService = env?.__workflowService || null;
+      if (!workflowService || typeof workflowService.executeWorkflow !== 'function') {
+        return json({ error: 'Peer workflow execution service unavailable' }, 503);
+      }
+
+      const startedAt = new Date().toISOString();
+      const dispatchDb = env?.__ledgerDb || null;
+      const peerWorkerId = selfDeploymentId || String(envelope?.target?.workerId || 'peer-deployment').trim();
+      const authedPrincipal = !peerSigOk && typeof authenticate === 'function'
+        ? await authenticate(req, env, fetcher, jwksCache).catch(() => null)
+        : null;
+      const principal = authedPrincipal || {
+        id: String(envelope.ownerSubject || env?.MCP_ATAX_OWNER_JWT_SUBJECT || 'peer-worker').trim(),
+        ownerSubject: String(envelope.ownerSubject || env?.MCP_OWNER_SUBJECT || 'peer-worker').trim(),
+        authMethod: (env?.MCP_ATAX_OWNER_JWT_SUBJECT && String(envelope.ownerSubject || env.MCP_ATAX_OWNER_JWT_SUBJECT).trim() === String(env.MCP_ATAX_OWNER_JWT_SUBJECT).trim()) ? 'jwt' : 'shared',
+        scopes: new Set([
+          'atax:admin',
+          'atax:read',
+          'atax:write',
+          'atax:verify',
+          'atax:github:read',
+          'atax:github:create',
+          'atax:cloudflare:read',
+          'atax:neon:read',
+          'atax:neon:write',
+          'atax:vercel:read',
+          'atax:vercel:write',
+          'atax:supabase:read',
+          'atax:supabase:write',
+          'atax:fmrl:execute',
+        ]),
+      };
+
+      const rawInputs =
+        envelope.inputs && typeof envelope.inputs === 'object' && envelope.inputs.mode === 'inline' && 'value' in envelope.inputs
+          ? envelope.inputs.value
+          : envelope.inputs;
+      let definition;
+      let workflowInputs = {};
+      if (envelope.executionKind === 'workflow_chunk' && Array.isArray(rawInputs?.nodes) && rawInputs.nodes.length > 0) {
+        const nodeOrder = Array.isArray(rawInputs.nodeOrder) && rawInputs.nodeOrder.length > 0
+          ? rawInputs.nodeOrder
+          : rawInputs.nodes.map((n) => n.id);
+        definition = {
+          name: String(envelope.nodeSpec?.label || envelope.nodeId || 'Peer Workflow Chunk'),
+          schemaVersion: 1,
+          nodes: rawInputs.nodes,
+          edges: Array.isArray(rawInputs.edges) ? rawInputs.edges : [],
+          outputNodeId: nodeOrder[nodeOrder.length - 1],
+        };
+        workflowInputs = rawInputs.workflowInputs && typeof rawInputs.workflowInputs === 'object'
+          ? rawInputs.workflowInputs
+          : {};
+      } else {
+        const nodeSpec = envelope.nodeSpec && typeof envelope.nodeSpec === 'object' ? envelope.nodeSpec : {};
+        const nodeId = String(envelope.nodeId || 'step_1');
+        definition = {
+          name: String(nodeSpec.label || nodeId),
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: nodeId,
+              kind: nodeSpec.kind || 'capability_endpoint',
+              capabilityCategory: nodeSpec.capabilityCategory || 'stock',
+              ...(nodeSpec.capabilityId ? { capabilityId: nodeSpec.capabilityId } : {}),
+              ...(nodeSpec.endpointId ? { endpointId: nodeSpec.endpointId } : {}),
+              ...(nodeSpec.operation ? { operation: nodeSpec.operation } : {}),
+              input: (() => {
+                if (!rawInputs || typeof rawInputs !== 'object') return {};
+                const copy = { ...rawInputs };
+                if (
+                  (nodeSpec.kind || 'capability_endpoint') === 'capability_endpoint' &&
+                  nodeSpec.endpointId &&
+                  typeof copy.operation === 'string' &&
+                  /^(android|remote|fs|shell|git|browser|workflow|compute)\./i.test(copy.operation)
+                ) {
+                  delete copy.operation;
+                }
+                return copy;
+              })(),
+              checkpoints: { output: true, maxBytes: 131072 },
+            },
+          ],
+          edges: [],
+          outputNodeId: nodeId,
+        };
+      }
+
+      try {
+        const execResult = await workflowService.executeWorkflow({
+          db: dispatchDb,
+          principal,
+          env,
+          fetcher,
+          definition,
+          inputs: workflowInputs,
+          confirmed: envelope.policy?.confirmationSatisfied === true,
+          timeoutMs: Number(envelope.timeoutMs) || 30_000,
+          awaitCompletion: true,
+          executionMode: 'peer_data_plane',
+          context: {
+            peerExecution: true,
+            originDeploymentId: originDeploymentId || null,
+            selfDeploymentId: selfDeploymentId || null,
+            ...(req.headers.get('mcp-session-id') ? { sessionId: req.headers.get('mcp-session-id'), mcpSessionId: req.headers.get('mcp-session-id') } : {}),
+            ...(req.headers.get('x-atax-client-id') ? { clientId: req.headers.get('x-atax-client-id') } : {}),
+          },
+        });
+        const completedAt = new Date().toISOString();
+        const isFailed = execResult?.status === 'failed';
+        const fullOutput = execResult?.[Symbol.for('atax.techne.finalOutput')] !== undefined
+          ? execResult[Symbol.for('atax.techne.finalOutput')]
+          : (execResult?.finalOutputSummary ?? null);
+        const receipt = createExecutionReceipt({
+          dispatchId: envelope.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: peerWorkerId,
+          status: isFailed ? 'failed' : 'succeeded',
+          attempt: envelope.attempt || 1,
+          fenceToken: envelope.fenceToken || 1,
+          startedAt,
+          completedAt,
+          output: isFailed ? null : fullOutput,
+          error: isFailed
+            ? {
+                code: execResult?.failure?.code || 'PEER_EXECUTION_FAILED',
+                message: execResult?.failure?.message || 'Peer deployment execution failed.',
+                retryable: false,
+              }
+            : null,
+          evidence: [
+            `peer_deployment:${peerWorkerId}`,
+            ...(originDeploymentId ? [`origin_excluded:${originDeploymentId}`] : []),
+          ],
+          gravity: envelope.gravity || null,
+        });
+        return json(receipt, 200);
+      } catch (err) {
+        const completedAt = new Date().toISOString();
+        const receipt = createExecutionReceipt({
+          dispatchId: envelope.dispatchId,
+          workflowId: envelope.workflowId,
+          runId: envelope.runId,
+          nodeId: envelope.nodeId,
+          workerId: peerWorkerId,
+          status: 'failed',
+          attempt: envelope.attempt || 1,
+          fenceToken: envelope.fenceToken || 1,
+          startedAt,
+          completedAt,
+          output: null,
+          error: {
+            code: err?.code || 'PEER_EXECUTION_ERROR',
+            message: err instanceof Error ? err.message : String(err),
+            retryable: false,
+          },
+          evidence: [`peer_deployment:${peerWorkerId}`],
+          gravity: envelope.gravity || null,
+        });
+        return json(receipt, 200);
+      }
     }
 
     // Authenticated Remote machine routes below

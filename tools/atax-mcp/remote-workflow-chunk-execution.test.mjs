@@ -114,6 +114,27 @@ test('tryExecuteFullRemoteChunk awaits single remote chunk dispatch and returns 
   assert.equal(out.steps.length, 3);
 });
 
+test('generic workflow nodes never default to Cloudflare Worker execution', () => {
+  const generic = { id: 'generic', kind: 'capability_endpoint', capabilityId: 'custom', endpointId: 'custom_execute' };
+  assert.equal(classifyNodeComputeDestination(generic).targetClass, 'remote_device');
+  assert.throws(
+    () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'cloudflare_worker' } }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+  assert.throws(
+    () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'atax_deployment' } }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+  assert.equal(
+    classifyNodeComputeDestination({ ...generic, placement: { provider: 'cloudflare', targetClass: 'cloud_remote' } }).targetClass,
+    'cloud_remote',
+    'A separately registered external Cloud Remote worker is distinct from the ATAX control-plane Worker'
+  );
+  const localOnly = { ...generic, id: 'local_only', placement: { mode: 'local_only' } };
+  assert.equal(classifyNodeComputeDestination(localOnly).localOnly, true);
+  assert.equal(classifyNodeComputeDestination(localOnly, null, { externalOnly: true }).targetClass, 'remote_device');
+});
+
 test('generalized multi-destination chunking dispatches parallel remote + sandbox chunks and unlocks downstream CI chunk on receipt stitch', async () => {
   const store = createWorkflowDispatchStore();
   const dispatcher = createDistributedWorkflowDispatcher({
