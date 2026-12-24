@@ -276,6 +276,17 @@ test('3. Codespaces is categorically forbidden at the final Gravity eligibility 
 // ---------------------------------------------------------------------------
 // 4. Repository-hosted CI exclusion for general Techne compute
 // ---------------------------------------------------------------------------
+test('Cloudflare Worker resources and explicit placements are rejected as workflow workload targets', () => {
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ provider: 'cloudflare', metadata: { runtime: 'cloudflare-worker' } }),
+    (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ targetClass: 'cloudflare_worker' }),
+    (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+});
+
 test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
   const repoCiOnlyPool = {
     accounts: [
