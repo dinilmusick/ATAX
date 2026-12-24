@@ -207,7 +207,7 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
     explicitClass === 'cloudflare_worker' ||
     raw.resourceKind === 'atax_deployment' ||
     raw.resourceKind === 'cloudflare_worker' ||
-    ['atax_deployment', 'cloudflare', 'cloudflare_workers'].includes(provider) ||
+    ['atax_deployment', 'cloudflare_workers'].includes(provider) ||
     (!explicitClass && hasAppUrl)
   ) return null;
   const targetClass = TARGET_CLASSES.includes(explicitClass) ? explicitClass : 'remote_device';
