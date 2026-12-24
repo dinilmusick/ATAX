@@ -1133,6 +1133,11 @@ export function mapGravityResourceToTargetClass(resource = null) {
     throw err;
   }
   const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
+  if (metaTargetClass === 'cloudflare_worker' || resource.resourceKind === 'cloudflare_worker' || (provider === 'cloudflare' && resource.metadata?.runtime === 'cloudflare-worker')) {
+    const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only and cannot execute workflow nodes.');
+    err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+    throw err;
+  }
   if (TARGET_CLASSES.includes(metaTargetClass)) {
     return metaTargetClass;
   }
@@ -1142,8 +1147,8 @@ export function mapGravityResourceToTargetClass(resource = null) {
   if (isGeneralCiComputeProvider(provider)) {
     return 'non_repo_ci';
   }
-  if (provider === 'cloudflare' && (resource.metadata?.runtime === 'cloudflare-worker' || resource.resourceKind === 'atax_deployment')) {
-    return resource.resourceKind === 'atax_deployment' ? 'atax_deployment' : 'cloudflare_worker';
+  if (provider === 'cloudflare' && resource.resourceKind === 'atax_deployment') {
+    return 'atax_deployment';
   }
   if (resource.metadata?.persistentHosting === true && resource.metadata?.ephemeralCompute !== true) {
     return 'persistent_hosting';
@@ -1585,82 +1590,17 @@ export function createNonRepoCiTargetAdapter({
  * Unified adapter for bounded Cloudflare Worker execution under the same
  * atomic claim, fencing, and receipt lifecycle contract.
  */
-export function createCloudflareWorkerTargetAdapter({
-  dispatchStore = defaultWorkflowDispatchStore,
-  executeBoundedWork = null,
-} = {}) {
+/**
+ * Legacy adapter retained only to fail closed for persisted/third-party callers.
+ * Cloudflare Workers are the ATAX control plane and must never execute workflow nodes.
+ */
+export function createCloudflareWorkerTargetAdapter() {
   return {
     targetClass: 'cloudflare_worker',
-
-    async execute({ db, target, dispatch, envelope, nowProvider = () => Date.now() }) {
-      const consumerId = target?.workerId || 'cloudflare-worker-local';
-      const claimed = await dispatchStore.claimDispatchForConsumer(db, {
-        consumerId,
-        targetClasses: ['cloudflare_worker'],
-        dispatchId: dispatch.dispatchId,
-        leaseSeconds: envelope.policy?.leaseSeconds || DEFAULT_LEASE_SECONDS,
-        nowMs: nowProvider(),
-      });
-      const activeDispatch = claimed || dispatch;
-      const startedAt = new Date(nowProvider()).toISOString();
-
-      try {
-        const result = typeof executeBoundedWork === 'function'
-          ? await executeBoundedWork({ dispatch: activeDispatch, envelope, target })
-          : { ok: true, executedBy: consumerId, nodeId: envelope.nodeId };
-
-        const receipt = createExecutionReceipt({
-          dispatchId: activeDispatch.dispatchId,
-          workflowId: envelope.workflowId,
-          runId: envelope.runId,
-          nodeId: envelope.nodeId,
-          workerId: consumerId,
-          status: 'succeeded',
-          attempt: activeDispatch.attempt,
-          fenceToken: activeDispatch.fencingToken,
-          startedAt,
-          completedAt: new Date(nowProvider()).toISOString(),
-          output: result,
-          evidence: [`adapter:cloudflare_worker`, `consumer:${consumerId}`],
-          gravity: envelope.gravity || null,
-        });
-        const completed = await dispatchStore.completeDispatch(db, {
-          workerId: consumerId,
-          dispatchId: activeDispatch.dispatchId,
-          fencingToken: activeDispatch.fencingToken,
-          receipt,
-          nowMs: nowProvider(),
-        });
-        return completed.dispatch || { ...activeDispatch, status: 'succeeded', receipt };
-      } catch (err) {
-        const receipt = createExecutionReceipt({
-          dispatchId: activeDispatch.dispatchId,
-          workflowId: envelope.workflowId,
-          runId: envelope.runId,
-          nodeId: envelope.nodeId,
-          workerId: consumerId,
-          status: 'failed',
-          attempt: activeDispatch.attempt,
-          fenceToken: activeDispatch.fencingToken,
-          startedAt,
-          completedAt: new Date(nowProvider()).toISOString(),
-          error: {
-            code: err?.code || 'CLOUDFLARE_WORKER_EXECUTION_FAILED',
-            message: err?.message || 'Bounded Cloudflare Worker execution failed.',
-            retryable: err?.retryable !== false,
-          },
-          evidence: [`adapter:cloudflare_worker`, `consumer:${consumerId}`],
-          gravity: envelope.gravity || null,
-        });
-        const completed = await dispatchStore.completeDispatch(db, {
-          workerId: consumerId,
-          dispatchId: activeDispatch.dispatchId,
-          fencingToken: activeDispatch.fencingToken,
-          receipt,
-          nowMs: nowProvider(),
-        });
-        return completed.dispatch || { ...activeDispatch, status: 'failed', receipt };
-      }
+    async execute() {
+      const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers cannot execute workflow workloads.');
+      err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+      throw err;
     },
   };
 }
@@ -1789,7 +1729,6 @@ export function createDistributedWorkflowDispatcher({
     createHttpPushTargetAdapter({ targetClass: 'atax_deployment', fetcher, getAuthHeader, dispatchStore }),
     createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
     createNonRepoCiTargetAdapter({ dispatchStore, env, fetcher }),
-    createCloudflareWorkerTargetAdapter({ dispatchStore }),
     createGenericComputeTargetAdapter({ targetClass: 'cloud_sandbox', dispatchStore }),
     createGenericComputeTargetAdapter({ targetClass: 'persistent_hosting', dispatchStore }),
   ];
@@ -2440,11 +2379,16 @@ export function createDistributedWorkflowDispatcher({
         node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
       });
       const selectedRes = gravityDecision?.selected || null;
+      if (node?.placement?.targetClass === 'cloudflare_worker') {
+        const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
+        err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+        throw err;
+      }
       let targetClass = explicitWid && isRemoteChunkEligibleNode(node) ? 'remote_device'
         : selectedRes ? mapGravityResourceToTargetClass(selectedRes)
         : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass) ? node.placement.targetClass : 'remote_device');
       if (isRepoOrBurrowNode(node) && targetClass === 'non_repo_ci' && !node?.placement?.targetClass) {
-        targetClass = explicitWid ? 'remote_device' : 'cloudflare_worker';
+        targetClass = 'remote_device';
       }
       const targetWorkerId = (explicitWid && isRemoteChunkEligibleNode(node) ? explicitWid : null) ||
         selectedRes?.workerId || selectedRes?.metadata?.workerId || selectedRes?.resourceId || selectedRes?.id || node?.placement?.workerId || null;
@@ -2921,6 +2865,11 @@ export function createDistributedWorkflowDispatcher({
         estimatedDurationSeconds: Math.ceil(readyNode.budgets.timeoutMs / 1000),
       });
       const selectedRes = gravityDecision?.selected || null;
+      if (node?.placement?.targetClass === 'cloudflare_worker') {
+        const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
+        err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+        throw err;
+      }
       const targetClass = selectedRes
         ? mapGravityResourceToTargetClass(selectedRes)
         : (node?.placement?.targetClass && TARGET_CLASSES.includes(node.placement.targetClass)
@@ -3096,7 +3045,7 @@ export function createDistributedWorkflowDispatcher({
 
   /**
    * Event-driven outbox consumer for coordinator-dispatchable compute classes
-   * (non_repo_ci, cloud_sandbox, cloudflare_worker, persistent_hosting).
+   * (non_repo_ci, cloud_sandbox, persistent_hosting).
    * Polls compact outbox wake-up references via `atax_mcp_workflow_outbox_poll_v1`,
    * atomically claims and executes each pending dispatch on its Gravity-selected
    * compute adapter, and acknowledges processed events via `atax_mcp_workflow_outbox_ack_v1`.
@@ -3105,7 +3054,7 @@ export function createDistributedWorkflowDispatcher({
   async function drainPendingOutboxDispatches({
     db,
     consumerId = 'atax-coordinator-consumer',
-    targetClasses = ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    targetClasses = ['non_repo_ci', 'cloud_sandbox'],
     limit = 5,
     leaseSeconds = 60,
     env: runtimeEnv = env,
