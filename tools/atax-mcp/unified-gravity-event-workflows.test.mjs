@@ -473,7 +473,7 @@ test('9. Concurrent competing consumers (Worker replicas / Remote workers) conte
       attempt: 1,
       idempotencyKey: 'r_race:n1:1',
       logicalKey: 'r_race:n1',
-      targetClass: 'cloudflare_worker',
+      targetClass: 'remote_device',
       targetWorkerId: null,
       status: 'pending',
       fencingToken: 1,
@@ -483,9 +483,9 @@ test('9. Concurrent competing consumers (Worker replicas / Remote workers) conte
   );
 
   const [c1, c2, c3] = await Promise.all([
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-a', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-b', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
-    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'cf-worker-replica-c', targetClasses: ['cloudflare_worker'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-a', targetClasses: ['remote_device'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-b', targetClasses: ['remote_device'], nowMs: NOW }),
+    dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-worker-replica-c', targetClasses: ['remote_device'], nowMs: NOW }),
   ]);
 
   const winners = [c1, c2, c3].filter(Boolean);
@@ -896,7 +896,11 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
 
   // Complete n1 before simulated coordinator crash/restart
   const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
-  await dispatchStore.completeDispatch(null, {
+  await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: ack.workflowId,
+    runId: ack.runId,
     workerId: 'remote-linux-01',
     dispatchId: c1.dispatchId,
     fencingToken: c1.fencingToken,
@@ -911,6 +915,7 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
       fenceToken: c1.fencingToken,
       output: { fromN1: 'cached' },
     }),
+    nowMs: NOW + 1000,
   });
 
   // Simulate fresh coordinator calling resumeWorkflowRun
