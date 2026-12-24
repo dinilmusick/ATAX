@@ -114,6 +114,15 @@ test('tryExecuteFullRemoteChunk awaits single remote chunk dispatch and returns 
   assert.equal(out.steps.length, 3);
 });
 
+test('generic workflow nodes never default to Cloudflare Worker execution', () => {
+  const generic = { id: 'generic', kind: 'capability_endpoint', capabilityId: 'custom', endpointId: 'custom_execute' };
+  assert.equal(classifyNodeComputeDestination(generic).targetClass, 'cloud_remote');
+  assert.throws(
+    () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'cloudflare_worker' } }),
+    (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
+});
+
 test('generalized multi-destination chunking dispatches parallel remote + sandbox chunks and unlocks downstream CI chunk on receipt stitch', async () => {
   const store = createWorkflowDispatchStore();
   const dispatcher = createDistributedWorkflowDispatcher({
