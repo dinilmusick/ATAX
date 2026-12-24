@@ -2462,13 +2462,13 @@ export function createDistributedWorkflowDispatcher({
     });
     for (const chunk of coalescedChunks) {
       const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
-      const chunkTargetClass = chunk.targetClass || 'remote_device';
+      const chunkTargetClass = chunk.explicitTargetClass ? chunk.targetClass : null;
       const gravityDecision = await selectComputeViaGravity({
         node: {
           ...anchor,
           placement: {
             ...(anchor.placement || {}),
-            targetClass: chunkTargetClass,
+            ...(chunkTargetClass ? { targetClass: chunkTargetClass } : {}),
             ...(chunk.workerId ? { workerId: chunk.workerId } : {}),
             ...(chunk.providerHint ? { provider: chunk.providerHint } : {}),
           },
@@ -2479,7 +2479,7 @@ export function createDistributedWorkflowDispatcher({
         ? { ...chunk, targetClass: mapGravityResourceToTargetClass(gravityDecision.selected) }
         : chunk;
       const built = buildChunkDispatchArtifacts({
-        chunk: dispatchChunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, nowMs,
+        chunk: dispatchChunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, sessionContext, nowMs,
         helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
       });
       dispatches.push(built.dispatch);
@@ -2766,6 +2766,7 @@ export function createDistributedWorkflowDispatcher({
     receipt,
     inputs = {},
     confirmed = false,
+    env: runtimeEnv = env,
     nowMs = nowProvider(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required for reconciliation.');
@@ -2982,6 +2983,8 @@ export function createDistributedWorkflowDispatcher({
         workflow,
         policy,
         estimatedDurationSeconds: Math.ceil(readyNode.budgets.timeoutMs / 1000),
+        env: runtimeEnv,
+        db,
       });
       const selectedRes = gravityDecision?.selected || null;
       if (['cloudflare_worker', 'atax_deployment'].includes(node?.placement?.targetClass)) {
@@ -2997,6 +3000,18 @@ export function createDistributedWorkflowDispatcher({
       const targetWorkerId = selectedRes?.workerId || selectedRes?.metadata?.workerId || selectedRes?.resourceId || selectedRes?.id || node?.placement?.workerId || null;
       const nextDispatchId = createDispatchId();
       const attempt = refreshedDispatches.filter((d) => d.nodeId === node.id).length + 1;
+      const originDeploymentId = String(
+        committed?.envelope?.policy?.originDeploymentId ||
+          committed?.envelope?.gravity?.originDeploymentId ||
+          workflow?.originDeploymentId ||
+          workflow?.registeredFromDeploymentId ||
+          workflow?.metadata?.originDeploymentId ||
+          runtimeEnv?.ATAX_DEPLOYMENT_ID ||
+          env?.ATAX_DEPLOYMENT_ID ||
+          ''
+      ).trim() || null;
+      const selectedAppUrl = String(selectedRes?.appUrl || selectedRes?.metadata?.appUrl || selectedRes?.endpointIdentity || '').trim();
+      const safeSelectedAppUrl = selectedAppUrl.startsWith('http://') || selectedAppUrl.startsWith('https://') ? selectedAppUrl : null;
       const gravityMeta = {
         profileId: gravityDecision?.profileId || readyNode.gravityProfile,
         provider: selectedRes?.provider || null,
@@ -3004,6 +3019,8 @@ export function createDistributedWorkflowDispatcher({
         resourceId: selectedRes?.resourceId || selectedRes?.id || null,
         targetClass,
         decisionId: gravityDecision?.decisionId || null,
+        ...(safeSelectedAppUrl ? { targetAppUrl: safeSelectedAppUrl } : {}),
+        ...(originDeploymentId ? { originDeploymentId } : {}),
       };
 
       // Gather committed upstream outputs for this downstream node
@@ -3018,6 +3035,7 @@ export function createDistributedWorkflowDispatcher({
         }
       }
 
+      const inheritedPolicy = isObj(committed?.envelope?.policy) ? committed.envelope.policy : {};
       const envelope = createExecutionEnvelope({
         dispatchId: nextDispatchId,
         workflowId: workflow.id,
@@ -3029,12 +3047,17 @@ export function createDistributedWorkflowDispatcher({
         attempt,
         fenceToken: 1,
         timeoutMs: readyNode.budgets.timeoutMs,
-        inputs: { ...(isObj(inputs) ? inputs : {}), upstream: upstreamOutputs },
+        inputs: {
+          ...(isObj(inputs) ? inputs : {}),
+          ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})),
+          ...(Object.keys(upstreamOutputs).length > 0 ? { upstream: upstreamOutputs } : {}),
+        },
         nodeSpec: {
           kind: node.kind || 'capability_endpoint',
           capabilityCategory: node.capabilityCategory || node.category || 'stock',
           capabilityId: node.capabilityId || null,
           endpointId: node.endpointId || null,
+          ...(node.operation ? { operation: node.operation } : {}),
           label: node.label || node.id,
           timeoutMs: readyNode.budgets.timeoutMs,
         },
@@ -3042,6 +3065,10 @@ export function createDistributedWorkflowDispatcher({
           confirmationSatisfied: readyNode.confirmationSatisfied,
           maxAttempts: readyNode.budgets.maxAttempts,
           leaseSeconds: readyNode.budgets.leaseSeconds,
+          ...(originDeploymentId ? { originDeploymentId } : {}),
+          ...(inheritedPolicy.sessionId ? { sessionId: String(inheritedPolicy.sessionId).trim() } : {}),
+          ...(inheritedPolicy.clientId ? { clientId: String(inheritedPolicy.clientId).trim() } : {}),
+          ...(inheritedPolicy.workingBrainId ? { workingBrainId: String(inheritedPolicy.workingBrainId).trim() } : {}),
         },
         gravity: gravityMeta,
         ownerSubject: principal.id,
@@ -3120,9 +3147,20 @@ export function createDistributedWorkflowDispatcher({
         definitionSnapshot.outputNodeId ||
         decomposition.waves[decomposition.waves.length - 1]?.[0] ||
         committed.nodeId;
-      const terminalDispatch = refreshedDispatches.find(
-        (d) => d.nodeId === outputNodeId && d.status === 'succeeded' && isObj(d.receipt)
-      );
+      const terminalDispatch =
+        refreshedDispatches.find(
+          (d) => d.nodeId === outputNodeId && d.status === 'succeeded' && isObj(d.receipt)
+        ) ||
+        refreshedDispatches.find(
+          (d) =>
+            d.status === 'succeeded' &&
+            isObj(d.receipt) &&
+            Array.isArray(d.envelope?.inputs?.value?.nodeOrder) &&
+            d.envelope.inputs.value.nodeOrder.includes(outputNodeId)
+        ) ||
+        (refreshedDispatches.length === 1 && refreshedDispatches[0].status === 'succeeded' && isObj(refreshedDispatches[0].receipt)
+          ? refreshedDispatches[0]
+          : undefined);
       const dispatchSummaries = refreshedDispatches.map((d) => {
         const error = d.receipt?.error
           ? d.receipt.error

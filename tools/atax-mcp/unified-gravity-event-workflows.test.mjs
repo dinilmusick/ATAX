@@ -1618,3 +1618,159 @@ test('Gravity honors explicit targetClass and requiredCapabilities, selecting pe
   assert.equal(decision.selected.workerId, peerId);
   assert.equal(decision.selected.appUrl, 'https://atax.dextro1n1laevo.workers.dev');
 });
+
+test('Gravity prefers peer deployment over non_repo_ci even when targetClass is omitted', async () => {
+  const originId = '9b776cd1-d4ac-47a6-a888-a540e2865261';
+  const peerId = 'ff4ad8c8-a811-4868-86c6-c8445b4a913b';
+  const nowIso = new Date(NOW).toISOString();
+
+  const decision = await routeUnifiedComputeViaGravity({
+    profile: 'techne_workflow',
+    accounts: [
+      { id: 'acc_av', provider: 'appveyor', account_alias: 'TODADJP', status: 'active', capabilities: ['ci', 'compute'] },
+    ],
+    deployments: [
+      { worker_id: originId, app_url: 'https://atax.todadjp.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+      { worker_id: peerId, app_url: 'https://atax.dextro1n1laevo.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+    ],
+    request: {
+      workloadKind: 'capability_endpoint',
+      originDeploymentId: originId,
+    },
+    nowMs: NOW,
+  });
+
+  assert.equal(decision.ok, true, JSON.stringify(decision));
+  assert.equal(decision.selected.provider, 'cloudflare_workers');
+  assert.equal(decision.selected.targetClass, 'cloud_remote');
+  assert.equal(decision.selected.workerId, peerId);
+});
+
+test('E2E 2-node DAG auto-drains wave 2 across peer deployment and preserves node inputs + canonical ownerSubject', async () => {
+  const { createHandler } = await import('./worker.mjs');
+  const { createSessionBindingRpcHandler, ensureTestWorkingBrainSession } = await import('./test-session-bootstrap.mjs');
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const originId = '9b776cd1-d4ac-47a6-a888-a540e2865261';
+  const peerId = 'ff4ad8c8-a811-4868-86c6-c8445b4a913b';
+  const sharedSecret = 'test-shared-secret-multiwave-2026';
+  const ownerJwtSub = 'aa3e4d2a-e652-4975-93ce-a403ffb47705';
+  const canonicalOwner = 'atax-mcp-operator';
+  const nowIso = new Date().toISOString();
+  const token = 'test-multiwave-bearer-2026';
+  const hashBuf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  const tokenHash = Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  const storeDb = {
+    async request(path) {
+      if (path.startsWith('atax_workers')) {
+        return [
+          { worker_id: originId, app_url: 'https://atax.origin-mw.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+          { worker_id: peerId, app_url: 'https://atax.peer-mw.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+        ];
+      }
+      return [];
+    },
+    async rpc(name, args) {
+      if (name === 'atax_working_brain_session_get_v1') {
+        assert.equal(args.owner_subject_in, canonicalOwner, `Expected canonical ownerSubject, got ${args.owner_subject_in}`);
+      }
+      const sess = handleSessionRpc(name, args);
+      if (sess?.handled) return sess.value;
+      const err = new Error(`PGRST202: Could not find the function public.${name} in the schema cache`);
+      err.code = 'PGRST202';
+      err.status = 404;
+      throw err;
+    },
+  };
+
+  const peerHandler = createHandler(globalThis.fetch, async () => ({
+    __ledgerDb: storeDb,
+    MCP_ATAX_OWNER_JWT_SUBJECT: ownerJwtSub,
+    MCP_OWNER_SUBJECT: canonicalOwner,
+    MCP_AUTH_JWKS_URL: 'https://example.supabase.co/auth/v1/.well-known/jwks.json',
+    MCP_SHARED_TOKEN_SHA256: tokenHash,
+    MCP_SHARED_SCOPES: 'atax:admin atax:read atax:write',
+  }));
+
+  const origFetch = globalThis.fetch;
+  const peerCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === 'https://atax.peer-mw.workers.dev/api/remote/dispatches/execute') {
+      peerCalls.push(JSON.parse(init.body));
+      return peerHandler(
+        new Request(u, { method: init.method || 'POST', headers: init.headers || {}, body: init.body }),
+        { ATAX_DEPLOYMENT_ID: peerId, ATAX_SUPABASE_SECRET_KEY: sharedSecret }
+      );
+    }
+    return origFetch(url, init);
+  };
+
+  try {
+    const waitUntilPromises = [];
+    const execCtx = { waitUntil(p) { waitUntilPromises.push(Promise.resolve(p)); } };
+    const originHandler = createHandler(globalThis.fetch, async () => ({
+      __ledgerDb: storeDb,
+      MCP_ATAX_OWNER_JWT_SUBJECT: ownerJwtSub,
+      MCP_OWNER_SUBJECT: canonicalOwner,
+      MCP_SHARED_TOKEN_SHA256: tokenHash,
+      MCP_SHARED_SUBJECT: ownerJwtSub,
+      MCP_SHARED_SCOPES: 'atax:admin atax:read atax:write',
+    }));
+
+    const sessionId = 'mw-e2e-session';
+    await ensureTestWorkingBrainSession(
+      originHandler,
+      { ATAX_DEPLOYMENT_ID: originId, ATAX_SUPABASE_SECRET_KEY: sharedSecret },
+      { token, sessionId, workspaceName: 'Multiwave E2E Brain' }
+    );
+    const call = async (toolName, args) => {
+      const r = await originHandler(
+        new Request('https://atax.origin-mw.workers.dev/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'mcp-session-id': sessionId },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: args } }),
+        }),
+        { ATAX_DEPLOYMENT_ID: originId, ATAX_SUPABASE_SECRET_KEY: sharedSecret },
+        execCtx
+      );
+      const j = await r.json();
+      assert.equal(j.error, undefined, JSON.stringify(j));
+      return j.result?.structuredContent?.result ?? JSON.parse(j.result?.content?.[0]?.text || '{}');
+    };
+
+    const execRes = await call('atax_workflow', {
+      operation: 'execute',
+      input: {
+        definition: {
+          name: 'Multiwave Unspecified TargetClass DAG',
+          schemaVersion: 1,
+          nodes: [
+            { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_provider_accounts_list', input: {} },
+            { id: 'n2', kind: 'eval', expression: 'true', input: { value: true } },
+          ],
+          edges: [{ source: 'n1', target: 'n2' }],
+        },
+      },
+    });
+    assert.equal(execRes.admitted, true, JSON.stringify(execRes));
+    assert.equal(execRes.dispatches[0].targetClass, 'cloud_remote');
+    assert.equal(execRes.dispatches[0].targetWorkerId, peerId);
+
+    await Promise.all(waitUntilPromises);
+    assert.ok(peerCalls.length >= 1, `Expected peer push(es), got ${peerCalls.length}`);
+    assert.equal(peerCalls[0].policy?.sessionId, sessionId);
+
+    const inspectRes = await call('atax_workflow', {
+      operation: 'inspect',
+      input: { workflowId: execRes.workflowId, runId: execRes.runId },
+    });
+    const runRecord = (inspectRes.runs || []).find((r) => r.id === execRes.runId);
+    assert.equal(runRecord.status, 'completed', JSON.stringify(runRecord));
+    assert.ok(runRecord.nodeSummaries.length >= 1);
+    assert.ok(runRecord.nodeSummaries.every((s) => s.workerId === peerId));
+    assert.ok(runRecord.finalOutputSummary != null, JSON.stringify(runRecord));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

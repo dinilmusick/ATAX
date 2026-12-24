@@ -150,6 +150,7 @@ export function classifyNodeComputeDestination(node, planNode = null, { external
 
   return {
     targetClass,
+    explicitTargetClass: Boolean(requestedTargetClass),
     destinationKey,
     workerId: targetClass === 'remote_device' ? workerId : null,
     providerHint,
@@ -183,9 +184,12 @@ export function toWorkflowChunkNodeSpec(node) {
     id: node.id,
     kind: node.kind || node.type || 'capability_endpoint',
     label: node.label || node.name || node.id,
+    ...(node.capabilityCategory || node.category ? { capabilityCategory: node.capabilityCategory || node.category } : {}),
     capabilityId: node.capabilityId || node.capability_id || null,
     endpointId: node.endpointId || node.endpoint_id || null,
     operation: op,
+    ...(node.expression !== undefined ? { expression: node.expression } : {}),
+    ...(node.code !== undefined ? { code: node.code } : {}),
     input: op && !rawInput.operation ? { ...rawInput, operation: op } : { ...rawInput },
     inputBindings: isObj(node.inputBindings) ? node.inputBindings : null,
     timeoutMs: Number(node.timeoutMs) || 30_000,
@@ -274,6 +278,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
         chunkId: `chunk_${safeDest}_${order[0]}`,
         workerId: dest.workerId,
         targetClass: dest.targetClass,
+        explicitTargetClass: Boolean(dest.explicitTargetClass),
         destinationKey: dest.destinationKey,
         providerHint: dest.providerHint,
         nodeOrder: order,
@@ -291,7 +296,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
 }
 export { coalesceWorkflowChunks as coalesceRemoteWorkflowChunks };
 
-export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, inputs = {}, rootFmrl = null, gravityDecision = null, nowMs = Date.now(), helpers }) {
+export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, inputs = {}, rootFmrl = null, gravityDecision = null, sessionContext = null, nowMs = Date.now(), helpers }) {
   const { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef } = helpers;
   const sRes = gravityDecision?.selected || null;
   const targetClass = normalizeChunkTargetClass(chunk.targetClass) || 'remote_device';
@@ -319,7 +324,15 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     target: targetSpec, attempt: 1, fenceToken: 1, timeoutMs: chunk.timeoutMs,
     inputs: { operation: 'workflow.chunk', chunkId: chunk.chunkId, targetClass, destinationKey: chunk.destinationKey || null, workerId: chunk.workerId || null, nodeOrder: chunk.nodeOrder, nodes: chunk.nodes, edges: chunk.edges, workflowInputs: isObj(inputs) ? inputs : {} },
     nodeSpec: { kind: 'workflow_chunk', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_workflow_chunk_execute', label: `${targetClass} Chunk (${chunk.nodeOrder.length} nodes -> ${chunk.workerId || chunk.providerHint || 'gravity-pool'})`, timeoutMs: chunk.timeoutMs },
-    policy: { confirmationSatisfied: chunk.confirmationSatisfied, maxAttempts: chunk.maxAttempts, leaseSeconds: chunk.leaseSeconds, ...(originDeploymentId ? { originDeploymentId } : {}) },
+    policy: {
+      confirmationSatisfied: chunk.confirmationSatisfied,
+      maxAttempts: chunk.maxAttempts,
+      leaseSeconds: chunk.leaseSeconds,
+      ...(originDeploymentId ? { originDeploymentId } : {}),
+      ...(sessionContext?.sessionId ? { sessionId: String(sessionContext.sessionId).trim() } : {}),
+      ...(sessionContext?.clientId ? { clientId: String(sessionContext.clientId).trim() } : {}),
+      ...(sessionContext?.workingBrainId ? { workingBrainId: String(sessionContext.workingBrainId).trim() } : {}),
+    },
     fmrl: childFmrl.ok ? childFmrl.envelope : null, gravity: gravityMeta, ownerSubject: principal.id, nowMs,
   });
   const envCheck = validateExecutionEnvelope(envelope, { parentFmrl: rootFmrl, ownerSubject: principal.id });

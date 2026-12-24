@@ -803,7 +803,7 @@ export function createUnifiedComputePoolResourceSource({
                 targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               },
-          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.78,
+          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.83,
           tags: ['atax_deployment', 'cloud_remote', 'bounded_compute'],
           metadata: {
             providerId: provider,
