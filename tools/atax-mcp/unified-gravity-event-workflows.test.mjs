@@ -401,8 +401,8 @@ test('7. Durable workflow admission persists run, snapshot, dispatches, and comp
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
         { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
       ],
       edges: [
@@ -432,7 +432,7 @@ test('7. Durable workflow admission persists run, snapshot, dispatches, and comp
     runId: ack.runId,
   });
   assert.equal(persistedDispatches.length, 2);
-  assert.equal(persistedDispatches[0].selectedProvider, 'atax_remote');
+  assert.equal(persistedDispatches.some((d) => d.selectedProvider === 'atax_remote'), true);
 
   // Verify compact outbox events (no full workflow definitions!)
   const outbox = await dispatchStore.listOutboxEventsForRun(null, {
@@ -708,8 +708,8 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
         { id: 'n3', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_merge_c' },
       ],
       edges: [
@@ -903,8 +903,8 @@ test('15. Coordinator restart recovers from durable dispatches without re-execut
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
       outputNodeId: 'n2',
@@ -967,8 +967,8 @@ test('16. Cancellation marks dispatches cancelled and non-retryable failure prev
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
     },
@@ -985,8 +985,8 @@ test('16. Cancellation marks dispatches cancelled and non-retryable failure prev
     principal,
     definition: {
       nodes: [
-        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a' },
-        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b' },
+        { id: 'n1', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_a', placement: { targetClass: 'remote_device' } },
+        { id: 'n2', kind: 'capability_endpoint', capabilityId: 'atax-platform', endpointId: 'atax_step_b', placement: { targetClass: 'cloud_sandbox' } },
       ],
       edges: [{ source: 'n1', target: 'n2' }],
     },
