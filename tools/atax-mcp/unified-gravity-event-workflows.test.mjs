@@ -289,6 +289,11 @@ test('Cloudflare Worker resources and explicit placements are rejected as workfl
     () => mapGravityResourceToTargetClass({ targetClass: 'atax_deployment' }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
+  assert.equal(
+    mapGravityResourceToTargetClass({ provider: 'cloudflare', targetClass: 'persistent_hosting', metadata: { persistentHosting: true } }),
+    'persistent_hosting',
+    'Cloudflare hosting may be a deployment destination; its Worker runtime is never a workload executor'
+  );
 });
 
 test('Techne Gravity never selects Cloudflare Workers or ATAX deployment replicas for workflow execution', async () => {
