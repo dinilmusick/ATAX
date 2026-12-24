@@ -105,7 +105,8 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const requestedProvider = String(providerHint || '').trim().toLowerCase();
   if (
     ['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass) ||
-    ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(requestedProvider)
+    ['cloudflare_workers', 'atax_deployment'].includes(requestedProvider) ||
+    (requestedProvider === 'cloudflare' && requestedTargetClass !== 'persistent_hosting' && !forbidCi)
   ) {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only.');
     err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
