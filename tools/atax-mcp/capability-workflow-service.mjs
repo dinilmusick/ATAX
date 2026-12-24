@@ -3910,6 +3910,8 @@ export function createCapabilityWorkflowService({
     principal,
     workflowId,
     runId,
+    inputs = {},
+    confirmed = false,
     nowMs = Date.now(),
     context = {},
   }) {
@@ -3935,12 +3937,44 @@ export function createCapabilityWorkflowService({
       throw err;
     }
     const runHistory = await store.listRuns(db, { ownerId: principal.id, workflowId, limit: 100, nowMs });
-    const run = runHistory.find((item) => (item.id || item.runId || item.run_id) === runId);
-    if (!run) {
-      const err = new Error(`Workflow run "${runId}" not found.`);
-      err.code = 'RUN_NOT_FOUND';
-      throw err;
+    const run = runHistory.find((item) => (item.id || item.runId || item.run_id) === runId) || {
+      id: runId,
+      workflowId,
+      workflowRevision: workflow.revision,
+      definitionSnapshot: workflow.definition,
+      ownerId: principal.id,
+      status: 'running',
+      inputsSnapshot: inputs,
+      correlationId: runId,
+    };
+
+    // A receipt can be durable while its downstream-unlock transaction was
+    // interrupted. Reconcile every already-succeeded receipt again; dispatcher
+    // reconciliation is idempotent and only creates still-missing ready dispatches.
+    for (const completedDispatch of dispatches.filter((d) => d.status === 'succeeded' && isObj(d.receipt))) {
+      const workerId = completedDispatch.workerId || completedDispatch.targetWorkerId;
+      if (!workerId) continue;
+      await reconcileWorkflowDispatchReceipt({
+        db,
+        principal,
+        workflowId,
+        runId,
+        workerId,
+        dispatchId: completedDispatch.dispatchId,
+        fencingToken: completedDispatch.fencingToken,
+        receipt: completedDispatch.receipt,
+        inputs: isObj(run.inputsSnapshot) ? run.inputsSnapshot : inputs,
+        confirmed,
+        nowMs,
+        context: { ...context, dispatcher: activeDispatcher },
+      });
     }
+
+    const refreshedDispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId,
+    });
+    dispatches.splice(0, dispatches.length, ...refreshedDispatches);
 
     const completedNodeIds = dispatches.filter((d) => d.status === 'succeeded').map((d) => d.nodeId);
     const pendingDispatchIds = dispatches.filter((d) => d.status === 'pending').map((d) => d.dispatchId);
