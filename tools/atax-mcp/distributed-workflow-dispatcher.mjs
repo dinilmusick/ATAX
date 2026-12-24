@@ -1762,20 +1762,22 @@ export function createDistributedWorkflowDispatcher({
     }
   }
 
-  async function resolveTargets() {
+  async function resolveTargets(workflow = null) {
     if (typeof listTargets === 'function') {
       const raw = await listTargets();
       return (Array.isArray(raw) ? raw : [])
         .map((t) => normalizeExecutionTarget(t, { nowMs: nowProvider() }))
         .filter(Boolean);
     }
-    return listNormalizedExecutionTargets({
+    const targets = await listNormalizedExecutionTargets({
       localWorkerStore,
       listDeployments,
       cloudRemoteTargets,
       dispatchStore,
       nowMs: nowProvider(),
     });
+    const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim();
+    return originDeploymentId ? targets.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : targets;
   }
 
   /**
@@ -1835,7 +1837,7 @@ export function createDistributedWorkflowDispatcher({
       };
     }
 
-    const targets = await resolveTargets();
+    const targets = await resolveTargets(workflow);
     const executionKind = node.kind === 'sub_workflow' ? 'sub_workflow' : 'workflow_node';
     const maxAttempts = Math.min(
       MAX_ALLOWED_ATTEMPTS,
@@ -1991,7 +1993,7 @@ export function createDistributedWorkflowDispatcher({
         }
       }
 
-      const currentTargets = attempt === startAttempt + 1 ? targets : await resolveTargets();
+      const currentTargets = attempt === startAttempt + 1 ? targets : await resolveTargets(workflow);
       const placementResult = gravityTargetOverride
         ? {
             ok: true,
