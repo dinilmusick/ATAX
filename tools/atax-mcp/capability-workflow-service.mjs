@@ -3779,9 +3779,8 @@ export function createCapabilityWorkflowService({
       dispatcher ||
       createDistributedWorkflowDispatcher({ dispatchStore: defaultWorkflowDispatchStore, env: effectiveEnv });
 
-    // Persist durable run record in workflow store before acknowledging
-    await store.recordRun(db, run);
-
+    // Atomically persist run + dispatches + outbox FIRST so idempotency_key checks in
+    // atax_mcp_workflow_admit_v1 are never short-circuited by a prior recordRun insert.
     const { admission, decomposition, dispatches, outboxEvents } =
       await activeDispatcher.admitAndDecomposeRun({
         db,
@@ -3794,6 +3793,48 @@ export function createCapabilityWorkflowService({
         idempotencyKey: cleanIdempotencyKey,
         nowMs,
       });
+
+    if (!admission?.idempotentReplay) {
+      await store.recordRun(db, run);
+    }
+
+    const execCtx = effectiveEnv?.__executionCtx || null;
+    const hasAutoDrainableDispatch = Array.isArray(dispatches) && dispatches.some((d) =>
+      ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'].includes(d?.targetClass)
+    );
+    if (
+      !admission?.idempotentReplay &&
+      hasAutoDrainableDispatch &&
+      execCtx &&
+      typeof execCtx.waitUntil === 'function' &&
+      typeof activeDispatcher.drainPendingOutboxDispatches === 'function'
+    ) {
+      const drainTask = activeDispatcher.drainPendingOutboxDispatches({
+        db,
+        consumerId: originDeploymentId || 'atax-coordinator-consumer',
+        targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
+        limit: Math.max(5, dispatches.length),
+        leaseSeconds: 60,
+        env: effectiveEnv,
+        onReceipt: async ({ dispatch, target, result, receipt }) => {
+          await reconcileWorkflowDispatchReceipt({
+            db,
+            principal,
+            workflowId: workflow.id,
+            runId: admission?.runId || run.id,
+            workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
+            dispatchId: dispatch?.dispatchId,
+            fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
+            receipt,
+            inputs: run.inputsSnapshot,
+            confirmed,
+            nowMs: Date.now(),
+            context: { ...context, dispatcher: activeDispatcher },
+          });
+        },
+      }).catch(() => undefined);
+      execCtx.waitUntil(drainTask);
+    }
 
     return {
       admitted: true,
