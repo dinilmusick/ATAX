@@ -1136,7 +1136,7 @@ export function mapGravityResourceToTargetClass(resource = null) {
   if (
     metaTargetClass === 'cloudflare_worker' ||
     resource.resourceKind === 'cloudflare_worker' ||
-    (provider === 'cloudflare' && resource.resourceKind !== 'atax_deployment')
+    provider === 'cloudflare'
   ) {
     const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only and cannot execute workflow nodes.');
     err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
@@ -1150,9 +1150,6 @@ export function mapGravityResourceToTargetClass(resource = null) {
   }
   if (isGeneralCiComputeProvider(provider)) {
     return 'non_repo_ci';
-  }
-  if (provider === 'cloudflare' && resource.resourceKind === 'atax_deployment') {
-    return 'atax_deployment';
   }
   if (resource.metadata?.persistentHosting === true && resource.metadata?.ephemeralCompute !== true) {
     return 'persistent_hosting';
@@ -2365,6 +2362,7 @@ export function createDistributedWorkflowDispatcher({
         },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
+      if (gravityDecision?.selected) mapGravityResourceToTargetClass(gravityDecision.selected);
       const built = buildChunkDispatchArtifacts({
         chunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, nowMs,
         helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
