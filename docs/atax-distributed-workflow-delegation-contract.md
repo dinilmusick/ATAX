@@ -18,7 +18,7 @@ This is a fleet execution layer, not a replacement workflow engine, a global sch
 - Do not invoke capability endpoints through a new direct execution path. Capability execution remains exclusively through Capability Workflows.
 - Do not execute workflow nodes in the Cloudflare Worker or ATAX application deployment. Cloudflare performs validation, durable admission, decomposition, dispatch, and reconciliation only.
 - Do not require Vercel Remote or other future external cloud targets for the first implementation.
-- Do not require every node to run remotely; local execution remains a valid placement.
+- Nodes may execute on enrolled ATAX Remote machines, including a user's local machine when it is registered as a Remote worker; the Cloudflare MCP Worker itself never executes workflow nodes.
 - Do not introduce a permanently resident central scheduler or a single global active worker.
 - Do not transfer or hydrate an entire Brain to an execution target.
 - Do not assume desktop, mobile, and future cloud runtimes have identical operating-system facilities.
