@@ -312,7 +312,7 @@ export function createSingleWorkflowTool({
       name: 'rerun',
       category: 'execution',
       scope: 'atax:write',
-      description: 'Rerun an existing persisted Techne Workflow (optionally with overridden inputs or from a prior run).',
+      description: 'Admit a new event-driven run of an existing persisted Techne Workflow (optionally with overridden inputs).',
       inputSchema: schema({
         workflow_id: textField('Workflow ID to rerun.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
@@ -340,7 +340,7 @@ export function createSingleWorkflowTool({
       name: 'resume',
       category: 'execution',
       scope: 'atax:write',
-      description: 'Resume an interrupted, paused, or partially checkpointed Techne Workflow run.',
+      description: 'Reconcile and report an interrupted event-driven Workflow run; external workers continue from durable dispatches.',
       inputSchema: schema({
         workflow_id: textField('Workflow ID.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
