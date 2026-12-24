@@ -6,7 +6,6 @@ export const CANONICAL_CHUNK_TARGET_CLASSES = new Set([
   'cloud_remote',
   'non_repo_ci',
   'cloud_sandbox',
-  'cloudflare_worker',
   'persistent_hosting',
 ]);
 
@@ -25,9 +24,6 @@ const TARGET_CLASS_ALIASES = Object.freeze({
   ci: 'non_repo_ci',
   cloud_sandbox: 'cloud_sandbox',
   sandbox: 'cloud_sandbox',
-  cloudflare_worker: 'cloudflare_worker',
-  serverless: 'cloudflare_worker',
-  control_plane: 'cloudflare_worker',
   persistent_hosting: 'persistent_hosting',
 });
 
@@ -107,6 +103,12 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const workerId = extractNodeTargetWorkerId(node);
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
   const forbidCi = isRepoOrBurrowNode(node);
+  const requestedTargetClass = String(node?.placement?.targetClass || planNode?.targetClass || '').trim().toLowerCase();
+  if (['cloudflare_worker', 'serverless', 'control_plane'].includes(requestedTargetClass)) {
+    const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only.');
+    err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
+    throw err;
+  }
 
   let targetClass = normalizeChunkTargetClass(node?.placement?.targetClass)
     || normalizeChunkTargetClass(planNode?.targetClass);
@@ -121,7 +123,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
     } else if (kind === 'terra_burrow' || ep.startsWith('atax_terra_') || ep.startsWith('atax_compute_app_')) {
       targetClass = 'persistent_hosting';
     } else {
-      targetClass = 'cloudflare_worker';
+      targetClass = 'cloud_remote';
     }
   }
 
