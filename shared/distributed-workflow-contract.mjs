@@ -19,7 +19,6 @@ export const FMRL_RECURSIVE_PROTOCOL = 'fmrl-recursive-v2.1';
 
 export const TARGET_CLASSES = Object.freeze([
   'remote_device',
-  'atax_deployment',
   'cloud_remote',
   'non_repo_ci',
   'cloud_sandbox',
