@@ -175,7 +175,7 @@ test('MCP contract: operations.list returns dynamic authorization-aware catalogu
   assert.match(unknownRes.result.content[0].text, /UNKNOWN_WORKFLOW_OPERATION/);
 });
 
-test('Runtime & E2E: session binding, full module adapter discovery, multi-node workflow compose/validate/execute/inspect/checkpoint/save/cycle-rejection', async () => {
+test('Runtime & E2E: session binding, module adapter discovery, multi-node workflow compose/validate/event-driven-admit/inspect/save/cycle-rejection', async () => {
   const { handler } = makeTestHandler();
   const sessionId = `sess-e2e-${Date.now()}`;
   const opts = { sessionId };
@@ -252,10 +252,10 @@ test('Runtime & E2E: session binding, full module adapter discovery, multi-node 
   const execRes = await callWorkflow(handler, 'execute', { workflow_id: wfId }, opts);
   assert.equal(execRes.result.isError, undefined, execRes.result.content?.[0]?.text);
   const receipt = execRes.result.structuredContent.result;
-  assert.equal(receipt.status, 'completed', JSON.stringify(receipt.failure || receipt));
-  assert.equal(receipt.steps.length, 2);
-  assert.equal(receipt.steps[0].nodeId, 'step_intro');
-  assert.equal(receipt.steps[1].nodeId, 'step_brain');
+  assert.equal(receipt.status, 'admitted', JSON.stringify(receipt));
+  assert.equal(receipt.executionMode, 'event_driven');
+  assert.ok(receipt.initialDispatchIds.length > 0);
+  assert.ok(receipt.dispatches.every((dispatch) => dispatch.status === 'pending'));
 
   // 5. Inspect workflow & retrieve checkpoint
   const inspectRes = await callWorkflow(handler, 'inspect', { workflow_id: wfId }, opts);
@@ -268,8 +268,8 @@ test('Runtime & E2E: session binding, full module adapter discovery, multi-node 
     node_id: 'step_intro',
     phase: 'output',
   }, opts);
-  assert.equal(cpRes.result.isError, undefined, cpRes.result.content?.[0]?.text);
-  assert.ok(cpRes.result.structuredContent.result.payload);
+  assert.equal(cpRes.result.isError, true, 'No checkpoint exists until an external worker executes the admitted dispatch.');
+  assert.match(cpRes.result.content?.[0]?.text || '', /Checkpoint not found/i);
 
   // 6. Save workflow as reusable preset & list history
   const saveRes = await callWorkflow(handler, 'save', { workflow_id: wfId, name: 'Saved Multi-Module Preset' }, opts);
@@ -300,7 +300,7 @@ test('Runtime & E2E: session binding, full module adapter discovery, multi-node 
   assert.equal(cyclicVal.result.structuredContent.result.valid, false);
 });
 
-test('Live HTTP /mcp client verification: real HTTP transport enforces single tool and executes workflow end-to-end', async () => {
+test('Live HTTP /mcp client verification: real HTTP transport enforces single tool and admits workflow through event-driven dispatch', async () => {
   const { handler } = makeTestHandler();
 
   const server = http.createServer(async (req, res) => {
@@ -370,7 +370,9 @@ test('Live HTTP /mcp client verification: real HTTP transport enforces single to
       },
     });
     assert.equal(execRes.json.result.isError, undefined, execRes.json.result.content?.[0]?.text);
-    assert.equal(execRes.json.result.structuredContent.result.status, 'completed');
+    assert.equal(execRes.json.result.structuredContent.result.status, 'admitted');
+    assert.equal(execRes.json.result.structuredContent.result.executionMode, 'event_driven');
+    assert.ok(execRes.json.result.structuredContent.result.initialDispatchIds.length > 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
