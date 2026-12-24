@@ -128,7 +128,7 @@ export function classifyNodeComputeDestination(node, planNode = null, { external
 
   if (!targetClass) {
     if (isRemoteChunkEligibleNode(node)) {
-      targetClass = 'cloud_remote';
+      targetClass = 'remote_device';
     } else if (ep.startsWith('atax_ci_') || ep.startsWith('atax_terra_burrow_ci_') || ep.startsWith('atax_browser_test_') || ep.startsWith('atax_fmrl_')) {
       targetClass = 'non_repo_ci';
     } else if (kind === 'ferna_furnace' || ep.startsWith('atax_ferna_') || ep.startsWith('atax_github_codespace_')) {
