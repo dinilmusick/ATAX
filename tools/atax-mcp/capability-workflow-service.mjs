@@ -605,6 +605,8 @@ export function createWorkflowPersistenceStore() {
           startedAt: r.startedAt,
           completedAt: r.completedAt,
           stepCount: Array.isArray(r.nodeSummaries) ? r.nodeSummaries.length : 0,
+          nodeSummaries: Array.isArray(r.nodeSummaries) ? r.nodeSummaries : [],
+          finalOutputSummary: r.finalOutputSummary ?? null,
           failure: r.failure ?? null,
         }));
       }
@@ -3942,6 +3944,7 @@ export function createCapabilityWorkflowService({
     if (result.accepted && result.rootReceipt) {
       run.status = result.rootReceipt.status;
       run.finalOutputSummary = result.rootReceipt.finalOutput;
+      run.failure = result.rootReceipt.failure ?? null;
       run.completedAt = result.rootReceipt.completedAt;
       run.nodeSummaries = result.rootReceipt.dispatches.map((d) => ({
         nodeId: d.nodeId,
@@ -3953,6 +3956,7 @@ export function createCapabilityWorkflowService({
         selectedProvider: d.selectedProvider,
         selectedAccount: d.selectedAccount,
         selectedResourceId: d.selectedResourceId,
+        ...(d.error ? { error: d.error } : {}),
       }));
       await store.recordRun(db, run);
     } else if (result.accepted && run.status === 'admitted') {

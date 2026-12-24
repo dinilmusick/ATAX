@@ -3123,6 +3123,27 @@ export function createDistributedWorkflowDispatcher({
       const terminalDispatch = refreshedDispatches.find(
         (d) => d.nodeId === outputNodeId && d.status === 'succeeded' && isObj(d.receipt)
       );
+      const dispatchSummaries = refreshedDispatches.map((d) => {
+        const error = d.receipt?.error
+          ? d.receipt.error
+          : (d.errorCode || d.errorMessage
+              ? { code: d.errorCode || 'DISPATCH_FAILED', message: d.errorMessage || 'Dispatch failed.' }
+              : null);
+        return {
+          dispatchId: d.dispatchId,
+          nodeId: d.nodeId,
+          attempt: d.attempt,
+          status: d.status,
+          targetClass: d.targetClass,
+          workerId: d.targetWorkerId,
+          gravityProfileId: d.gravityProfileId,
+          selectedProvider: d.selectedProvider,
+          selectedAccount: d.selectedAccount,
+          selectedResourceId: d.selectedResourceId,
+          ...(error ? { error } : {}),
+        };
+      });
+      const firstFailure = dispatchSummaries.find((d) => d.error && ['failed', 'timed_out', 'rejected', 'expired'].includes(d.status))?.error || null;
       rootReceipt = {
         workflowId: workflow.id,
         workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
@@ -3134,18 +3155,10 @@ export function createDistributedWorkflowDispatcher({
               ? terminalDispatch.receipt.output.value
               : terminalDispatch.receipt.output)
           : null,
-        dispatches: refreshedDispatches.map((d) => ({
-          dispatchId: d.dispatchId,
-          nodeId: d.nodeId,
-          attempt: d.attempt,
-          status: d.status,
-          targetClass: d.targetClass,
-          workerId: d.targetWorkerId,
-          gravityProfileId: d.gravityProfileId,
-          selectedProvider: d.selectedProvider,
-          selectedAccount: d.selectedAccount,
-          selectedResourceId: d.selectedResourceId,
-        })),
+        failure: decomposition.terminalState === 'failed'
+          ? (firstFailure || { code: 'WORKFLOW_FAILED', message: 'One or more workflow dispatches failed.' })
+          : null,
+        dispatches: dispatchSummaries,
         completedAt: new Date(nowMs).toISOString(),
       };
     }
