@@ -129,6 +129,9 @@ test('generic workflow nodes never default to Cloudflare Worker execution', () =
     () => classifyNodeComputeDestination({ ...generic, placement: { provider: 'cloudflare' } }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
+  const localOnly = { ...generic, id: 'local_only', placement: { mode: 'local_only' } };
+  assert.equal(classifyNodeComputeDestination(localOnly).localOnly, true);
+  assert.equal(classifyNodeComputeDestination(localOnly, null, { externalOnly: true }).targetClass, 'remote_device');
 });
 
 test('generalized multi-destination chunking dispatches parallel remote + sandbox chunks and unlocks downstream CI chunk on receipt stitch', async () => {
