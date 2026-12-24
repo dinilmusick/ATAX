@@ -1,3 +1,4 @@
+import { withPreemptiveGuidance } from './preemptive-guidance.mjs';
 /**
  * Shared test helper for bootstrapping an explicit, session-bound Working Brain
  * against an ATAX MCP worker handler without relying on any implicit default,
@@ -162,8 +163,87 @@ export function wrapHandlerWithWorkflowBridge(handler) {
     if (!receipt || typeof receipt !== 'object') {
       return new Response(JSON.stringify(execJson), { status: 200, headers: execRes.headers });
     }
-    if (receipt.status === 'failed') {
-      const errMsg = receipt.failure?.message || 'Workflow execution failed';
+    let peerExecutedOutput;
+    let peerExecutedFailure = null;
+    if (receipt.status === 'admitted' && Array.isArray(receipt.dispatches) && receipt.dispatches.length > 0) {
+      const originUrl = new URL(req.url).origin;
+      const authHeader = req.headers.get('authorization');
+      const mcpSessionId = req.headers.get('mcp-session-id');
+      const ataxClientId = req.headers.get('x-atax-client-id');
+      const peerHeaders = {
+        'content-type': 'application/json',
+        ...(authHeader ? { authorization: authHeader } : {}),
+        ...(mcpSessionId ? { 'mcp-session-id': mcpSessionId } : {}),
+        ...(ataxClientId ? { 'x-atax-client-id': ataxClientId } : {}),
+      };
+      const originId = String(env?.ATAX_DEPLOYMENT_ID || 'atax-test-origin').trim();
+      const peerId = originId === 'atax-test-peer' ? 'atax-test-peer-2' : 'atax-test-peer';
+      const peerEnv = {
+        ...env,
+        ATAX_DEPLOYMENT_ID: peerId,
+        ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true',
+      };
+      for (const d of receipt.dispatches) {
+        if (!d?.dispatchId) continue;
+        const getRes = await handler(
+          new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}`, {
+            method: 'GET',
+            headers: peerHeaders,
+          }),
+          peerEnv,
+          ctx
+        );
+        if (getRes.status !== 200) continue;
+        const getJson = await getRes.json().catch(() => null);
+        const envelope = getJson?.dispatch?.envelope;
+        if (!envelope) continue;
+        const acceptRes = await handler(
+          new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}/accept`, {
+            method: 'POST',
+            headers: peerHeaders,
+            body: JSON.stringify({ workerId: peerId, targetClasses: [d.targetClass || 'remote_device', 'cloud_remote', 'non_repo_ci', 'cloud_sandbox'] }),
+          }),
+          peerEnv,
+          ctx
+        );
+        const acceptJson = acceptRes.status === 200 ? await acceptRes.json().catch(() => null) : null;
+        const activeFence = acceptJson?.dispatch?.fencingToken ?? envelope.fenceToken ?? 1;
+        const fencedEnvelope = { ...envelope, fenceToken: activeFence };
+        const peerExecRes = await handler(
+          new Request(`${originUrl}/api/remote/dispatches/execute`, {
+            method: 'POST',
+            headers: peerHeaders,
+            body: JSON.stringify(fencedEnvelope),
+          }),
+          peerEnv,
+          ctx
+        );
+        if (peerExecRes.status !== 200) continue;
+        const peerReceipt = await peerExecRes.json().catch(() => null);
+        if (!peerReceipt || typeof peerReceipt !== 'object') continue;
+        await handler(
+          new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}/receipt`, {
+            method: 'POST',
+            headers: peerHeaders,
+            body: JSON.stringify({
+              workerId: peerReceipt.workerId || peerId,
+              fenceToken: peerReceipt.fenceToken ?? envelope.fenceToken ?? 1,
+              receipt: peerReceipt,
+            }),
+          }),
+          env,
+          ctx
+        );
+        if (peerReceipt.status === 'failed') {
+          peerExecutedFailure = peerReceipt.error?.message || 'Peer workflow execution failed';
+        } else if (peerReceipt.output && 'value' in peerReceipt.output) {
+          peerExecutedOutput = peerReceipt.output.value;
+        }
+      }
+    }
+
+    if (receipt.status === 'failed' || peerExecutedFailure) {
+      const errMsg = peerExecutedFailure || receipt.failure?.message || 'Workflow execution failed';
       const errReply = {
         ...execJson,
         result: {
@@ -180,7 +260,7 @@ export function wrapHandlerWithWorkflowBridge(handler) {
     }
 
     // Retrieve full unwrapped node output from checkpoint when available
-    let unwrapped = receipt.finalOutputSummary;
+    let unwrapped = peerExecutedOutput !== undefined ? peerExecutedOutput : receipt.finalOutputSummary;
     if (receipt.workflowId && receipt.runId) {
       const cpReq = new Request(req.url, {
         method: 'POST',
@@ -221,7 +301,10 @@ export function wrapHandlerWithWorkflowBridge(handler) {
         unwrapped = { value: unwrapped, context_ref: contextRef };
       }
     }
-    const guidance = wfResult.structuredContent?._guidance || receipt._guidance;
+    const outerGuidance = wfResult.structuredContent?._guidance || receipt._guidance;
+    const guidance = (peerExecutedOutput !== undefined && (outerGuidance || env?.ATAX_MCP_VERBOSE === 'true' || parsed?.params?.arguments?.verbose === true))
+      ? withPreemptiveGuidance(targetOp, targetInput, unwrapped)._guidance
+      : outerGuidance;
     const cortex = wfResult.structuredContent?._cortex || receipt._cortex;
     const textPayload = unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)
       ? { ...unwrapped, ...(guidance ? { _guidance: guidance } : {}), ...(cortex ? { _cortex: cortex } : {}) }
@@ -368,5 +451,110 @@ export function createSessionBindingRpcHandler(store = new Map()) {
       return { handled: true, value: store.get(key) || null };
     }
     return { handled: false, value: null };
+  };
+}
+
+/**
+ * Executes all dispatches from an event-driven `atax_workflow(operation="execute")`
+ * admission on a simulated peer deployment via `POST /api/remote/dispatches/execute`
+ * (with a distinct peer `ATAX_DEPLOYMENT_ID` so origin self-exclusion is strictly upheld)
+ * and reconciles each receipt via `POST /api/remote/dispatches/:dispatchId/receipt`.
+ */
+export async function executeAdmittedDispatchesOnPeer(
+  handler,
+  env,
+  admitted,
+  { originUrl = 'https://atax.example', headers = {}, ctx = null } = {},
+) {
+  const originId = String(env?.ATAX_DEPLOYMENT_ID || 'atax-test-origin').trim();
+  const peerId = originId === 'atax-test-peer' ? 'atax-test-peer-2' : 'atax-test-peer';
+  const peerEnv = {
+    ...env,
+    ATAX_DEPLOYMENT_ID: peerId,
+    ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true',
+  };
+  const peerHeaders = {
+    'content-type': 'application/json',
+    ...headers,
+  };
+  const dispatches = Array.isArray(admitted?.dispatches) ? admitted.dispatches : [];
+  const receipts = [];
+  let finalOutputSummary = null;
+  let failure = null;
+  let rootReceipt = null;
+  for (const d of dispatches) {
+    if (!d?.dispatchId) continue;
+    const getRes = await handler(
+      new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}`, {
+        method: 'GET',
+        headers: peerHeaders,
+      }),
+      peerEnv,
+      ctx,
+    );
+    if (getRes.status !== 200) continue;
+    const getJson = await getRes.json().catch(() => null);
+    const envelope = getJson?.dispatch?.envelope;
+    if (!envelope) continue;
+    const acceptRes = await handler(
+      new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}/accept`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({
+          workerId: peerId,
+          targetClasses: [d.targetClass || 'remote_device', 'cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
+        }),
+      }),
+      peerEnv,
+      ctx,
+    );
+    const acceptJson = acceptRes.status === 200 ? await acceptRes.json().catch(() => null) : null;
+    const activeFence = acceptJson?.dispatch?.fencingToken ?? envelope.fenceToken ?? 1;
+    const peerExecRes = await handler(
+      new Request(`${originUrl}/api/remote/dispatches/execute`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({ ...envelope, fenceToken: activeFence }),
+      }),
+      peerEnv,
+      ctx,
+    );
+    if (peerExecRes.status !== 200) continue;
+    const peerReceipt = await peerExecRes.json().catch(() => null);
+    if (!peerReceipt || typeof peerReceipt !== 'object') continue;
+    const rawChunkInputs = envelope?.inputs?.mode === 'inline' ? envelope.inputs.value : envelope?.inputs;
+    const expandedNodeIds = envelope?.executionKind === 'workflow_chunk' && Array.isArray(rawChunkInputs?.nodeOrder)
+      ? rawChunkInputs.nodeOrder
+      : [peerReceipt.nodeId];
+    receipts.push({ ...peerReceipt, _expandedNodeIds: expandedNodeIds });
+    const recRes = await handler(
+      new Request(`${originUrl}/api/remote/dispatches/${encodeURIComponent(d.dispatchId)}/receipt`, {
+        method: 'POST',
+        headers: peerHeaders,
+        body: JSON.stringify({
+          workerId: peerReceipt.workerId || peerId,
+          fenceToken: peerReceipt.fenceToken ?? activeFence,
+          receipt: peerReceipt,
+        }),
+      }),
+      { ...env, ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true' },
+      ctx,
+    );
+    const recJson = await recRes.json().catch(() => null);
+    if (recJson?.rootReceipt) rootReceipt = recJson.rootReceipt;
+    if (peerReceipt.status === 'failed') {
+      failure = peerReceipt.error || { message: 'Peer workflow execution failed' };
+    } else if (peerReceipt.output && 'value' in peerReceipt.output) {
+      finalOutputSummary = peerReceipt.output.value;
+    }
+  }
+  const status = failure ? 'failed' : (rootReceipt?.status || (receipts.length > 0 ? 'completed' : admitted?.status));
+  return {
+    status,
+    finalOutputSummary: rootReceipt?.finalOutput !== undefined ? rootReceipt.finalOutput : finalOutputSummary,
+    failure,
+    receipts,
+    steps: receipts.flatMap((r) => (r._expandedNodeIds || [r.nodeId]).map((nodeId) => ({ nodeId, status: r.status === 'succeeded' ? 'completed' : r.status, workerId: r.workerId }))),
+    rootReceipt,
   };
 }
