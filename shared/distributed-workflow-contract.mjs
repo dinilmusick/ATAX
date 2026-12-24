@@ -205,6 +205,8 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
   if (
     explicitClass === 'atax_deployment' ||
     explicitClass === 'cloudflare_worker' ||
+    raw.resourceKind === 'atax_deployment' ||
+    raw.resourceKind === 'cloudflare_worker' ||
     ['atax_deployment', 'cloudflare', 'cloudflare_workers'].includes(provider) ||
     (!explicitClass && hasAppUrl)
   ) return null;
