@@ -12,7 +12,7 @@
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { defaultWorkflowDispatchStore } from './distributed-workflow-dispatcher.mjs';
+import { defaultWorkflowDispatchStore, executeDispatchEnvelopeLocally } from './distributed-workflow-dispatcher.mjs';
 import { createRemoteControlStore, isGroupChannelId, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
 import {
   listChatMentionModels,
@@ -1372,199 +1372,22 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         return json({ error: 'Execution envelope object is required' }, 400);
       }
 
-      const selfDeploymentId = String(env?.ATAX_DEPLOYMENT_ID || env?.__workerDeploymentId || '').trim();
-      const originDeploymentId = String(
-        envelope?.originDeploymentId ||
-          envelope?.policy?.originDeploymentId ||
-          envelope?.gravity?.originDeploymentId ||
-          req.headers.get('x-atax-origin-deployment-id') ||
-          ''
-      ).trim();
-
-      if (selfDeploymentId && originDeploymentId && selfDeploymentId === originDeploymentId) {
-        return json(
-          {
-            ok: false,
-            code: 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN',
-            error: 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN: Originating deployment cannot execute its own workflow workload.',
-            originDeploymentId,
-            selfDeploymentId,
-          },
-          409
-        );
-      }
-
       const workflowService = env?.__workflowService || null;
       if (!workflowService || typeof workflowService.executeWorkflow !== 'function') {
         return json({ error: 'Peer workflow execution service unavailable' }, 503);
       }
 
-      const startedAt = new Date().toISOString();
-      const dispatchDb = env?.__ledgerDb || null;
-      const peerWorkerId = selfDeploymentId || String(envelope?.target?.workerId || 'peer-deployment').trim();
-      const authedPrincipal = !peerSigOk && typeof authenticate === 'function'
-        ? await authenticate(req, env, fetcher, jwksCache).catch(() => null)
-        : null;
-      const envOwnerJwt = String(env?.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
-      const envCanonicalOwner = String(env?.MCP_OWNER_SUBJECT || '').trim();
-      const envelopeOwner = String(envelope.ownerSubject || '').trim();
-      const principalId = envelopeOwner || envOwnerJwt || 'peer-worker';
-      const resolvedOwnerSubject = (envOwnerJwt && envCanonicalOwner && principalId === envOwnerJwt)
-        ? envCanonicalOwner
-        : (envelopeOwner || envCanonicalOwner || 'peer-worker');
-      const principal = authedPrincipal || {
-        id: principalId,
-        ownerSubject: resolvedOwnerSubject,
-        authMethod: (envOwnerJwt && principalId === envOwnerJwt) ? 'jwt' : 'shared',
-        scopes: new Set([
-          'atax:admin',
-          'atax:read',
-          'atax:write',
-          'atax:verify',
-          'atax:github:read',
-          'atax:github:create',
-          'atax:cloudflare:read',
-          'atax:neon:read',
-          'atax:neon:write',
-          'atax:vercel:read',
-          'atax:vercel:write',
-          'atax:supabase:read',
-          'atax:supabase:write',
-          'atax:fmrl:execute',
-        ]),
-      };
-
-      const rawInputs =
-        envelope.inputs && typeof envelope.inputs === 'object' && envelope.inputs.mode === 'inline' && 'value' in envelope.inputs
-          ? envelope.inputs.value
-          : envelope.inputs;
-      let definition;
-      let workflowInputs = {};
-      if (envelope.executionKind === 'workflow_chunk' && Array.isArray(rawInputs?.nodes) && rawInputs.nodes.length > 0) {
-        const nodeOrder = Array.isArray(rawInputs.nodeOrder) && rawInputs.nodeOrder.length > 0
-          ? rawInputs.nodeOrder
-          : rawInputs.nodes.map((n) => n.id);
-        definition = {
-          name: String(envelope.nodeSpec?.label || envelope.nodeId || 'Peer Workflow Chunk'),
-          schemaVersion: 1,
-          nodes: rawInputs.nodes,
-          edges: Array.isArray(rawInputs.edges) ? rawInputs.edges : [],
-          outputNodeId: nodeOrder[nodeOrder.length - 1],
-        };
-        workflowInputs = rawInputs.workflowInputs && typeof rawInputs.workflowInputs === 'object'
-          ? rawInputs.workflowInputs
-          : {};
-      } else {
-        const nodeSpec = envelope.nodeSpec && typeof envelope.nodeSpec === 'object' ? envelope.nodeSpec : {};
-        const nodeId = String(envelope.nodeId || 'step_1');
-        definition = {
-          name: String(nodeSpec.label || nodeId),
-          schemaVersion: 1,
-          nodes: [
-            {
-              id: nodeId,
-              kind: nodeSpec.kind || 'capability_endpoint',
-              capabilityCategory: nodeSpec.capabilityCategory || 'stock',
-              ...(nodeSpec.capabilityId ? { capabilityId: nodeSpec.capabilityId } : {}),
-              ...(nodeSpec.endpointId ? { endpointId: nodeSpec.endpointId } : {}),
-              ...(nodeSpec.operation ? { operation: nodeSpec.operation } : {}),
-              input: (() => {
-                if (!rawInputs || typeof rawInputs !== 'object') return {};
-                const copy = { ...rawInputs };
-                if (
-                  (nodeSpec.kind || 'capability_endpoint') === 'capability_endpoint' &&
-                  nodeSpec.endpointId &&
-                  typeof copy.operation === 'string' &&
-                  /^(android|remote|fs|shell|git|browser|workflow|compute)\./i.test(copy.operation)
-                ) {
-                  delete copy.operation;
-                }
-                return copy;
-              })(),
-              checkpoints: { output: true, maxBytes: 131072 },
-            },
-          ],
-          edges: [],
-          outputNodeId: nodeId,
-        };
-      }
-
-      try {
-        const execResult = await workflowService.executeWorkflow({
-          db: dispatchDb,
-          principal,
-          env,
-          fetcher,
-          definition,
-          inputs: workflowInputs,
-          confirmed: envelope.policy?.confirmationSatisfied === true,
-          timeoutMs: Number(envelope.timeoutMs) || 30_000,
-          awaitCompletion: true,
-          executionMode: 'peer_data_plane',
-          context: {
-            peerExecution: true,
-            originDeploymentId: originDeploymentId || null,
-            selfDeploymentId: selfDeploymentId || null,
-            ...((req.headers.get('mcp-session-id') || envelope?.policy?.sessionId) ? { sessionId: req.headers.get('mcp-session-id') || envelope.policy.sessionId, mcpSessionId: req.headers.get('mcp-session-id') || envelope.policy.sessionId } : {}),
-            ...((req.headers.get('x-atax-client-id') || envelope?.policy?.clientId) ? { clientId: req.headers.get('x-atax-client-id') || envelope.policy.clientId } : {}),
-            ...(envelope?.policy?.workingBrainId ? { workingBrainId: envelope.policy.workingBrainId } : {}),
-          },
-        });
-        const completedAt = new Date().toISOString();
-        const isFailed = execResult?.status === 'failed';
-        const fullOutput = execResult?.[Symbol.for('atax.techne.finalOutput')] !== undefined
-          ? execResult[Symbol.for('atax.techne.finalOutput')]
-          : (execResult?.finalOutputSummary ?? null);
-        const receipt = createExecutionReceipt({
-          dispatchId: envelope.dispatchId,
-          workflowId: envelope.workflowId,
-          runId: envelope.runId,
-          nodeId: envelope.nodeId,
-          workerId: peerWorkerId,
-          status: isFailed ? 'failed' : 'succeeded',
-          attempt: envelope.attempt || 1,
-          fenceToken: envelope.fenceToken || 1,
-          startedAt,
-          completedAt,
-          output: isFailed ? null : fullOutput,
-          error: isFailed
-            ? {
-                code: execResult?.failure?.code || 'PEER_EXECUTION_FAILED',
-                message: execResult?.failure?.message || 'Peer deployment execution failed.',
-                retryable: false,
-              }
-            : null,
-          evidence: [
-            `peer_deployment:${peerWorkerId}`,
-            ...(originDeploymentId ? [`origin_excluded:${originDeploymentId}`] : []),
-          ],
-          gravity: envelope.gravity || null,
-        });
-        return json(receipt, 200);
-      } catch (err) {
-        const completedAt = new Date().toISOString();
-        const receipt = createExecutionReceipt({
-          dispatchId: envelope.dispatchId,
-          workflowId: envelope.workflowId,
-          runId: envelope.runId,
-          nodeId: envelope.nodeId,
-          workerId: peerWorkerId,
-          status: 'failed',
-          attempt: envelope.attempt || 1,
-          fenceToken: envelope.fenceToken || 1,
-          startedAt,
-          completedAt,
-          output: null,
-          error: {
-            code: err?.code || 'PEER_EXECUTION_ERROR',
-            message: err instanceof Error ? err.message : String(err),
-            retryable: false,
-          },
-          evidence: [`peer_deployment:${peerWorkerId}`],
-          gravity: envelope.gravity || null,
-        });
-        return json(receipt, 200);
-      }
+      const receipt = await executeDispatchEnvelopeLocally({
+        envelope,
+        env,
+        fetcher,
+        authenticate,
+        jwksCache,
+        req,
+        peerSigOk,
+        db: env?.__ledgerDb || null,
+      });
+      return json(receipt, 200);
     }
 
     // Authenticated Remote machine routes below
