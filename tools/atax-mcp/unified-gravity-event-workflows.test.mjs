@@ -721,8 +721,13 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     nowMs: NOW,
   });
 
-  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
-  const c2 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW });
+  const rootDispatches = await dispatchStore.listDispatchesForRun(null, { ownerId: principal.id, runId: ack.runId });
+  const n1Pending = rootDispatches.find((d) => d.nodeId === 'n1');
+  const n2Pending = rootDispatches.find((d) => d.nodeId === 'n2');
+  const c1 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: n1Pending.targetWorkerId, dispatchId: n1Pending.dispatchId, nowMs: NOW });
+  const c2 = await dispatchStore.claimDispatchForConsumer(null, { consumerId: n2Pending.targetWorkerId, dispatchId: n2Pending.dispatchId, nowMs: NOW });
+  const workerId1 = c1.targetWorkerId;
+  const workerId2 = c2.targetWorkerId;
 
   // Complete only n1 -> n3 MUST remain locked
   const r1 = await service.reconcileWorkflowDispatchReceipt({
@@ -730,7 +735,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     workflowId: ack.workflowId,
     runId: ack.runId,
-    workerId: 'remote-linux-01',
+    workerId: workerId1,
     dispatchId: c1.dispatchId,
     fencingToken: c1.fencingToken,
     receipt: createExecutionReceipt({
@@ -738,7 +743,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: c1.nodeId,
-      workerId: 'remote-linux-01',
+      workerId: workerId1,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c1.fencingToken,
@@ -755,7 +760,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
     principal,
     workflowId: ack.workflowId,
     runId: ack.runId,
-    workerId: 'remote-linux-01',
+    workerId: workerId2,
     dispatchId: c2.dispatchId,
     fencingToken: c2.fencingToken,
     receipt: createExecutionReceipt({
@@ -763,7 +768,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: c2.nodeId,
-      workerId: 'remote-linux-01',
+      workerId: workerId1,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c2.fencingToken,
@@ -793,7 +798,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: 'n3',
-      workerId: 'remote-linux-01',
+      workerId: workerId1,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c3.fencingToken,
