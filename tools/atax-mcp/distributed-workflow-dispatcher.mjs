@@ -2842,7 +2842,7 @@ export function createDistributedWorkflowDispatcher({
     });
 
     const { chunks: nextChunks, unchunkedReadyNodes: nextUnchunked } = coalesceRemoteWorkflowChunks({
-      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile,
+      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile, externalOnly: true,
     });
     for (const chunk of nextChunks) {
       if (refreshedDispatches.some((d) => d.nodeId === chunk.chunkId && (d.status === 'pending' || d.status === 'accepted' || d.status === 'running' || d.status === 'succeeded'))) continue;
