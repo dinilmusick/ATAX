@@ -998,6 +998,15 @@ export function createHttpPushTargetAdapter({
     targetClass,
 
     async execute({ db, target, dispatch, envelope, timeoutMs = 30_000, nowProvider = () => Date.now(), signal = null }) {
+      const providerKey = String(target?.provider || target?.providerId || '').trim().toLowerCase();
+      if (
+        ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(providerKey) ||
+        ['cloudflare_worker', 'atax_deployment'].includes(target?.targetClass)
+      ) {
+        const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: ATAX and Cloudflare deployments cannot execute workflow workloads.');
+        err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
+        throw err;
+      }
       const baseUrl = String(target?.appUrl || target?.endpointUrl || target?.endpointIdentity || '').trim().replace(/\/+$/, '');
       if (!baseUrl.startsWith('https://') && !baseUrl.startsWith('http://')) {
         const err = new Error(`Target "${target?.workerId}" does not expose a valid HTTP endpoint URL.`);
