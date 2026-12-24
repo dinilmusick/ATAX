@@ -1000,7 +1000,7 @@ export function createHttpPushTargetAdapter({
     async execute({ db, target, dispatch, envelope, timeoutMs = 30_000, nowProvider = () => Date.now(), signal = null }) {
       const providerKey = String(target?.provider || target?.providerId || '').trim().toLowerCase();
       if (
-        ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(providerKey) ||
+        ['cloudflare_workers', 'atax_deployment'].includes(providerKey) ||
         ['cloudflare_worker', 'atax_deployment'].includes(target?.targetClass)
       ) {
         const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: ATAX and Cloudflare deployments cannot execute workflow workloads.');
