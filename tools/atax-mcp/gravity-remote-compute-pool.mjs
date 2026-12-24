@@ -70,9 +70,20 @@ export function isRemoteWorkerOnline(worker, nowMs = Date.now(), staleAfterMs = 
   const execState = String(
     worker.executionState || worker.execution_state || worker.metadata?.executionState || ''
   ).trim().toLowerCase();
-  if (execState === 'offline' || execState === 'draining' || execState === 'disabled') return false;
+  if (execState === 'offline' || execState === 'draining' || execState === 'disabled' || execState === 'suspended') return false;
 
-  if (worker.online === true) return true;
+  const availState = String(
+    worker.availabilityState || worker.availability_state || worker.metadata?.availabilityState || ''
+  ).trim().toLowerCase();
+  if (
+    availState === 'offline' ||
+    availState === 'disabled' ||
+    availState === 'suspended' ||
+    availState === 'misconfigured' ||
+    availState === 'restricted'
+  ) {
+    return false;
+  }
 
   const hbAgeSec = Number(worker.heartbeat_age_seconds ?? worker.heartbeatAgeSeconds);
   if (Number.isFinite(hbAgeSec) && hbAgeSec >= 0) {
@@ -87,8 +98,9 @@ export function isRemoteWorkerOnline(worker, nowMs = Date.now(), staleAfterMs = 
     }
   }
 
-  const status = String(worker.status || '').trim().toLowerCase();
-  return status === 'idle' || status === 'online' || status === 'busy';
+  if (worker.online === true) return true;
+
+  return false;
 }
 
 /**
@@ -123,14 +135,14 @@ export function normalizeRemoteWorkerToGravityDescriptor(
   );
   const protocolVersions = normalizeStrList(worker?.protocolVersions || meta.protocolVersions || []);
   const rawCaps = normalizeStrList(worker?.capabilities || []);
+  const isMobilePlatform = platform === 'android' || platform === 'ios';
+  const supportsGeneralCi = !isMobilePlatform;
 
   const capabilities = [...new Set([
     ...rawCaps,
     'atax_remote',
     'remote_device',
-    'compute',
-    'ci_cd',
-    'non_repo_ci',
+    ...(supportsGeneralCi ? ['compute', 'ci_cd', 'non_repo_ci'] : []),
     ...(platform && platform !== 'unknown' ? [platform] : []),
     ...(arch && arch !== 'unknown' ? [arch] : []),
     ...(protocolVersions.includes('atax-workflow-execution-v1') ? ['workflow_chunk'] : []),
@@ -207,7 +219,13 @@ export function normalizeRemoteWorkerToGravityDescriptor(
       status,
       online,
       targetClass: 'remote_device',
-      executionState: String(worker?.executionState || worker?.execution_state || meta.executionState || 'available'),
+      availabilityState: String(
+        worker?.availabilityState || worker?.availability_state || meta.availabilityState || (online ? 'ready' : 'offline')
+      ),
+      backgroundRestricted: Boolean(worker?.backgroundRestricted ?? worker?.background_restricted ?? meta.backgroundRestricted ?? false),
+      executionState: online
+        ? String(worker?.executionState || worker?.execution_state || meta.executionState || 'available')
+        : 'offline',
       connectionState: String(worker?.connectionState || worker?.connection_state || meta.connectionState || (online ? 'connected' : 'stale')),
     },
     discoveredAt: nowMs,
