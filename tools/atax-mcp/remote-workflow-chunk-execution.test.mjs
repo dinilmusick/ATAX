@@ -121,6 +121,10 @@ test('generic workflow nodes never default to Cloudflare Worker execution', () =
     () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'cloudflare_worker' } }),
     (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
+  assert.throws(
+    () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'atax_deployment' } }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
 });
 
 test('generalized multi-destination chunking dispatches parallel remote + sandbox chunks and unlocks downstream CI chunk on receipt stitch', async () => {
