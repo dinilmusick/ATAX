@@ -287,6 +287,20 @@ test('Cloudflare Worker resources and explicit placements are rejected as workfl
   );
 });
 
+test('Techne Gravity never selects Cloudflare Workers or ATAX deployment replicas for workflow execution', async () => {
+  const cloudflareOnlyPool = {
+    accounts: [
+      { id: 'cf_worker_account', provider: 'cloudflare_workers', account_alias: 'cf-worker', status: 'active', capabilities: ['compute', 'bounded_workflow_node'] },
+      { id: 'atax_deployment_account', provider: 'atax_deployment', account_alias: 'atax-deploy', status: 'active', capabilities: ['compute', 'workflow_node'] },
+    ],
+    localWorkers: [],
+    deployments: [],
+  };
+  const decision = await routeTechneWorkflowNodeViaGravity(cloudflareOnlyPool, { workloadKind: 'workflow_node' }, NOW);
+  assert.equal(decision.ok, false);
+  assert.equal(decision.selected, null);
+});
+
 test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
   const repoCiOnlyPool = {
     accounts: [
