@@ -1510,3 +1510,33 @@ test('E2E Production-Faithful: configLoader without raw Supabase env keys admits
     globalThis.fetch = origFetch;
   }
 });
+
+test('Gravity honors explicit targetClass and requiredCapabilities, selecting peer deployment over non_repo_ci when both exist in the pool', async () => {
+  const originId = '9b776cd1-d4ac-47a6-a888-a540e2865261';
+  const peerId = 'ff4ad8c8-a811-4868-86c6-c8445b4a913b';
+  const nowIso = new Date(NOW).toISOString();
+
+  const decision = await routeUnifiedComputeViaGravity({
+    profile: 'techne_workflow',
+    accounts: [
+      { id: 'acc_av', provider: 'appveyor', account_alias: 'TODADJP', status: 'active', capabilities: ['ci', 'compute'] },
+    ],
+    deployments: [
+      { worker_id: originId, app_url: 'https://atax.todadjp.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+      { worker_id: peerId, app_url: 'https://atax.dextro1n1laevo.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+    ],
+    request: {
+      workloadKind: 'capability_endpoint',
+      targetClass: 'cloud_remote',
+      requiredCapabilities: ['atax_capability_endpoint'],
+      originDeploymentId: originId,
+    },
+    nowMs: NOW,
+  });
+
+  assert.equal(decision.ok, true, JSON.stringify(decision));
+  assert.equal(decision.selected.provider, 'cloudflare_workers');
+  assert.equal(decision.selected.targetClass, 'cloud_remote');
+  assert.equal(decision.selected.workerId, peerId);
+  assert.equal(decision.selected.appUrl, 'https://atax.dextro1n1laevo.workers.dev');
+});

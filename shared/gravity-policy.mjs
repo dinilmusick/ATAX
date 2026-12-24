@@ -819,6 +819,30 @@ export function createAtaxGravityProfileRegistry() {
             return Boolean(originDeploymentId && workerId && workerId === originDeploymentId);
           },
         },
+        {
+          id: 'atax-policy-rule-10',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Resource targetClass does not match the explicitly requested workflow node placement targetClass.',
+          predicate: (resource, request) => {
+            const requiredTargetClass = String(request?.requirements?.targetClass || '').trim();
+            if (!requiredTargetClass) return false;
+            const resTargetClass = String(resource?.metadata?.targetClass || resource?.specs?.targetClass || '').trim();
+            return Boolean(resTargetClass && resTargetClass !== requiredTargetClass);
+          },
+        },
+        {
+          id: 'atax-policy-rule-11',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Resource does not advertise all required capabilities for this workflow node.',
+          predicate: (resource, request) => {
+            const requiredCaps = Array.isArray(request?.requirements?.requiredCapabilities)
+              ? request.requirements.requiredCapabilities.map((c) => String(c || '').trim()).filter(Boolean)
+              : [];
+            if (requiredCaps.length === 0) return false;
+            const resCaps = new Set((Array.isArray(resource?.capabilities) ? resource.capabilities : []).map((c) => String(c || '').trim()));
+            return requiredCaps.some((cap) => !resCaps.has(cap));
+          },
+        },
       ],
     },
     defaultFallback: {
