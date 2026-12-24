@@ -1085,7 +1085,7 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
   const drain = await dispatcher.drainPendingOutboxDispatches({
     db: null,
     consumerId: 'atax-worker-cron-consumer',
-    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    targetClasses: ['non_repo_ci', 'cloud_sandbox'],
     limit: 5,
     nowMs: NOW,
   });
@@ -1105,7 +1105,7 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
   const drain2 = await dispatcher.drainPendingOutboxDispatches({
     db: null,
     consumerId: 'atax-worker-cron-consumer',
-    targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+    targetClasses: ['non_repo_ci', 'cloud_sandbox'],
     limit: 5,
     nowMs: NOW + 1000,
   });
