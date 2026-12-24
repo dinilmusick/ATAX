@@ -583,6 +583,36 @@ export function createWorkflowDispatchStore() {
       if (existingId && outboxByEventId.has(existingId)) {
         return { enqueued: false, duplicate: true, event: cloneJson(outboxByEventId.get(existingId)) };
       }
+      if (db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request('workflow_event_outbox?on_conflict=idempotency_key', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+            body: JSON.stringify({
+              event_id: normalized.eventId,
+              owner_subject: normalized.ownerId,
+              event_type: normalized.eventType,
+              workflow_id: normalized.workflowId,
+              run_id: normalized.runId,
+              dispatch_id: normalized.dispatchId ?? null,
+              node_id: normalized.nodeId ?? null,
+              target_class: normalized.targetClass ?? null,
+              gravity_profile_id: normalized.gravityProfileId ?? null,
+              correlation_id: normalized.correlationId ?? null,
+              idempotency_key: normalized.idempotencyKey,
+              status: 'pending',
+              created_at: normalized.createdAt || new Date(nowMs).toISOString(),
+            }),
+          });
+          if (Array.isArray(rows) && rows.length === 0) {
+            return { enqueued: false, duplicate: true, event: cloneJson(normalized) };
+          }
+        } catch (err) {
+          if (!/404|PGRST205|does not exist/i.test(String(err?.message || err))) {
+            console.warn('[dispatcher:enqueueOutboxEvent]', String(err?.message || err));
+          }
+        }
+      }
       outboxByEventId.set(normalized.eventId, cloneJson(normalized));
       outboxIdByIdempotencyKey.set(normalized.idempotencyKey, normalized.eventId);
       emit({ type: 'outbox.enqueued', event: cloneJson(normalized) });
