@@ -7,7 +7,7 @@ import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
 import { ataxRemoteTools } from './local-worker-tools.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
-import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler, executeAdmittedDispatchesOnPeer } from './test-session-bootstrap.mjs';
 
 function makeTestEnv() {
   return {
@@ -470,32 +470,15 @@ test('Deployment contract: atax_compute_remote_message_send & Android launch_app
     env
   );
   assert.equal(launchRes.status, 200);
-  const wfReceipt = (await launchRes.json())?.result?.structuredContent?.result;
-  assert.equal(wfReceipt.status, 'completed');
-  const cpRes = await handler(
-    new Request('https://atax.test/mcp', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${env.ATAX_MCP_TOKEN}`,
-        'content-type': 'application/json',
-        'mcp-session-id': sessionId,
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 104,
-        method: 'tools/call',
-        params: {
-          name: 'atax_workflow',
-          arguments: {
-            operation: 'checkpoint',
-            input: { workflow_id: wfReceipt.workflowId, run_id: wfReceipt.runId, node_id: 'launch', phase: 'output' },
-          },
-        },
-      }),
-    }),
-    env
-  );
-  const cpJson = await cpRes.json(); const cpResObj = cpJson?.result?.structuredContent?.result; const launchData = cpResObj?.data || cpResObj?.payload || cpResObj?.checkpoint?.payload || cpResObj?.content || wfReceipt?.finalOutputSummary?.value || wfReceipt?.finalOutputSummary;
+  const wfAdmitted = (await launchRes.json())?.result?.structuredContent?.result;
+  assert.equal(wfAdmitted.status, 'admitted');
+  assert.equal(wfAdmitted.executionMode, 'event_driven');
+  const wfPeer = await executeAdmittedDispatchesOnPeer(handler, env, wfAdmitted, {
+    originUrl: 'https://atax.test',
+    headers: { authorization: `Bearer ${env.ATAX_MCP_TOKEN}`, 'mcp-session-id': sessionId },
+  });
+  assert.equal(wfPeer.status, 'completed');
+  const launchData = wfPeer?.finalOutputSummary?.value || wfPeer?.finalOutputSummary;
   assert.equal(launchData.ok, true);
   assert.equal(launchData.command.action, 'launch_app');
   assert.equal(launchData.command.args.packageName, 'com.flipkart.android');
