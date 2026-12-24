@@ -172,8 +172,8 @@ test('intro documentation workflow is admitted event-driven and checkpoints wait
       input: { workflow_id: introReceipt.workflowId, run_id: introReceipt.runId, node_id: 'intro', phase: 'output' },
     },
   });
-  assert.equal(introCpRes.json.result.isError, true);
-  assert.match(introCpRes.json.result.content?.[0]?.text || '', /Checkpoint not found/i);
+  assert.equal(introCpRes.result.isError, true);
+  assert.match(introCpRes.result.content?.[0]?.text || '', /Checkpoint not found/i);
 });
 
 test('client system prompt workflow is admitted event-driven and output waits for an external worker', async () => {
