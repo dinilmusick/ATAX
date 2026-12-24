@@ -308,7 +308,6 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
       'cloudflare_workers',
-      'cloudflare',
       'atax_deployment',
     ]),
     accountDistribution: 'weighted_multi_account_rotation',
@@ -780,13 +779,12 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and verified external cloud sandboxes. Cloudflare Workers and ATAX control-plane deployments are categorically excluded from workflow workload execution.',
+      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and verified external cloud sandboxes. The ATAX Cloudflare Worker and ATAX deployment replicas are control-plane-only; separately registered external Cloud Remote workers may execute workflow nodes.',
     hardExclusions: {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
         ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
         'cloudflare_workers',
-        'cloudflare',
         'atax_deployment',
         'fmrl',
         'github_fmrl',
@@ -818,10 +816,10 @@ export function createAtaxGravityProfileRegistry() {
         {
           id: 'atax-policy-rule-9',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'Cloudflare Workers and ATAX deployment replicas are control-plane only and are never eligible for workflow node execution.',
+          reason: 'The ATAX Cloudflare Worker and ATAX deployment replicas are control-plane only and are never eligible for workflow node execution.',
           predicate: (resource) => {
             const providerKey = normalizeGravityProviderKey(resource.provider);
-            return providerKey === 'cloudflare_workers' || providerKey === 'cloudflare' || providerKey === 'atax_deployment';
+            return providerKey === 'cloudflare_workers' || providerKey === 'atax_deployment' || resource?.targetClass === 'cloudflare_worker' || resource?.targetClass === 'atax_deployment';
           },
         },
       ],
