@@ -819,7 +819,8 @@ export function createAtaxGravityProfileRegistry() {
           reason: 'The ATAX Cloudflare Worker and ATAX deployment replicas are control-plane only and are never eligible for workflow node execution.',
           predicate: (resource) => {
             const providerKey = normalizeGravityProviderKey(resource.provider);
-            return providerKey === 'cloudflare_workers' || providerKey === 'atax_deployment' || resource?.targetClass === 'cloudflare_worker' || resource?.targetClass === 'atax_deployment';
+            const targetClass = String(resource?.targetClass || resource?.metadata?.targetClass || '').trim().toLowerCase();
+            return providerKey === 'cloudflare_workers' || providerKey === 'atax_deployment' || targetClass === 'cloudflare_worker' || targetClass === 'atax_deployment';
           },
         },
       ],
