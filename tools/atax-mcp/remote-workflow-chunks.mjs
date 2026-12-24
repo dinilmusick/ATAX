@@ -93,7 +93,7 @@ export function isRepoOrBurrowNode(node) {
   return REPO_OR_BURROW_PREFIXES.some((prefix) => ep.startsWith(prefix));
 }
 
-export function classifyNodeComputeDestination(node, planNode = null) {
+export function classifyNodeComputeDestination(node, planNode = null, { externalOnly = false } = {}) {
   const kind = String(node?.kind || node?.type || 'capability_endpoint').toLowerCase();
   const isPureGlue = PURE_IN_CHUNK_NODE_KINDS.has(kind);
   const inp = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
@@ -102,6 +102,16 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
   const forbidCi = isRepoOrBurrowNode(node);
   const requestedTargetClass = String(node?.placement?.targetClass || planNode?.targetClass || '').trim().toLowerCase();
+  if (!externalOnly && String(node?.placement?.mode || '').trim().toLowerCase() === 'local_only') {
+    return {
+      targetClass: 'local_only',
+      providerHint,
+      workerId,
+      destinationKey: `local_only:${node.id}`,
+      isPureGlue: false,
+      localOnly: true,
+    };
+  }
   const requestedProvider = String(providerHint || '').trim().toLowerCase();
   if (
     ['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass) ||
@@ -118,7 +128,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
 
   if (!targetClass) {
     if (isRemoteChunkEligibleNode(node)) {
-      targetClass = 'remote_device';
+      targetClass = 'cloud_remote';
     } else if (ep.startsWith('atax_ci_') || ep.startsWith('atax_terra_burrow_ci_') || ep.startsWith('atax_browser_test_') || ep.startsWith('atax_fmrl_')) {
       targetClass = 'non_repo_ci';
     } else if (kind === 'ferna_furnace' || ep.startsWith('atax_ferna_') || ep.startsWith('atax_github_codespace_')) {
@@ -194,7 +204,7 @@ function defaultProviderForTargetClass(targetClass) {
   return 'cloudflare';
 }
 
-export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, resolveGravityProfile, minChunkSize = 2 }) {
+export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, resolveGravityProfile, minChunkSize = 2, externalOnly = false }) {
   const nodes = Array.isArray(definitionSnapshot?.nodes) ? definitionSnapshot.nodes : [];
   const edges = Array.isArray(definitionSnapshot?.edges) ? definitionSnapshot.edges : [];
   const readyNodes = Array.isArray(decomposition?.readyNodes) ? decomposition.readyNodes : [];
@@ -204,7 +214,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const planById = new Map(plannedNodes.map((p) => [p.nodeId, p]));
-  const destById = new Map(nodes.map((n) => [n.id, classifyNodeComputeDestination(n, planById.get(n.id))]));
+  const destById = new Map(nodes.map((n) => [n.id, classifyNodeComputeDestination(n, planById.get(n.id), { externalOnly })]));
   const completedSet = new Set(Array.isArray(decomposition?.completedNodeIds) ? decomposition.completedNodeIds : []);
   const pendingSet = new Set(plannedNodes.filter((p) => p.state === 'in_progress' || p.state === 'pending' || p.state === 'dispatched').map((p) => p.nodeId));
 
@@ -212,7 +222,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
   const seenDest = new Set();
   for (const r of readyNodes) {
     const d = destById.get(r.nodeId);
-    if (!d || d.isPureGlue) continue;
+    if (!d || d.isPureGlue || d.localOnly) continue;
     const rawNode = nodeById.get(r.nodeId);
     if (!seenDest.has(d.destinationKey)) {
       seenDest.add(d.destinationKey);
@@ -229,7 +239,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
     for (const r of readyNodes) {
       if (assigned.has(r.nodeId)) continue;
       const d = destById.get(r.nodeId);
-      if (d && !d.isPureGlue && d.destinationKey === dest.destinationKey) {
+      if (d && !d.isPureGlue && !d.localOnly && d.destinationKey === dest.destinationKey) {
         chunkSet.add(r.nodeId);
         order.push(r.nodeId);
       }
@@ -242,7 +252,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
         if (chunkSet.has(nid) || assigned.has(nid) || completedSet.has(nid) || pendingSet.has(nid)) continue;
         const d = destById.get(nid);
         if (!d) continue;
-        const sameDest = !d.isPureGlue && d.destinationKey === dest.destinationKey;
+        const sameDest = !d.isPureGlue && !d.localOnly && d.destinationKey === dest.destinationKey;
         if (!sameDest && !d.isPureGlue) continue;
         const deps = Array.isArray(p.dependencies) ? p.dependencies : (Array.isArray(p.dependsOn) ? p.dependsOn : []);
         if (deps.length > 0 && deps.every((dep) => completedSet.has(dep) || chunkSet.has(dep)) && deps.some((dep) => chunkSet.has(dep))) {
@@ -356,13 +366,13 @@ export async function tryExecuteFullRemoteChunk({
   );
   const distinctTargets = new Set(
     nodes
-      .map((n) => classifyNodeComputeDestination(n))
-      .filter((d) => !d.isPureGlue)
+       .map((n) => classifyNodeComputeDestination(n))
+      .filter((d) => !d.isPureGlue && !d.localOnly)
       .map((d) => d.targetClass)
   );
-  const isHeavyOrHeterogeneous = isLiveDistributedRuntime && (
+  const hasLocalOnlyNodes = probe.unchunkedReadyNodes.some((node) => String(node?.placement?.mode || '').trim().toLowerCase() === 'local_only');
+  const isHeavyOrHeterogeneous = isLiveDistributedRuntime && !hasLocalOnlyNodes && (
     probe.chunks.length > 1 ||
-    (probe.chunks.length === 1 && !isSingleRemoteChunk) ||
     distinctTargets.size >= 2 ||
     nodes.length >= 5
   );
