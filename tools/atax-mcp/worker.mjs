@@ -1467,7 +1467,10 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
       }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
-    const response=await dispatch(req,env,ctx);
+    const reqEnv=((bootstrapEnv?.ATAX_DEPLOYMENT_ID&&!env.ATAX_DEPLOYMENT_ID)||(ctx&&!env.__executionCtx))
+      ? new Proxy(env,{get(t,k,r){if(k==='ATAX_DEPLOYMENT_ID'&&bootstrapEnv?.ATAX_DEPLOYMENT_ID&&!t.ATAX_DEPLOYMENT_ID)return bootstrapEnv.ATAX_DEPLOYMENT_ID;if(k==='__executionCtx'&&ctx&&!t.__executionCtx)return ctx;return Reflect.get(t,k,r);}})
+      : env;
+    const response=await dispatch(req,reqEnv,ctx);
     console.log('[mcp:req]',req.method,path,response.status);
     const origin=req.headers.get('origin');
     if(!origin||!allowedOrigin(req,env))return response;

@@ -1791,6 +1791,28 @@ export function createDistributedWorkflowDispatcher({
     }
   }
 
+  const effectiveListDeployments = typeof listDeployments === 'function'
+    ? listDeployments
+    : async () => {
+        const sbUrl = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const sbKey = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+        if (!sbUrl || !sbKey || typeof fetcher !== 'function') return [];
+        const res = await fetcher(
+          `${sbUrl}/rest/v1/atax_workers?status=eq.active&select=worker_id,app_url,status,last_heartbeat_at,active_invocations,metadata`,
+          {
+            method: 'GET',
+            headers: {
+              apikey: sbKey,
+              Authorization: `Bearer ${sbKey}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (!res.ok) return [];
+        const rows = await res.json().catch(() => []);
+        return Array.isArray(rows) ? rows : [];
+      };
+
   async function resolveTargets(workflow = null) {
     if (typeof listTargets === 'function') {
       const raw = await listTargets();
@@ -1802,7 +1824,7 @@ export function createDistributedWorkflowDispatcher({
     }
     const targets = await listNormalizedExecutionTargets({
       localWorkerStore,
-      listDeployments,
+      listDeployments: effectiveListDeployments,
       cloudRemoteTargets,
       dispatchStore,
       nowMs: nowProvider(),
@@ -2291,10 +2313,17 @@ export function createDistributedWorkflowDispatcher({
         remoteWorkers = [];
       }
     }
-    if (accounts.length === 0 && remoteWorkers.length === 0) {
+    let deployments = [];
+    try {
+      const listedDeps = await effectiveListDeployments();
+      deployments = Array.isArray(listedDeps) ? listedDeps : [];
+    } catch {
+      deployments = [];
+    }
+    if (accounts.length === 0 && remoteWorkers.length === 0 && deployments.length === 0) {
       return null;
     }
-    return { accounts, remoteWorkers, deployments: [] };
+    return { accounts, remoteWorkers, deployments };
   }
 
   /**
