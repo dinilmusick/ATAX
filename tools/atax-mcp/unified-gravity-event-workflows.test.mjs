@@ -294,6 +294,11 @@ test('Cloudflare Worker resources and explicit placements are rejected as workfl
     'persistent_hosting',
     'Cloudflare hosting may be a deployment destination; its Worker runtime is never a workload executor'
   );
+  assert.equal(
+    mapGravityResourceToTargetClass({ provider: 'cloudflare', targetClass: 'cloud_remote' }),
+    'cloud_remote',
+    'A separately registered external Cloud Remote worker may execute workflow nodes'
+  );
 });
 
 test('Techne Gravity never selects Cloudflare Workers or ATAX deployment replicas for workflow execution', async () => {
