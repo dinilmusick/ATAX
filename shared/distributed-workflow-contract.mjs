@@ -190,8 +190,8 @@ export function containsBrainDumpPayload(value, seen = new WeakSet()) {
 /**
  * Normalizes a registered execution target from any registry:
  *  - `atax_local_workers` (remote_device: linux, darwin/macos, android, ios)
- *  - `atax_workers` (atax_deployment)
- *  - future `cloud_remote` (Cloudflare / Vercel Remote)
+ *  - `atax_workers` deployments (control-plane metadata only; never workload targets)
+ *  - future `cloud_remote` targets (external compute; Cloudflare Worker replicas are excluded)
  *
  * Preserves underlying ownership and lifecycle semantics without conflating registries.
  */
@@ -201,22 +201,25 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
   const meta = isObj(raw.metadata) ? raw.metadata : {};
   const explicitClass = raw.targetClass || raw.target_class || meta.targetClass || meta.target_class || null;
   const hasAppUrl = typeof (raw.appUrl || raw.app_url) === 'string' && String(raw.appUrl || raw.app_url).trim().startsWith('https://');
-  const targetClass = TARGET_CLASSES.includes(explicitClass)
-    ? explicitClass
-    : hasAppUrl
-      ? 'atax_deployment'
-      : 'remote_device';
+  const provider = String(raw.provider || raw.providerId || meta.provider || meta.providerId || '').trim().toLowerCase();
+  if (
+    explicitClass === 'atax_deployment' ||
+    explicitClass === 'cloudflare_worker' ||
+    ['atax_deployment', 'cloudflare', 'cloudflare_workers'].includes(provider) ||
+    (!explicitClass && hasAppUrl)
+  ) return null;
+  const targetClass = TARGET_CLASSES.includes(explicitClass) ? explicitClass : 'remote_device';
 
   const workerId = String(raw.workerId || raw.worker_id || raw.deploymentId || raw.deployment_id || '').trim();
   if (!workerId) return null;
 
   const rawPlatform = String(
-    raw.platform || meta.platform || (targetClass === 'atax_deployment' ? 'cloudflare-worker' : '')
+    raw.platform || meta.platform || ''
   ).trim().toLowerCase();
   const platform = rawPlatform === 'macos' ? 'darwin' : rawPlatform;
   const arch = String(raw.arch || meta.arch || '').trim().toLowerCase();
   const runtime = String(
-    raw.runtime || meta.runtime || (platform === 'android' ? 'android-kotlin' : platform === 'ios' ? 'ios-swift' : targetClass === 'atax_deployment' ? 'cloudflare-worker' : 'node')
+    raw.runtime || meta.runtime || (platform === 'android' ? 'android-kotlin' : platform === 'ios' ? 'ios-swift' : 'node')
   ).trim();
   const runtimeVersion = String(raw.runtimeVersion || raw.runtime_version || meta.nodeVersion || meta.runtimeVersion || '').trim();
 
