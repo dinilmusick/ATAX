@@ -1,10 +1,18 @@
 /**
  * Unified Appium Automation Engine for ATAX Remote.
  *
- * Exposes a single generic, typed execute(request) interface covering:
- *   discover_apps, launch_app, terminate_app, create_session, terminate_session,
- *   inspect_ui, find_elements, click_element, input_text, scroll, swipe,
- *   wait_for, screenshot, read_properties, handle_dialog, navigate, permission_status.
+ * Exposes a single generic, application-agnostic execute(request) interface covering:
+ *   discover_targets, driver_inventory, discover_apps, launch_app, terminate_app,
+ *   create_session, terminate_session, inspect_ui, find_elements, click_element,
+ *   input_text, scroll, swipe, wait_for, screenshot, read_properties, handle_dialog,
+ *   navigate, permission_status.
+ *
+ * Key invariants:
+ *  - Never reports `granted: true` for permissions without a real platform probe.
+ *  - Uses actual viewport dimensions from WebDriver `/window/rect` (never hardcoded 1000px) for scroll/swipe.
+ *  - `wait_for` retries ONLY element-not-found / transient poll errors, never swallowing server/driver failures.
+ *  - `read_properties` distinguishes unsupported attributes from driver/server/session failures.
+ *  - Supports host-vs-target decoupling (`discover_targets`, `driver_inventory`, `deviceId`).
  */
 
 import {
@@ -13,6 +21,7 @@ import {
   DIALOG_ACTIONS,
   NAVIGATION_ACTIONS,
   SCROLL_DIRECTIONS,
+  normalizePermissionResult,
   validateAutomationRequest,
   validateNavigationUrl,
   validateSelector,
@@ -21,14 +30,26 @@ import { createDriverAdapter } from './driver-adapters.mjs';
 import { AppiumSessionManager } from './appium-session-manager.mjs';
 
 export class AppiumAutomationEngine {
-  constructor({ endpointUrl, headers = {}, sessionOptions = {}, appDiscoverer = null, permissionChecker = null } = {}) {
+  constructor({
+    endpointUrl,
+    headers = {},
+    sessionOptions = {},
+    appDiscoverer = null,
+    targetDiscoverer = null,
+    permissionChecker = null,
+    driverInventoryProvider = null,
+    fetchFn = fetch,
+  } = {}) {
     if (!endpointUrl) {
       throw new AutomationError('INVALID_REQUEST', 'endpointUrl is required');
     }
     this.endpointUrl = String(endpointUrl).replace(/\/+$/, '');
     this.headers = { 'content-type': 'application/json', ...headers };
     this.appDiscoverer = appDiscoverer;
+    this.targetDiscoverer = targetDiscoverer;
     this.permissionChecker = permissionChecker;
+    this.driverInventoryProvider = driverInventoryProvider;
+    this.fetchFn = fetchFn;
     this.sessions = new AppiumSessionManager({
       ...sessionOptions,
       onTerminate: async (record) => {
@@ -45,7 +66,7 @@ export class AppiumAutomationEngine {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${this.endpointUrl}${path}`, {
+      const res = await this.fetchFn(`${this.endpointUrl}${path}`, {
         method,
         headers: this.headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -54,7 +75,10 @@ export class AppiumAutomationEngine {
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json?.value?.error) {
         const msg = json?.value?.message || json?.value?.error || `WebDriver HTTP ${res.status}`;
-        throw new Error(msg);
+        const err = new Error(msg);
+        err.httpStatus = res.status;
+        err.wdError = json?.value?.error || null;
+        throw err;
       }
       return json.value;
     } finally {
@@ -78,6 +102,10 @@ export class AppiumAutomationEngine {
 
   async _dispatch(req) {
     switch (req.operation) {
+      case 'driver_inventory':
+        return this._driverInventory(req);
+      case 'discover_targets':
+        return this._discoverTargets(req);
       case 'permission_status':
         return this._permissionStatus(req);
       case 'discover_apps':
@@ -95,14 +123,58 @@ export class AppiumAutomationEngine {
     }
   }
 
+  async _driverInventory() {
+    if (typeof this.driverInventoryProvider !== 'function') {
+      return {
+        ok: true,
+        operation: 'driver_inventory',
+        verified: false,
+        drivers: {},
+        reason: 'No driver inventory provider configured on this engine instance.',
+      };
+    }
+    const inventory = await this.driverInventoryProvider();
+    return {
+      ok: true,
+      operation: 'driver_inventory',
+      verified: true,
+      ...inventory,
+    };
+  }
+
+  async _discoverTargets(req) {
+    if (typeof this.targetDiscoverer !== 'function') {
+      throw new AutomationError(
+        'OPERATION_UNSUPPORTED',
+        'No target discoverer is configured on this engine instance.'
+      );
+    }
+    const targets = await this.targetDiscoverer(req.platform || null);
+    return {
+      ok: true,
+      operation: 'discover_targets',
+      platform: req.platform || 'all',
+      count: Array.isArray(targets) ? targets.length : 0,
+      targets: Array.isArray(targets) ? targets : [],
+    };
+  }
+
   async _permissionStatus(req) {
     if (!req.platform) {
       throw new AutomationError('INVALID_REQUEST', 'platform is required for permission_status');
     }
     const driver = AUTOMATION_DRIVERS[req.platform];
-    const probe = this.permissionChecker
-      ? await this.permissionChecker(req.platform)
-      : { granted: true, source: 'default_unprobed' };
+    const deviceId = req.args.deviceId ? String(req.args.deviceId).trim() : null;
+    const rawProbe = this.permissionChecker
+      ? await this.permissionChecker(req.platform, { deviceId })
+      : {
+          state: 'unverified',
+          granted: false,
+          source: 'no_permission_checker',
+          reason: 'No platform permission checker is configured; permissions cannot be verified.',
+          missingRequirements: [driver.permissionModel],
+        };
+    const normalized = normalizePermissionResult(rawProbe);
     return {
       ok: true,
       operation: 'permission_status',
@@ -110,7 +182,7 @@ export class AppiumAutomationEngine {
       driver: driver.driverKey,
       maturity: driver.maturity,
       permissionModel: driver.permissionModel,
-      ...probe,
+      ...normalized,
     };
   }
 
@@ -121,26 +193,70 @@ export class AppiumAutomationEngine {
     const adapter = createDriverAdapter(req.platform);
     const query = String(req.args.query || '').trim().toLowerCase();
     const limit = Math.min(200, Math.max(1, Number(req.args.limit || 50)));
+    const deviceId = req.args.deviceId ? String(req.args.deviceId).trim() : null;
 
-    let apps;
+    let rawResult;
     if (this.appDiscoverer) {
-      apps = await this.appDiscoverer(req.platform, { query, limit });
+      rawResult = await this.appDiscoverer(req.platform, { query, limit, deviceId });
     } else {
-      apps = await this._wd('GET', `/atax/apps?platform=${encodeURIComponent(req.platform)}`, undefined, req.timeoutMs);
+      rawResult = await this._wd(
+        'GET',
+        `/atax/apps?platform=${encodeURIComponent(req.platform)}${deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : ''}`,
+        undefined,
+        req.timeoutMs
+      );
     }
 
-    const normalized = (Array.isArray(apps) ? apps : [])
+    const rawApps = Array.isArray(rawResult) ? rawResult : Array.isArray(rawResult?.apps) ? rawResult.apps : [];
+    const device = !Array.isArray(rawResult) && rawResult?.device ? rawResult.device : null;
+    const platformLimitation = !Array.isArray(rawResult) && rawResult?.platformLimitation ? rawResult.platformLimitation : null;
+
+    const normalized = rawApps
       .map((a) => adapter.normalizeAppRecord(a))
       .filter((a) => !query || a.name.toLowerCase().includes(query) || a.appId.toLowerCase().includes(query))
       .slice(0, limit);
 
-    return { ok: true, operation: 'discover_apps', platform: req.platform, count: normalized.length, apps: normalized };
+    return {
+      ok: true,
+      operation: 'discover_apps',
+      platform: req.platform,
+      ...(device ? { device } : {}),
+      ...(platformLimitation ? { platformLimitation } : {}),
+      count: normalized.length,
+      apps: normalized,
+    };
   }
 
   async _createSession(req) {
     if (!req.platform) {
       throw new AutomationError('INVALID_REQUEST', 'platform is required for create_session');
     }
+    if (typeof this.driverInventoryProvider === 'function') {
+      const inv = await this.driverInventoryProvider();
+      const entry = inv?.drivers?.[req.platform];
+      if (!entry) {
+        throw new AutomationError(
+          'TARGET_UNAVAILABLE',
+          `Host "${inv?.hostPlatform || 'unknown'}" cannot drive target platform "${req.platform}".`,
+          { hostPlatform: inv?.hostPlatform, targetPlatform: req.platform }
+        );
+      }
+      if (!entry.installed) {
+        throw new AutomationError(
+          'DRIVER_NOT_INSTALLED',
+          `Driver "${entry.driverKey}" for target "${req.platform}" is not installed.`,
+          { targetPlatform: req.platform, driverKey: entry.driverKey }
+        );
+      }
+      if (entry.compatible === false) {
+        throw new AutomationError(
+          'DRIVER_INCOMPATIBLE',
+          (entry.compatibilityWarnings || []).join('; ') || `Driver "${entry.driverKey}" is incompatible.`,
+          { targetPlatform: req.platform, driverKey: entry.driverKey }
+        );
+      }
+    }
+
     const adapter = createDriverAdapter(req.platform);
     const appId = req.args.appId ? String(req.args.appId).trim() : null;
     const deviceId = req.args.deviceId ? String(req.args.deviceId).trim() : null;
@@ -157,12 +273,25 @@ export class AppiumAutomationEngine {
       appId,
       deviceName: req.args.deviceName,
       udid: deviceId,
+      platformVersion: req.args.platformVersion,
+      automationName: req.args.automationName,
       newCommandTimeoutSeconds: req.args.newCommandTimeoutSeconds,
       showServerLogs: req.args.showServerLogs,
       serverStartupTimeout: req.args.serverStartupTimeout,
       prerun: req.args.prerun,
       display: req.args.display,
       appArgs: req.args.appArgs,
+      appActivity: req.args.appActivity,
+      noReset: req.args.noReset,
+      skipDeviceInitialization: req.args.skipDeviceInitialization,
+      uiautomator2ServerInstallTimeout: req.args.uiautomator2ServerInstallTimeout,
+      systemPort: req.args.systemPort,
+      wdaLocalPort: req.args.wdaLocalPort,
+      xcodeOrgId: req.args.xcodeOrgId,
+      xcodeSigningId: req.args.xcodeSigningId,
+      updatedWDABundleId: req.args.updatedWDABundleId,
+      showXcodeLog: req.args.showXcodeLog,
+      linuxBackend: req.args.linuxBackend,
     });
 
     try {
@@ -215,6 +344,52 @@ export class AppiumAutomationEngine {
       throw new AutomationError('ELEMENT_NOT_FOUND', `Element not found for ${selector.strategy}=${selector.value}`);
     }
     return elementId;
+  }
+
+  /**
+   * Resolves the real viewport dimensions for the active session via W3C `/window/rect`
+   * (with fallback to `/window/size`) rather than multiplying by a hardcoded constant.
+   */
+  async _resolveViewport(session, args, timeoutMs) {
+    if (args?.viewport && Number(args.viewport.width) > 0 && Number(args.viewport.height) > 0) {
+      return {
+        width: Math.round(Number(args.viewport.width)),
+        height: Math.round(Number(args.viewport.height)),
+        source: 'request_arg',
+      };
+    }
+    const sid = session.appiumSessionId;
+    try {
+      const rect = await this._wd('GET', `/session/${sid}/window/rect`, undefined, Math.min(timeoutMs, 5000));
+      if (Number(rect?.width) > 0 && Number(rect?.height) > 0) {
+        const vp = { width: Math.round(Number(rect.width)), height: Math.round(Number(rect.height)), source: 'window_rect' };
+        session._viewport = vp;
+        return vp;
+      }
+    } catch {
+      // Fall back to legacy /window/size
+    }
+    try {
+      const size = await this._wd('GET', `/session/${sid}/window/size`, undefined, Math.min(timeoutMs, 5000));
+      if (Number(size?.width) > 0 && Number(size?.height) > 0) {
+        const vp = { width: Math.round(Number(size.width)), height: Math.round(Number(size.height)), source: 'window_size' };
+        session._viewport = vp;
+        return vp;
+      }
+    } catch {
+      // Fall back to cached viewport if available
+    }
+    if (session._viewport) return session._viewport;
+    throw new AutomationError(
+      'DRIVER_ERROR',
+      'Unable to determine session viewport dimensions from /window/rect or /window/size.'
+    );
+  }
+
+  _scaleToViewport(normX, normY, viewport) {
+    const x = Math.min(viewport.width - 1, Math.max(0, Math.round(normX * viewport.width)));
+    const y = Math.min(viewport.height - 1, Math.max(0, Math.round(normY * viewport.height)));
+    return { x, y };
   }
 
   async _runOperation(req, session, adapter) {
@@ -281,21 +456,26 @@ export class AppiumAutomationEngine {
         if (!SCROLL_DIRECTIONS.includes(direction)) {
           throw new AutomationError('INVALID_REQUEST', `scroll direction must be one of ${SCROLL_DIRECTIONS.join(', ')}`);
         }
+        const viewport = await this._resolveViewport(session, req.args, t);
         const coords = adapter.buildScrollPayload({ direction, distance: Number(req.args.distance || 0.6) });
+        const start = this._scaleToViewport(coords.startX, coords.startY, viewport);
+        const end = this._scaleToViewport(coords.endX, coords.endY, viewport);
+        const pointerType = (session.platform === 'macos' || session.platform === 'linux') ? 'mouse' : 'touch';
+
         await this._wd('POST', `/session/${sid}/actions`, {
           actions: [{
             type: 'pointer',
-            id: 'finger1',
-            parameters: { pointerType: 'touch' },
+            id: 'pointer1',
+            parameters: { pointerType },
             actions: [
-              { type: 'pointerMove', duration: 0, x: Math.round(coords.startX * 1000), y: Math.round(coords.startY * 1000) },
+              { type: 'pointerMove', duration: 0, x: start.x, y: start.y },
               { type: 'pointerDown', button: 0 },
-              { type: 'pointerMove', duration: 300, x: Math.round(coords.endX * 1000), y: Math.round(coords.endY * 1000) },
+              { type: 'pointerMove', duration: 300, x: end.x, y: end.y },
               { type: 'pointerUp', button: 0 },
             ],
           }],
         }, t);
-        return { ok: true, operation: 'scroll', sessionId: session.sessionId, direction };
+        return { ok: true, operation: 'scroll', sessionId: session.sessionId, direction, viewport, start, end };
       }
 
       case 'swipe': {
@@ -304,38 +484,54 @@ export class AppiumAutomationEngine {
         if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 1)) {
           throw new AutomationError('INVALID_REQUEST', 'swipe requires normalized startX, startY, endX, endY in [0, 1]');
         }
+        const viewport = await this._resolveViewport(session, req.args, t);
+        const start = this._scaleToViewport(nums[0], nums[1], viewport);
+        const end = this._scaleToViewport(nums[2], nums[3], viewport);
+        const pointerType = (session.platform === 'macos' || session.platform === 'linux') ? 'mouse' : 'touch';
+
         await this._wd('POST', `/session/${sid}/actions`, {
           actions: [{
             type: 'pointer',
-            id: 'finger1',
-            parameters: { pointerType: 'touch' },
+            id: 'pointer1',
+            parameters: { pointerType },
             actions: [
-              { type: 'pointerMove', duration: 0, x: Math.round(nums[0] * 1000), y: Math.round(nums[1] * 1000) },
+              { type: 'pointerMove', duration: 0, x: start.x, y: start.y },
               { type: 'pointerDown', button: 0 },
-              { type: 'pointerMove', duration: durationMs, x: Math.round(nums[2] * 1000), y: Math.round(nums[3] * 1000) },
+              { type: 'pointerMove', duration: Number(durationMs) || 300, x: end.x, y: end.y },
               { type: 'pointerUp', button: 0 },
             ],
           }],
         }, t);
-        return { ok: true, operation: 'swipe', sessionId: session.sessionId };
+        return { ok: true, operation: 'swipe', sessionId: session.sessionId, viewport, start, end };
       }
 
       case 'wait_for': {
         const selector = validateSelector(req.args.selector);
         const waitTimeoutMs = Math.min(30000, Math.max(250, Number(req.args.waitTimeoutMs || 5000)));
-        const pollIntervalMs = Math.min(2000, Math.max(100, Number(req.args.pollIntervalMs || 250)));
+        const pollIntervalMs = Math.min(2000, Math.max(50, Number(req.args.pollIntervalMs || 250)));
         const deadline = Date.now() + waitTimeoutMs;
+
         while (Date.now() < deadline) {
           try {
-            const elementId = await this._findElement(sid, adapter, selector, pollIntervalMs + 500);
+            const elementId = await this._findElement(sid, adapter, selector, Math.min(t, pollIntervalMs + 1000));
             return { ok: true, operation: 'wait_for', sessionId: session.sessionId, found: true, elementId };
           } catch (err) {
             const mapped = adapter.mapError(err);
-            if (mapped.code === 'PERMISSION_DENIED' || mapped.code === 'SESSION_EXPIRED') throw mapped;
+            // ONLY retry element-not-found or transient poll timeouts; propagate genuine driver/server/session errors immediately.
+            const isRetryableWaitError = mapped.code === 'ELEMENT_NOT_FOUND' || mapped.code === 'TIMEOUT';
+            if (!isRetryableWaitError) {
+              throw mapped;
+            }
           }
-          await new Promise((r) => setTimeout(r, pollIntervalMs));
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, remaining)));
         }
-        throw new AutomationError('TIMEOUT', `Timed out waiting for ${selector.strategy}=${selector.value}`);
+        throw new AutomationError('TIMEOUT', `Timed out waiting for ${selector.strategy}=${selector.value}`, {
+          selector,
+          waitTimeoutMs,
+          retryable: true,
+        });
       }
 
       case 'screenshot': {
@@ -349,18 +545,38 @@ export class AppiumAutomationEngine {
           ? req.args.attributes
           : ['text', 'label', 'enabled', 'displayed'];
         const properties = {};
+        const unsupportedAttributes = [];
+
         for (const attr of attributes) {
           try {
             if (attr === 'text') {
               properties.text = await this._wd('GET', `/session/${sid}/element/${elementId}/text`, undefined, t);
             } else {
-              properties[attr] = await this._wd('GET', `/session/${sid}/element/${elementId}/attribute/${encodeURIComponent(attr)}`, undefined, t);
+              properties[attr] = await this._wd(
+                'GET',
+                `/session/${sid}/element/${elementId}/attribute/${encodeURIComponent(attr)}`,
+                undefined,
+                t
+              );
             }
-          } catch {
-            properties[attr] = null;
+          } catch (err) {
+            const mapped = adapter.mapError(err);
+            if (mapped.code === 'ATTRIBUTE_UNSUPPORTED') {
+              properties[attr] = null;
+              unsupportedAttributes.push(attr);
+            } else {
+              throw mapped;
+            }
           }
         }
-        return { ok: true, operation: 'read_properties', sessionId: session.sessionId, elementId, properties };
+        return {
+          ok: true,
+          operation: 'read_properties',
+          sessionId: session.sessionId,
+          elementId,
+          properties,
+          ...(unsupportedAttributes.length > 0 ? { unsupportedAttributes } : {}),
+        };
       }
 
       case 'handle_dialog': {
@@ -388,5 +604,9 @@ export class AppiumAutomationEngine {
       default:
         throw new AutomationError('INVALID_REQUEST', `Unhandled operation "${req.operation}"`);
     }
+  }
+
+  async shutdown(reason = 'engine_shutdown') {
+    return this.sessions.shutdown(reason);
   }
 }

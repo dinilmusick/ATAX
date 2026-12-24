@@ -1,18 +1,25 @@
 /**
- * Temporary Compatibility Adapter: Legacy Android AccessibilityService Actions -> Unified Appium API.
+ * Compatibility Adapter: Legacy Android AccessibilityService Actions -> Canonical Appium UiAutomator2 API.
  *
- * Maps the 12 existing ANDROID_AUTOMATION_ACTIONS from shared/atax-remote-contracts.mjs
- * onto AppiumAutomationEngine requests without breaking existing Techne workflows.
- *
- * MIGRATION & REMOVAL PLAN:
- *   Phase 1 (Current): Legacy callers route through this adapter to Appium UiAutomator2.
- *   Phase 2: Migrate ATAX MCP tools (atax_compute_remote_android_accessibility_command)
- *            to emit unified Appium operations directly.
- *   Phase 3: Mark legacy actions deprecated with telemetry warnings for 30 days.
- *   Phase 4: Remove this adapter once zero legacy action calls are observed.
+ * Architectural Reconciliation Policy:
+ *  - Generic Android UI automation executes through host-side Appium UiAutomator2 (connected via ADB).
+ *  - Silent fallback from Appium UiAutomator2 to on-device AtaxAccessibilityService is FORBIDDEN.
+ *  - On-device AtaxAccessibilityService remains an explicit, opt-in, owner-authorized fallback only
+ *    when no Appium host is connected and the caller explicitly opts in, preserving all security
+ *    invariants (AndroidAutomationGuard, blocked security packages, password redaction, confirmation,
+ *    command expiry, and audit trail).
  */
 
 import { AutomationError } from './appium-automation-contracts.mjs';
+
+export const LEGACY_ANDROID_MIGRATION_POLICY = Object.freeze({
+  canonicalEngine: 'appium_uiautomator2',
+  silentFallbackAllowed: false,
+  onDeviceAccessibilityScope:
+    'Explicit opt-in compatibility mode only when no host-side Appium UiAutomator2 worker is available; ' +
+    'must enforce owner authorization, AndroidAutomationGuard allowlist, blocked security packages, ' +
+    'password redaction, confirmation prompts, and command expiration.',
+});
 
 function mapLegacySelector(args = {}) {
   if (args.viewId) return { strategy: 'id', value: args.viewId };
@@ -22,19 +29,36 @@ function mapLegacySelector(args = {}) {
   return null;
 }
 
-export function translateLegacyAndroidCommand(legacyCmd, { ownerId, sessionId = null } = {}) {
+export function translateLegacyAndroidCommand(
+  legacyCmd,
+  { ownerId, sessionId = null, deviceId = null, allowSilentFallback = false } = {}
+) {
+  if (allowSilentFallback) {
+    throw new AutomationError(
+      'SECURITY_VIOLATION',
+      'Silent fallback from Appium UiAutomator2 to on-device AccessibilityService is prohibited.'
+    );
+  }
   const { action, args = {}, timeoutMs, idempotencyKey } = legacyCmd || {};
-  const base = { ownerId, platform: 'android', sessionId, timeoutMs, idempotencyKey };
+  const base = {
+    ownerId,
+    platform: 'android',
+    sessionId,
+    timeoutMs,
+    idempotencyKey,
+    executionRoute: LEGACY_ANDROID_MIGRATION_POLICY.canonicalEngine,
+  };
+  const deviceArgs = deviceId ? { deviceId } : {};
 
   switch (action) {
     case 'list_apps':
-      return { ...base, operation: 'discover_apps', args: { query: args.query, limit: args.limit } };
+      return { ...base, operation: 'discover_apps', args: { ...deviceArgs, query: args.query, limit: args.limit } };
     case 'launch_app':
-      return { ...base, operation: 'launch_app', args: { appId: args.packageName } };
+      return { ...base, operation: 'launch_app', args: { ...deviceArgs, appId: args.packageName } };
     case 'open_url':
-      return { ...base, operation: 'launch_app', args: { url: args.url } };
+      return { ...base, operation: 'launch_app', args: { ...deviceArgs, url: args.url } };
     case 'accessibility_status':
-      return { ...base, operation: 'permission_status', args: {} };
+      return { ...base, operation: 'permission_status', args: { ...deviceArgs } };
     case 'ui_inspect':
       return { ...base, operation: 'inspect_ui', args: {} };
     case 'ui_click': {
