@@ -747,7 +747,7 @@ export function createUnifiedComputePoolResourceSource({
         }));
       }
 
-      // 2. Peer ATAX / Cloudflare Worker deployments (explicitly bounded workloads only)
+      // 2. Peer ATAX / Cloudflare deployments (discoverable for metadata; excluded from Techne workload execution)
       for (const dep of Array.isArray(deployments) ? deployments : []) {
         const depId = String(dep.workerId || dep.worker_id || dep.id || dep.scriptId || '').trim();
         if (!depId) continue;
