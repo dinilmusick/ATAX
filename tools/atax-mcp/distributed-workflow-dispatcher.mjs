@@ -980,15 +980,20 @@ export function createRemoteDeviceTargetAdapter({
 }
 
 /**
- * HTTP push adapter for peer `atax_deployment` or future `cloud_remote` targets
+ * HTTP push adapter for external `cloud_remote` targets only
  * implementing `POST <endpoint>/api/remote/dispatches/execute` with `atax-workflow-execution-v1`.
  */
 export function createHttpPushTargetAdapter({
-  targetClass = 'atax_deployment',
+  targetClass = 'cloud_remote',
   fetcher = globalThis.fetch,
   getAuthHeader = null,
   dispatchStore = defaultWorkflowDispatchStore,
 } = {}) {
+  if (targetClass === 'atax_deployment' || targetClass === 'cloudflare_worker') {
+    const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: ATAX and Cloudflare deployments cannot execute workflow workloads.');
+    err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
+    throw err;
+  }
   return {
     targetClass,
 
