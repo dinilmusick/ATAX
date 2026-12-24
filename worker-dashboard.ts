@@ -280,7 +280,13 @@ export function createDashboardWorker(
       if (sbUrl && sbKey) {
         try {
           const dispMod = (await import('./tools/atax-mcp/distributed-workflow-dispatcher.mjs')) as Record<string, any>;
-          const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env: mergedEnv });
+          const cronEnv = {
+            ...mergedEnv,
+            ...(mergedEnv.ATAX_DEPLOYMENT_ID || workerState?.workerId
+              ? { ATAX_DEPLOYMENT_ID: String(mergedEnv.ATAX_DEPLOYMENT_ID || workerState?.workerId) }
+              : {}),
+          };
+          const dispatcher = dispMod.createDistributedWorkflowDispatcher({ env: cronEnv });
           const rpcDb = {
             async rpc(fnName: string, params: Record<string, unknown> = {}) {
               const r = await fetch(`${sbUrl}/rest/v1/rpc/${encodeURIComponent(fnName)}`, {
@@ -296,6 +302,22 @@ export function createDashboardWorker(
               if (!r.ok) throw new Error(`Supabase RPC ${fnName} failed (${r.status})`);
               return r.json().catch(() => null);
             },
+            async request(path: string, init: RequestInit = {}) {
+              const cleanPath = String(path || '').replace(/^\/+/, '');
+              const r = await fetch(`${sbUrl}/rest/v1/${cleanPath}`, {
+                ...init,
+                headers: {
+                  apikey: sbKey,
+                  Authorization: `Bearer ${sbKey}`,
+                  Accept: 'application/json',
+                  ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+                  ...(init.headers as Record<string, string> | undefined),
+                },
+              });
+              if (!r.ok) throw new Error(`Supabase REST ${cleanPath} failed (${r.status})`);
+              if (r.status === 204) return null;
+              return r.json().catch(() => null);
+            },
           };
           await rpcDb.rpc('atax_mcp_workflow_runs_reconcile_stale_v1', {
             owner_subject_in: '*',
@@ -304,10 +326,35 @@ export function createDashboardWorker(
           await dispatcher.drainPendingOutboxDispatches({
             db: rpcDb,
             consumerId: workerState?.workerId || 'atax-worker-cron-consumer',
-            targetClasses: ['non_repo_ci', 'cloud_sandbox', 'cloudflare_worker'],
+            targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
             limit: 5,
             leaseSeconds: 60,
-            env: mergedEnv,
+            env: cronEnv,
+            onReceipt: async ({ dispatch, receipt }: Record<string, any>) => {
+              if (!dispatch?.runId || !dispatch?.workflowId || !dispatch?.ownerId || !receipt) return;
+              const isFailed = receipt.status === 'failed' || receipt.status === 'timed_out' || receipt.status === 'cancelled';
+              const outputVal = receipt?.output && typeof receipt.output === 'object' && 'value' in receipt.output
+                ? receipt.output.value
+                : receipt?.output ?? null;
+              await rpcDb.rpc('atax_mcp_workflow_run_record_v1', {
+                owner_subject_in: dispatch.ownerId,
+                payload: {
+                  id: dispatch.runId,
+                  workflowId: dispatch.workflowId,
+                  status: isFailed ? 'failed' : 'completed',
+                  finalOutputSummary: isFailed ? null : outputVal,
+                  failure: isFailed ? (receipt.error || { message: 'Peer execution failed' }) : null,
+                  completedAt: receipt.completedAt || new Date().toISOString(),
+                  nodeSummaries: [{
+                    nodeId: dispatch.nodeId,
+                    status: receipt.status === 'succeeded' ? 'completed' : receipt.status,
+                    dispatchId: dispatch.dispatchId,
+                    workerId: receipt.workerId || dispatch.targetWorkerId || null,
+                    targetClass: dispatch.targetClass,
+                  }],
+                },
+              }).catch(() => undefined);
+            },
           });
         } catch {
           // Non-fatal: pending outbox events remain durable in Supabase for the next consumer tick.
@@ -397,14 +444,25 @@ export function createDashboardWorker(
         const typedEnv = env as Record<string, string | undefined>;
         if (
           (url.pathname === '/mcp' && request.method === 'POST') ||
+          (url.pathname === '/api/remote/dispatches/execute' && request.method === 'POST') ||
+          (url.pathname === '/api/local-workers/dispatches/execute' && request.method === 'POST') ||
           url.pathname.includes('/messages/mentions') ||
           (url.pathname.endsWith('/messages') && request.method === 'POST')
         ) {
           await hydrateBrainStateFromSupabase(typedEnv);
         }
         const beforeUpdatedAt = getBrainStateUpdatedAt();
+        if (
+          !workerState?.workerId &&
+          String(env.APP_URL || '').trim() &&
+          (url.pathname === '/mcp' || url.pathname === '/api/remote/dispatches/execute' || url.pathname === '/api/local-workers/dispatches/execute')
+        ) {
+          await ensureWorkerRegistered(env, requestCfColo).catch(() => undefined);
+        }
+        const resolvedDeploymentId = String(env.ATAX_DEPLOYMENT_ID || workerState?.workerId || '').trim();
         const mcpEnv = {
           ...env,
+          ...(resolvedDeploymentId ? { ATAX_DEPLOYMENT_ID: resolvedDeploymentId } : {}),
           __isSettingsSessionAuthenticated: () =>
             settingsFactory(env as Record<string, string | undefined>).authenticated(request),
           __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>

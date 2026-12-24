@@ -22,7 +22,7 @@ const NOW = Date.parse('2026-12-16T06:00:00.000Z');
 const FRESH_HB = new Date(NOW - 10_000).toISOString();
 const STALE_HB = new Date(NOW - 300_000).toISOString();
 
-test('Fleet normalization: Linux, macOS, Android, iOS, ATAX deployment, and Cloud Remote normalize accurately', () => {
+test('Fleet normalization: device targets normalize accurately and ATAX deployments are excluded from workflow execution', () => {
   const linux = normalizeExecutionTarget({
     worker_id: 'linux-box-1',
     platform: 'linux',
@@ -79,8 +79,7 @@ test('Fleet normalization: Linux, macOS, Android, iOS, ATAX deployment, and Clou
     last_heartbeat_at: FRESH_HB,
     max_concurrency: 10,
   }, { nowMs: NOW });
-  assert.equal(deployment.targetClass, 'atax_deployment');
-  assert.equal(deployment.online, true);
+  assert.equal(deployment, null, 'ATAX deployments are control-plane endpoints, not workflow workload targets');
 });
 
 test('Fleet placement: respects heartbeat freshness, capabilities, concurrency limits, owner authorization, and scoring', () => {

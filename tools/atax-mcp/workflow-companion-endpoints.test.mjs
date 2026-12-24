@@ -198,7 +198,7 @@ test('atax_workflow_handle_suggest targets a workflow node handle and suggests c
   assert.ok(Array.isArray(data.suggestions) && data.suggestions.length > 0, 'catalog suggestions should be returned');
 });
 
-test('atax_workflow_debug inspects checkpoints, node data, and edge data for a ran workflow', async () => {
+test('atax_workflow_debug inspects admitted dispatch state without coordinator-side execution', async () => {
   const { callTool, bindSession } = makeTestHarness();
   await bindSession();
 
@@ -231,7 +231,9 @@ test('atax_workflow_debug inspects checkpoints, node data, and edge data for a r
   });
   assert.ok(!execRes.isError, `Workflow execution failed: ${JSON.stringify(execRes)}`);
   const receipt = execRes.structuredContent.result;
-  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.status, 'admitted');
+  assert.equal(receipt.executionMode, 'event_driven');
+  assert.ok(receipt.initialDispatchIds.length > 0);
 
   const debugRes = await callTool(PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME, {
     run_id: receipt.runId,
@@ -241,13 +243,13 @@ test('atax_workflow_debug inspects checkpoints, node data, and edge data for a r
   const debug = debugRes.structuredContent.result;
   assert.equal(debug.runId, receipt.runId);
   assert.equal(debug.workflowId, receipt.workflowId);
-  assert.equal(debug.status, 'completed');
+  assert.equal(debug.status, 'admitted');
   assert.ok(Array.isArray(debug.nodes) && debug.nodes.length === 2);
   assert.ok(Array.isArray(debug.edges) && debug.edges.length === 1);
   assert.equal(debug.edges[0].source, 'step_a');
   assert.equal(debug.edges[0].target, 'step_b');
-  assert.equal(debug.edges[0].data?.payload, 'hello');
-  assert.ok(Array.isArray(debug.checkpoints) && debug.checkpoints.length >= 2);
+  assert.equal(debug.edges[0].data?.payload, undefined);
+  assert.deepEqual(debug.checkpoints, [], 'Coordinator must not create node checkpoints before an external worker receipt.');
 
   // Filter to a single node
   const nodeOnly = await callTool(PUBLIC_MCP_WORKFLOW_DEBUG_TOOL_NAME, {

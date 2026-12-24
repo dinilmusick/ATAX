@@ -1422,7 +1422,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
       }catch{return json({error:'Authorization server discovery failed'},502);}
     }
     if(url.pathname==='/api/remote'||url.pathname.startsWith('/api/remote/')||url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
-      return handleLocalWorkerRequest(req,{...env,__workflowService:capabilityWorkflowService},fetcher,authenticate,jwksCache);
+      return handleLocalWorkerRequest(req,{...env,...(env.ATAX_DEPLOYMENT_ID?{ATAX_DEPLOYMENT_ID:env.ATAX_DEPLOYMENT_ID}:{}),...(env.__peerDispatchSecret?{__peerDispatchSecret:env.__peerDispatchSecret}:{}),__workflowService:capabilityWorkflowService,...(ctx?{__executionCtx:ctx}:{})},fetcher,authenticate,jwksCache);
     }
     if(url.pathname==='/socket'){
       if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...safeHeaders,allow:'POST, OPTIONS'}});
@@ -1467,7 +1467,11 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
       }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
-    const response=await dispatch(req,env,ctx);
+    const peerDispatchSecret=String(bootstrapEnv?.ATAX_SUPABASE_SECRET_KEY||bootstrapEnv?.SUPABASE_SERVICE_ROLE_KEY||env?.ATAX_SUPABASE_SECRET_KEY||env?.SUPABASE_SERVICE_ROLE_KEY||'').trim();
+    const reqEnv=((bootstrapEnv?.ATAX_DEPLOYMENT_ID&&!env.ATAX_DEPLOYMENT_ID)||(ctx&&!env.__executionCtx)||(peerDispatchSecret&&!env.__peerDispatchSecret))
+      ? new Proxy(env,{get(t,k,r){if(k==='ATAX_DEPLOYMENT_ID'&&bootstrapEnv?.ATAX_DEPLOYMENT_ID&&!t.ATAX_DEPLOYMENT_ID)return bootstrapEnv.ATAX_DEPLOYMENT_ID;if(k==='__executionCtx'&&ctx&&!t.__executionCtx)return ctx;if(k==='__peerDispatchSecret'&&peerDispatchSecret&&!t.__peerDispatchSecret)return peerDispatchSecret;return Reflect.get(t,k,r);}})
+      : env;
+    const response=await dispatch(req,reqEnv,ctx);
     console.log('[mcp:req]',req.method,path,response.status);
     const origin=req.headers.get('origin');
     if(!origin||!allowedOrigin(req,env))return response;

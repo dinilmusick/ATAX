@@ -303,8 +303,6 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'e2b',
       'modal',
       'docker',
-      'cloudflare_workers',
-      'atax_deployment',
     ]),
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
@@ -779,7 +777,7 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), verified cloud sandboxes, and explicitly compatible bounded Cloudflare Workers. Hard-excludes Codespaces, repository-hosted CI, FMRL, and heavy Supabase/database Edge Functions.',
+      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and verified external cloud sandboxes. The originating ATAX deployment is excluded from its own workflow; peer ATAX deployments may execute compatible bounded chunks.',
     hardExclusions: {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
@@ -814,17 +812,35 @@ export function createAtaxGravityProfileRegistry() {
         {
           id: 'atax-policy-rule-9',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'Cloudflare Worker replica is only eligible for explicitly compatible bounded workflow nodes.',
+          reason: 'Non-repository CI is skipped for bounded Techne capability/eval nodes when an eligible Cloudflare deployment has capacity.',
           predicate: (resource, request) => {
-            const req = request?.requirements || {};
-            const providerKey = normalizeGravityProviderKey(resource.provider);
-            if (providerKey !== 'cloudflare_workers' && providerKey !== 'cloudflare' && providerKey !== 'atax_deployment') {
-              return false;
-            }
-            if (req.heavyExecution === true) return true;
-            if (typeof req.estimatedDurationSeconds === 'number' && req.estimatedDurationSeconds > 25) return true;
-            if (req.requireShellOrRepoCheckout === true) return true;
-            return false;
+            if (request?.requirements?.excludeNonRepoCiForBoundedTechne !== true) return false;
+            const execClass = String(resource?.specs?.executionClass || resource?.metadata?.targetClass || '').trim();
+            return execClass === 'non_repo_ci';
+          },
+        },
+        {
+          id: 'atax-policy-rule-10',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Resource targetClass does not match the explicitly requested workflow node placement targetClass.',
+          predicate: (resource, request) => {
+            const requiredTargetClass = String(request?.requirements?.targetClass || '').trim();
+            if (!requiredTargetClass) return false;
+            const resTargetClass = String(resource?.metadata?.targetClass || resource?.specs?.targetClass || '').trim();
+            return Boolean(resTargetClass && resTargetClass !== requiredTargetClass);
+          },
+        },
+        {
+          id: 'atax-policy-rule-11',
+          code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+          reason: 'Resource does not advertise all required capabilities for this workflow node.',
+          predicate: (resource, request) => {
+            const requiredCaps = Array.isArray(request?.requirements?.requiredCapabilities)
+              ? request.requirements.requiredCapabilities.map((c) => String(c || '').trim()).filter(Boolean)
+              : [];
+            if (requiredCaps.length === 0) return false;
+            const resCaps = new Set((Array.isArray(resource?.capabilities) ? resource.capabilities : []).map((c) => String(c || '').trim()));
+            return requiredCaps.some((cap) => !resCaps.has(cap));
           },
         },
       ],

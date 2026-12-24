@@ -16,7 +16,8 @@ import {
   createWorkSocketDelegationService,
 } from './work-socket-delegation-service.mjs';
 import { buildPreemptiveGuidance } from './preemptive-guidance.mjs';
-import { routeRpc } from './worker.mjs';
+import { createHandler, routeRpc } from './worker.mjs';
+import { executeAdmittedDispatchesOnPeer } from './test-session-bootstrap.mjs';
 import { createWorkingBrain } from './brain-store.mjs';
 import { createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
@@ -785,14 +786,14 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   assert.equal(inspectRpc.result.isError, undefined);
   const wsdReceipt = inspectRpc.result.structuredContent.result;
-  assert.equal(wsdReceipt.status, 'completed');
-  const wsdCp = await routeRpc({
-    jsonrpc: '2.0',
-    id: 103,
-    method: 'tools/call',
-    params: { name: 'atax_workflow', arguments: { operation: 'checkpoint', input: { workflow_id: wsdReceipt.workflowId, run_id: wsdReceipt.runId, node_id: 'ins', phase: 'output' } } },
-  }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
-  const inspectedPayload = wsdCp.result.structuredContent.result.payload;
+  assert.equal(wsdReceipt.status, 'admitted');
+  assert.equal(wsdReceipt.executionMode, 'event_driven');
+  const wsdHandler = createHandler(fetch, async (e) => ({ ...env, ...e }));
+  const wsdPeer = await executeAdmittedDispatchesOnPeer(wsdHandler, env, wsdReceipt, {
+    headers: { 'mcp-session-id': 'wsd-session-18' },
+  });
+  assert.equal(wsdPeer.status, 'completed');
+  const inspectedPayload = wsdPeer.finalOutputSummary;
   assert.equal(inspectedPayload.budget.status, 'approaching_limit');
   assert.ok(inspectRpc.result.structuredContent._guidance);
 });

@@ -465,6 +465,7 @@ export function normalizeResourceDescriptor(raw) {
       ? raw.tier
       : (raw.cost?.tier && raw.cost.tier in COST_TIER_RANK ? raw.cost.tier : COST_TIERS.STANDARD),
     priority: typeof raw.priority === 'number' && Number.isFinite(raw.priority) ? raw.priority : 0,
+    ...(typeof raw.preference === 'number' && Number.isFinite(raw.preference) ? { preference: raw.preference } : {}),
     specs: raw.specs && typeof raw.specs === 'object' ? raw.specs : {},
     health: raw.health && typeof raw.health === 'object' ? raw.health : { state: HEALTH_STATES.UNKNOWN },
     quotas: raw.quotas && typeof raw.quotas === 'object' ? raw.quotas : {},
