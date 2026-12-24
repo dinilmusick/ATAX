@@ -292,24 +292,39 @@ test('Only the workflow-origin ATAX deployment is excluded; peer deployments are
   );
 
   const deployments = [
-    { id: 'origin-deployment', workerId: 'origin-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://origin.example.workers.dev' },
-    { id: 'peer-deployment', workerId: 'peer-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://peer.example.workers.dev' },
+    { id: 'origin-deployment', workerId: 'origin-deployment', provider: 'cloudflare_workers', status: 'online', activeInvocations: 0, maxConcurrency: 4, capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://origin.example.workers.dev' },
+    { id: 'peer-deployment', workerId: 'peer-deployment', provider: 'cloudflare_workers', status: 'online', activeInvocations: 0, maxConcurrency: 4, capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://peer.example.workers.dev' },
   ];
-  const peerDecision = await routeTechneWorkflowNodeViaGravity(
+  const originDecision = await routeTechneWorkflowNodeViaGravity(
     { accounts: [], localWorkers: [], deployments },
     { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
     NOW
   );
-  assert.equal(peerDecision.ok, true);
-  assert.equal(peerDecision.selected.workerId, 'peer-deployment');
+  assert.equal(originDecision.ok, true);
+  assert.equal(originDecision.selected.workerId, 'origin-deployment', 'Origin deployment is eligible and preferred for small CF-compatible chunks when it has free capacity');
 
   const originOnlyDecision = await routeTechneWorkflowNodeViaGravity(
     { accounts: [], localWorkers: [], deployments: [deployments[0]] },
     { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
     NOW
   );
-  assert.equal(originOnlyDecision.ok, false, 'The deployment that registered the workflow must not execute its own workload');
-  assert.equal(originOnlyDecision.selected, null);
+  assert.equal(originOnlyDecision.ok, true, 'Origin deployment can finish compatible bounded chunks itself');
+  assert.equal(originOnlyDecision.selected.workerId, 'origin-deployment');
+
+  const saturatedOriginDecision = await routeTechneWorkflowNodeViaGravity(
+    {
+      accounts: [],
+      localWorkers: [],
+      deployments: [
+        { ...deployments[0], activeInvocations: 4, maxConcurrency: 4 },
+        deployments[1],
+      ],
+    },
+    { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
+    NOW
+  );
+  assert.equal(saturatedOriginDecision.ok, true);
+  assert.equal(saturatedOriginDecision.selected.workerId, 'peer-deployment', 'When origin is saturated, remaining chunks spill over to peer deployments');
 });
 
 test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
@@ -1240,6 +1255,8 @@ test('E2E peer deployment execution: origin excludes itself (409 guard), outbox 
         app_url: 'https://origin-a.workers.dev',
         status: 'active',
         provider: 'cloudflare_workers',
+        active_invocations: 4,
+        maxConcurrency: 4,
         last_heartbeat_at: nowIso,
       },
       {
@@ -1247,16 +1264,17 @@ test('E2E peer deployment execution: origin excludes itself (409 guard), outbox 
         app_url: 'https://peer-b.workers.dev',
         status: 'active',
         provider: 'cloudflare_workers',
+        active_invocations: 0,
+        maxConcurrency: 4,
         last_heartbeat_at: nowIso,
       },
     ],
   });
 
   const resolved = await dispatcher.resolveTargets({ originDeploymentId });
-  assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].workerId, peerDeploymentId);
-  assert.equal(resolved[0].targetClass, 'cloud_remote');
-  assert.equal(resolved[0].appUrl, 'https://peer-b.workers.dev');
+  assert.equal(resolved.length, 2);
+  assert.ok(resolved.some((t) => t.workerId === originDeploymentId && t.targetClass === 'cloud_remote'));
+  assert.ok(resolved.some((t) => t.workerId === peerDeploymentId && t.appUrl === 'https://peer-b.workers.dev'));
 
   const workflow = {
     id: 'wf_e2e_peer_1',
@@ -1300,7 +1318,7 @@ test('E2E peer deployment execution: origin excludes itself (409 guard), outbox 
   const envelope = admitted.dispatches[0].envelope;
   assert.equal(envelope.policy.originDeploymentId, originDeploymentId);
 
-  // Defense-in-depth: sending this envelope to Origin Worker A MUST be rejected with 409
+  // Origin Worker A is now allowed to execute its own compatible chunks when dispatched
   const selfExecRes = await originHandler(
     new Request('https://origin-a.workers.dev/api/remote/dispatches/execute', {
       method: 'POST',
@@ -1312,9 +1330,10 @@ test('E2E peer deployment execution: origin excludes itself (409 guard), outbox 
     }),
     { ...originEnv, ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true' },
   );
-  assert.equal(selfExecRes.status, 409);
+  assert.equal(selfExecRes.status, 200);
   const selfExecJson = await selfExecRes.json();
-  assert.equal(selfExecJson.code, 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN');
+  assert.equal(selfExecJson.status, 'succeeded', JSON.stringify(selfExecJson));
+  assert.equal(selfExecJson.workerId, originDeploymentId);
 
   // Outbox drain on Origin Worker A pushes to Peer Worker B with HMAC signature, executes, and reconciles!
   let reconciledReceipt = null;
@@ -1486,16 +1505,14 @@ test('E2E Production-Faithful: configLoader without raw Supabase env keys admits
     assert.equal(execRes.executionMode, 'event_driven');
     assert.equal(execRes.dispatches.length, 1);
     assert.equal(execRes.dispatches[0].targetClass, 'cloud_remote');
-    assert.equal(execRes.dispatches[0].targetWorkerId, peerDeploymentId, 'Gravity must select Peer B, not null and not Origin A');
+    assert.equal(execRes.dispatches[0].targetWorkerId, originDeploymentId, 'Gravity selects Origin A for small CF-compatible workflow when Origin A has capacity');
     assert.equal(execRes.dispatches[0].selectedProvider, 'cloudflare_workers');
 
     // Await ctx.waitUntil auto-drain
     assert.ok(waitUntilPromises.length >= 1, 'admitWorkflowRun must schedule ctx.waitUntil outbox drain');
     await Promise.all(waitUntilPromises);
 
-    assert.equal(peerPushCalls.length, 1, 'waitUntil drain must HTTP-push to Peer B');
-    assert.ok(peerPushCalls[0].headers['x-atax-peer-signature'], 'Peer push must be HMAC-signed using __peerDispatchSecret');
-    assert.equal(peerPushCalls[0].headers['x-atax-origin-deployment-id'], originDeploymentId);
+    assert.equal(peerPushCalls.length, 0, 'Self-execution on Origin A runs in-process without same-zone HTTP loopback');
 
     // Inspect workflow run on Origin A -> MUST be reconciled to completed!
     const inspectRes = await mcpCall('atax_workflow', {
@@ -1505,9 +1522,9 @@ test('E2E Production-Faithful: configLoader without raw Supabase env keys admits
     const runRecord = (inspectRes.runs || []).find((r) => r.id === execRes.runId);
     assert.ok(runRecord, JSON.stringify(inspectRes));
     assert.equal(runRecord.status, 'completed', JSON.stringify(runRecord));
-    assert.ok(runRecord.completedAt, 'Run must have completedAt after peer receipt reconciliation');
+    assert.ok(runRecord.completedAt, 'Run must have completedAt after self-execution receipt reconciliation');
     assert.ok(Array.isArray(runRecord.nodeSummaries) && runRecord.nodeSummaries.length === 1, JSON.stringify(runRecord));
-    assert.equal(runRecord.nodeSummaries[0].workerId, peerDeploymentId);
+    assert.equal(runRecord.nodeSummaries[0].workerId, originDeploymentId);
     assert.ok(runRecord.finalOutputSummary != null, 'Run must include reconciled finalOutputSummary');
   } finally {
     globalThis.fetch = origFetch;
@@ -1615,11 +1632,11 @@ test('Gravity honors explicit targetClass and requiredCapabilities, selecting pe
   assert.equal(decision.ok, true, JSON.stringify(decision));
   assert.equal(decision.selected.provider, 'cloudflare_workers');
   assert.equal(decision.selected.targetClass, 'cloud_remote');
-  assert.equal(decision.selected.workerId, peerId);
-  assert.equal(decision.selected.appUrl, 'https://atax.dextro1n1laevo.workers.dev');
+  assert.equal(decision.selected.workerId, originId);
+  assert.equal(decision.selected.appUrl, 'https://atax.todadjp.workers.dev');
 });
 
-test('Gravity prefers peer deployment over non_repo_ci even when targetClass is omitted', async () => {
+test('Gravity prefers Cloudflare deployment over non_repo_ci even when targetClass is omitted and active_invocations > 0', async () => {
   const originId = '9b776cd1-d4ac-47a6-a888-a540e2865261';
   const peerId = 'ff4ad8c8-a811-4868-86c6-c8445b4a913b';
   const nowIso = new Date(NOW).toISOString();
@@ -1630,8 +1647,8 @@ test('Gravity prefers peer deployment over non_repo_ci even when targetClass is 
       { id: 'acc_av', provider: 'appveyor', account_alias: 'TODADJP', status: 'active', capabilities: ['ci', 'compute'] },
     ],
     deployments: [
-      { worker_id: originId, app_url: 'https://atax.todadjp.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
-      { worker_id: peerId, app_url: 'https://atax.dextro1n1laevo.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 0 },
+      { worker_id: originId, app_url: 'https://atax.todadjp.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 4, metadata: { max_concurrency: 4 } },
+      { worker_id: peerId, app_url: 'https://atax.dextro1n1laevo.workers.dev', status: 'active', last_heartbeat_at: nowIso, active_invocations: 1, metadata: { max_concurrency: 4 } },
     ],
     request: {
       workloadKind: 'capability_endpoint',
@@ -1755,11 +1772,10 @@ test('E2E 2-node DAG auto-drains wave 2 across peer deployment and preserves nod
     });
     assert.equal(execRes.admitted, true, JSON.stringify(execRes));
     assert.equal(execRes.dispatches[0].targetClass, 'cloud_remote');
-    assert.equal(execRes.dispatches[0].targetWorkerId, peerId);
+    assert.equal(execRes.dispatches[0].targetWorkerId, originId);
 
     await Promise.all(waitUntilPromises);
-    assert.ok(peerCalls.length >= 1, `Expected peer push(es), got ${peerCalls.length}`);
-    assert.equal(peerCalls[0].policy?.sessionId, sessionId);
+    assert.equal(peerCalls.length, 0, 'Origin A completes both waves in-process with zero HTTP loopback');
 
     const inspectRes = await call('atax_workflow', {
       operation: 'inspect',
@@ -1768,7 +1784,7 @@ test('E2E 2-node DAG auto-drains wave 2 across peer deployment and preserves nod
     const runRecord = (inspectRes.runs || []).find((r) => r.id === execRes.runId);
     assert.equal(runRecord.status, 'completed', JSON.stringify(runRecord));
     assert.ok(runRecord.nodeSummaries.length >= 1);
-    assert.ok(runRecord.nodeSummaries.every((s) => s.workerId === peerId));
+    assert.ok(runRecord.nodeSummaries.every((s) => s.workerId === originId));
     assert.ok(runRecord.finalOutputSummary != null, JSON.stringify(runRecord));
   } finally {
     globalThis.fetch = origFetch;
