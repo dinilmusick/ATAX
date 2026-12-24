@@ -4097,7 +4097,11 @@ export function createCapabilityWorkflowService({
 
   async function rerunWorkflow(params) {
     if (!params.workflowId) throw new Error('workflowId is required to rerun a workflow.');
-    return executeWorkflow(params);
+    return executeWorkflow({
+      ...params,
+      executionMode: 'event_driven',
+      awaitCompletion: false,
+    });
   }
 
   async function getCheckpoint({ db, principal, workflowId, runId, nodeId, phase, nowMs = Date.now() }) {
