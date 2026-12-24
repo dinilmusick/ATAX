@@ -779,7 +779,7 @@ export function createAtaxGravityProfileRegistry() {
     id: GRAVITY_DOMAIN_PROFILE_IDS.techne_workflow,
     version: GRAVITY_ENGINE_VERSION,
     description:
-      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and verified external cloud sandboxes. The ATAX Cloudflare Worker and ATAX deployment replicas are control-plane-only; separately registered external Cloud Remote workers may execute workflow nodes.',
+      'Techne workflow node execution profile: prefers healthy available ATAX Remote workers, non-repository CI (CircleCI, Semaphore, Buildkite, AppVeyor), and verified external cloud sandboxes. The originating ATAX deployment is excluded from its own workflow; peer ATAX deployments may execute compatible bounded chunks.',
     hardExclusions: {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
@@ -816,11 +816,11 @@ export function createAtaxGravityProfileRegistry() {
         {
           id: 'atax-policy-rule-9',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
-          reason: 'The ATAX Cloudflare Worker and ATAX deployment replicas are control-plane only and are never eligible for workflow node execution.',
-          predicate: (resource) => {
-            const providerKey = normalizeGravityProviderKey(resource.provider);
-            const targetClass = String(resource?.targetClass || resource?.metadata?.targetClass || '').trim().toLowerCase();
-            return providerKey === 'cloudflare_workers' || providerKey === 'atax_deployment' || targetClass === 'cloudflare_worker' || targetClass === 'atax_deployment';
+          reason: 'Only the deployment that originated this workflow is excluded; peer ATAX deployments may execute compatible bounded workflow chunks.',
+          predicate: (resource, request) => {
+            const originDeploymentId = String(request?.requirements?.originDeploymentId || '').trim();
+            const workerId = String(resource?.metadata?.workerId || resource?.specs?.workerId || '').trim();
+            return Boolean(originDeploymentId && workerId && workerId === originDeploymentId);
           },
         },
       ],
