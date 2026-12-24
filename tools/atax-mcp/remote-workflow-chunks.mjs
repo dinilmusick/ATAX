@@ -129,7 +129,7 @@ export function classifyNodeComputeDestination(node, planNode = null) {
 
   // Repos & burrows must never be routed to CI unless explicitly overridden via placement.targetClass
   if (forbidCi && targetClass === 'non_repo_ci' && !node?.placement?.targetClass) {
-    targetClass = workerId ? 'remote_device' : 'cloudflare_worker';
+    targetClass = 'remote_device';
   }
 
   const destinationKey = targetClass === 'remote_device'
