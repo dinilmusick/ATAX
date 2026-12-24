@@ -17,6 +17,43 @@ function makeTool(name, scope = 'atax:write') {
   };
 }
 
+test('Public Techne Workflow execution is event-driven-only and always returns after durable admission', async () => {
+  const calls = [];
+  const service = {
+    executeWorkflow: async (args) => {
+      calls.push(args);
+      return { admitted: true, executionMode: args.executionMode, status: 'admitted' };
+    },
+  };
+  const wfTool = createSingleWorkflowTool({
+    service,
+    invokeTool: async () => ({ ok: true }),
+    canUseScope: () => true,
+  });
+
+  const catalogue = await wfTool.invoke({ operation: 'operations.list', input: { category: 'execution' } }, null, PRINCIPAL);
+  const executeSchema = catalogue.operations.find((op) => op.name === 'execute').inputSchema;
+  assert.deepEqual(executeSchema.properties.execution_mode.enum, ['event_driven']);
+  assert.deepEqual(executeSchema.properties.executionMode.enum, ['event_driven']);
+  assert.equal(executeSchema.properties.await_completion, undefined);
+  assert.equal(executeSchema.properties.awaitCompletion, undefined);
+
+  await assert.rejects(
+    () => wfTool.invoke({ operation: 'execute', input: { definition: { nodes: [] }, execution_mode: 'sync' } }, null, PRINCIPAL),
+    (err) => err?.code === 'EVENT_DRIVEN_ONLY'
+  );
+  await assert.rejects(
+    () => wfTool.invoke({ operation: 'execute', input: { definition: { nodes: [] }, await_completion: true } }, null, PRINCIPAL),
+    (err) => err?.code === 'EVENT_DRIVEN_ONLY'
+  );
+
+  const ack = await wfTool.invoke({ operation: 'execute', input: { definition: { nodes: [] } } }, null, PRINCIPAL);
+  assert.equal(ack.admitted, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].executionMode, 'event_driven');
+  assert.equal(calls[0].awaitCompletion, false);
+});
+
 test('Test C: server boundary rejects all direct-execution bypass operations on atax_workflow', async () => {
   let directInvoked = false;
   const service = createCapabilityWorkflowService({
