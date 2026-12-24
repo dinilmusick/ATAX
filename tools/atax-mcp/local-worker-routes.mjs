@@ -1405,10 +1405,17 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const authedPrincipal = !peerSigOk && typeof authenticate === 'function'
         ? await authenticate(req, env, fetcher, jwksCache).catch(() => null)
         : null;
+      const envOwnerJwt = String(env?.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+      const envCanonicalOwner = String(env?.MCP_OWNER_SUBJECT || '').trim();
+      const envelopeOwner = String(envelope.ownerSubject || '').trim();
+      const principalId = envelopeOwner || envOwnerJwt || 'peer-worker';
+      const resolvedOwnerSubject = (envOwnerJwt && envCanonicalOwner && principalId === envOwnerJwt)
+        ? envCanonicalOwner
+        : (envelopeOwner || envCanonicalOwner || 'peer-worker');
       const principal = authedPrincipal || {
-        id: String(envelope.ownerSubject || env?.MCP_ATAX_OWNER_JWT_SUBJECT || 'peer-worker').trim(),
-        ownerSubject: String(envelope.ownerSubject || env?.MCP_OWNER_SUBJECT || 'peer-worker').trim(),
-        authMethod: (env?.MCP_ATAX_OWNER_JWT_SUBJECT && String(envelope.ownerSubject || env.MCP_ATAX_OWNER_JWT_SUBJECT).trim() === String(env.MCP_ATAX_OWNER_JWT_SUBJECT).trim()) ? 'jwt' : 'shared',
+        id: principalId,
+        ownerSubject: resolvedOwnerSubject,
+        authMethod: (envOwnerJwt && principalId === envOwnerJwt) ? 'jwt' : 'shared',
         scopes: new Set([
           'atax:admin',
           'atax:read',

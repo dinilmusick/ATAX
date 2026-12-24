@@ -3806,9 +3806,10 @@ export function createCapabilityWorkflowService({
       await store.recordRun(db, run);
     }
 
+    const AUTO_DRAIN_TARGET_CLASSES = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'];
     const execCtx = effectiveEnv?.__executionCtx || null;
     const hasAutoDrainableDispatch = Array.isArray(dispatches) && dispatches.some((d) =>
-      ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'].includes(d?.targetClass)
+      AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass)
     );
     if (
       !admission?.idempotentReplay &&
@@ -3817,30 +3818,45 @@ export function createCapabilityWorkflowService({
       typeof execCtx.waitUntil === 'function' &&
       typeof activeDispatcher.drainPendingOutboxDispatches === 'function'
     ) {
-      const drainTask = activeDispatcher.drainPendingOutboxDispatches({
-        db,
-        consumerId: originDeploymentId || 'atax-coordinator-consumer',
-        targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
-        limit: Math.max(5, dispatches.length),
-        leaseSeconds: 60,
-        env: effectiveEnv,
-        onReceipt: async ({ dispatch, target, result, receipt }) => {
-          await reconcileWorkflowDispatchReceipt({
+      const drainTask = (async () => {
+        const MAX_AUTO_DRAIN_WAVES = 16;
+        let shouldContinue = true;
+        for (let wave = 0; wave < MAX_AUTO_DRAIN_WAVES && shouldContinue; wave += 1) {
+          let unlockedAutoDrainable = false;
+          const drainRes = await activeDispatcher.drainPendingOutboxDispatches({
             db,
-            principal,
-            workflowId: workflow.id,
-            runId: admission?.runId || run.id,
-            workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
-            dispatchId: dispatch?.dispatchId,
-            fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
-            receipt,
-            inputs: run.inputsSnapshot,
-            confirmed,
-            nowMs: Date.now(),
-            context: { ...context, dispatcher: activeDispatcher },
+            consumerId: originDeploymentId || 'atax-coordinator-consumer',
+            targetClasses: AUTO_DRAIN_TARGET_CLASSES,
+            limit: Math.max(5, dispatches.length),
+            leaseSeconds: 60,
+            env: effectiveEnv,
+            onReceipt: async ({ dispatch, target, result, receipt }) => {
+              const recRes = await reconcileWorkflowDispatchReceipt({
+                db,
+                principal,
+                workflowId: workflow.id,
+                runId: admission?.runId || run.id,
+                workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
+                dispatchId: dispatch?.dispatchId,
+                fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
+                receipt,
+                inputs: run.inputsSnapshot,
+                confirmed,
+                nowMs: Date.now(),
+                env: effectiveEnv,
+                context: { ...context, env: effectiveEnv, dispatcher: activeDispatcher },
+              });
+              if (
+                Array.isArray(recRes?.unlockedDispatches) &&
+                recRes.unlockedDispatches.some((d) => AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass))
+              ) {
+                unlockedAutoDrainable = true;
+              }
+            },
           });
-        },
-      }).catch(() => undefined);
+          shouldContinue = unlockedAutoDrainable && (drainRes?.processedCount || 0) > 0;
+        }
+      })().catch(() => undefined);
       execCtx.waitUntil(drainTask);
     }
 
@@ -3900,6 +3916,7 @@ export function createCapabilityWorkflowService({
     receipt,
     inputs = {},
     confirmed = false,
+    env = undefined,
     nowMs = Date.now(),
     context = {},
   }) {
@@ -3937,6 +3954,7 @@ export function createCapabilityWorkflowService({
       receipt,
       inputs: isObj(inputs) && Object.keys(inputs).length > 0 ? inputs : (run.inputsSnapshot || {}),
       confirmed,
+      env: context?.env || env,
       nowMs,
     });
 
@@ -3978,6 +3996,7 @@ export function createCapabilityWorkflowService({
     runId,
     inputs = {},
     confirmed = false,
+    env = undefined,
     nowMs = Date.now(),
     context = {},
   }) {
