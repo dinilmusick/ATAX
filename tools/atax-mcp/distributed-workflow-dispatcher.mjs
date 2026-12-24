@@ -1157,11 +1157,7 @@ export function mapGravityResourceToTargetClass(resource = null) {
     metaTargetClass === 'atax_deployment' ||
     resource.resourceKind === 'cloudflare_worker' ||
     resource.resourceKind === 'atax_deployment' ||
-    ['cloudflare_workers', 'atax_deployment'].includes(provider) ||
-    (provider === 'cloudflare' && (
-      resource.metadata?.runtime === 'cloudflare-worker' ||
-      !cloudflareHostingTarget
-    ))
+    ['cloudflare_workers', 'atax_deployment'].includes(provider)
   ) {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only and cannot execute workflow nodes.');
     err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
