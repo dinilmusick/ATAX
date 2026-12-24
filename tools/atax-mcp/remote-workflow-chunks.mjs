@@ -102,7 +102,11 @@ export function classifyNodeComputeDestination(node, planNode = null) {
   const providerHint = String(node?.placement?.provider || inp.provider || planNode?.provider || '').trim() || null;
   const forbidCi = isRepoOrBurrowNode(node);
   const requestedTargetClass = String(node?.placement?.targetClass || planNode?.targetClass || '').trim().toLowerCase();
-  if (['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass)) {
+  const requestedProvider = String(providerHint || '').trim().toLowerCase();
+  if (
+    ['cloudflare_worker', 'serverless', 'control_plane', 'atax_deployment'].includes(requestedTargetClass) ||
+    ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(requestedProvider)
+  ) {
     const err = new Error('CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers and ATAX deployments are control-plane only.');
     err.code = 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN';
     throw err;
