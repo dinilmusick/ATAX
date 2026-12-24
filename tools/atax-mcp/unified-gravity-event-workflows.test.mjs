@@ -278,7 +278,7 @@ test('3. Codespaces is categorically forbidden at the final Gravity eligibility 
 // ---------------------------------------------------------------------------
 test('Cloudflare Worker resources and explicit placements are rejected as workflow workload targets', () => {
   assert.throws(
-    () => mapGravityResourceToTargetClass({ provider: 'cloudflare', metadata: { runtime: 'cloudflare-worker' } }),
+    () => mapGravityResourceToTargetClass({ provider: 'cloudflare_workers', metadata: { runtime: 'cloudflare-worker' } }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
   assert.throws(
