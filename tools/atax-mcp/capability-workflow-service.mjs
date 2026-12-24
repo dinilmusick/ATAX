@@ -3980,12 +3980,18 @@ export function createCapabilityWorkflowService({
     const pendingDispatchIds = dispatches.filter((d) => d.status === 'pending').map((d) => d.dispatchId);
     const activeDispatchIds = dispatches.filter((d) => d.status === 'accepted' || d.status === 'running').map((d) => d.dispatchId);
     const expiredDispatchIds = (Array.isArray(expiredDispatches) ? expiredDispatches : []).map((d) => d.dispatchId);
-    const allTerminal = dispatches.length > 0 && dispatches.every((d) => ['succeeded', 'failed', 'timed_out', 'cancelled', 'rejected', 'expired'].includes(d.status));
-    const status = run.status === 'completed' || (allTerminal && dispatches.every((d) => d.status === 'succeeded'))
+    const hasActiveDispatch = dispatches.some((d) => ['pending', 'accepted', 'running'].includes(d.status));
+    const allSucceeded = dispatches.length > 0 && dispatches.every((d) => d.status === 'succeeded');
+    const hasTerminalFailure = dispatches.some((d) => ['failed', 'timed_out', 'cancelled', 'rejected'].includes(d.status));
+    const status = run.status === 'completed' || allSucceeded
       ? 'completed'
-      : run.status === 'failed' || (allTerminal && dispatches.some((d) => d.status !== 'succeeded'))
-        ? 'failed'
-        : 'running';
+      : hasActiveDispatch
+        ? 'running'
+        : expiredDispatchIds.length > 0
+          ? 'needs_reconciliation'
+          : run.status === 'failed' || hasTerminalFailure
+            ? 'failed'
+            : 'running';
 
     return {
       resumed: true,
