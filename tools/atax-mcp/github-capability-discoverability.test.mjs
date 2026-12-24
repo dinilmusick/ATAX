@@ -1,4 +1,4 @@
-import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
+import { wrapHandlerWithWorkflowBridge, executeAdmittedDispatchesOnPeer } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PUBLIC_MCP_TOOL_NAMES } from '../../shared/techne-workflow-contract.mjs';
@@ -392,7 +392,13 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
       input: { workflow_id: acctCompose.workflowId },
     },
   });
-  const acctExec = unwrapToolResult(acctExecResp);
+  const acctAdmitted = unwrapToolResult(acctExecResp);
+  assert.equal(acctAdmitted.status, 'admitted');
+  assert.equal(acctAdmitted.executionMode, 'event_driven');
+  const acctExec = await executeAdmittedDispatchesOnPeer(handler, env, acctAdmitted, {
+    originUrl: 'https://atax.example',
+    headers: { Authorization: `Bearer ${token}`, 'Mcp-Session-Id': 'fresh-client-discover-session' },
+  });
   assert.equal(acctExec.status, 'completed');
   const githubAccountsJson = JSON.stringify(acctExec.finalOutputSummary);
   assert.ok(
@@ -433,7 +439,12 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
       input: { workflow_id: missingAcctCompose.workflowId },
     },
   });
-  const missingAcctExec = unwrapToolResult(missingAcctExecResp);
+  const missingAcctAdmitted = unwrapToolResult(missingAcctExecResp);
+  assert.equal(missingAcctAdmitted.status, 'admitted');
+  const missingAcctExec = await executeAdmittedDispatchesOnPeer(handler, env, missingAcctAdmitted, {
+    originUrl: 'https://atax.example',
+    headers: { Authorization: `Bearer ${token}`, 'Mcp-Session-Id': 'fresh-client-discover-session' },
+  });
   assert.equal(missingAcctExec.status, 'failed');
   assert.match(String(missingAcctExec.failure?.message || ''), /account/i);
 
@@ -501,7 +512,12 @@ test('Fresh MCP client end-to-end flow: initialize -> tools/list -> discover -> 
       input: { workflow_id: inspectCompose.workflowId },
     },
   });
-  const inspectExec = unwrapToolResult(inspectExecResp);
+  const inspectAdmitted = unwrapToolResult(inspectExecResp);
+  assert.equal(inspectAdmitted.status, 'admitted');
+  const inspectExec = await executeAdmittedDispatchesOnPeer(handler, env, inspectAdmitted, {
+    originUrl: 'https://atax.example',
+    headers: { Authorization: `Bearer ${token}`, 'Mcp-Session-Id': 'fresh-client-discover-session' },
+  });
   assert.equal(inspectExec.status, 'completed', JSON.stringify(inspectExec));
   assert.equal(inspectExec.steps.length, 3);
   assert.equal(inspectExec.finalOutputSummary.operation, 'file_get');

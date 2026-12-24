@@ -618,6 +618,7 @@ export function createUnifiedComputePoolResourceSource({
   remoteWorkers = [],
   localWorkers = [],
   deployments = [],
+  originDeploymentId = null,
   capability = 'compute',
   heartbeatStaleSeconds = DEFAULT_HEARTBEAT_STALE_SECONDS,
   nowMs = Date.now(),
@@ -747,7 +748,8 @@ export function createUnifiedComputePoolResourceSource({
         }));
       }
 
-      // 2. Peer ATAX / Cloudflare Worker deployments (explicitly bounded workloads only)
+      // 2. Registered ATAX deployment replicas (both originating and peer Cloudflare Workers are eligible bounded cloud-remote workers).
+      const normalizedOriginId = String(originDeploymentId || '').trim();
       for (const dep of Array.isArray(deployments) ? deployments : []) {
         const depId = String(dep.workerId || dep.worker_id || dep.id || dep.scriptId || '').trim();
         if (!depId) continue;
@@ -755,18 +757,19 @@ export function createUnifiedComputePoolResourceSource({
         if (isForbiddenComputeProvider(provider)) continue;
 
         const healthState = dep.healthy === false || dep.status === 'offline' ? 'unhealthy' : 'healthy';
-        const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? 8));
-        const active = Math.max(0, Number(dep.activeInvocations ?? 0));
+        const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? dep.metadata?.max_concurrency ?? 8));
+        const active = Math.max(0, Number(dep.activeInvocations ?? dep.active_invocations ?? 0));
+        const isOriginDeployment = Boolean(normalizedOriginId && depId === normalizedOriginId);
 
         descriptors.push(assertNoSecretsInDescriptor({
           id: buildResourceId(targetDomain, provider, depId),
           domain: targetDomain,
           provider,
           account: String(dep.account || dep.alias || depId).toUpperCase(),
-          capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'http'],
+          capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'atax_capability_endpoint', 'http'],
           health: {
             state: healthState,
-            lastCheckedAt: dep.lastCheckedAt || new Date(nowMs).toISOString(),
+            lastCheckedAt: dep.lastCheckedAt || dep.last_heartbeat_at || new Date(nowMs).toISOString(),
           },
           load: { active, recentDispatches: active },
           quota: {
@@ -786,7 +789,7 @@ export function createUnifiedComputePoolResourceSource({
                 edge: true,
                 persistence: 'persistent',
                 executionClass: 'persistent_hosting',
-                targetClass: dep.targetClass || 'atax_deployment',
+                targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               }
             : {
@@ -799,18 +802,18 @@ export function createUnifiedComputePoolResourceSource({
                 persistentHostingOnly: false,
                 boundedWorkflowOnly: true,
                 maxDurationSeconds: 25,
-                executionClass: 'cloudflare_worker',
-                targetClass: dep.targetClass || 'cloudflare_worker',
+                executionClass: 'cloud_remote',
+                targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               },
-          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.45,
-          tags: ['cloudflare_worker', 'bounded_compute'],
+          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : (isOriginDeployment && active < maxConcurrency ? 0.94 : 0.91),
+          tags: ['atax_deployment', 'cloud_remote', 'bounded_compute'],
           metadata: {
             providerId: provider,
             workerId: depId,
             alias: String(dep.account || dep.alias || depId).toUpperCase(),
-            appUrl: dep.appUrl || dep.endpointUrl || null,
-            targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloudflare_worker'),
+            appUrl: dep.appUrl || dep.app_url || dep.endpointUrl || null,
+            targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloud_remote'),
           },
         }));
       }
@@ -1005,6 +1008,7 @@ function prepareUnifiedComputePoolContext({
       accounts: effectiveAccounts,
       remoteWorkers: [...(Array.isArray(remoteWorkers) ? remoteWorkers : []), ...(Array.isArray(localWorkers) ? localWorkers : [])],
       deployments,
+      originDeploymentId: request?.originDeploymentId || null,
       capability: request.capability || (binding.domain === GRAVITY_DOMAINS.HOSTING ? 'deploy' : 'compute'),
       nowMs,
     }),
@@ -1023,6 +1027,10 @@ function prepareUnifiedComputePoolContext({
       ...(req.gpuRequired === true ? { gpuRequired: true } : {}),
       ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
       ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
+      ...(req.workloadKind ? { workloadKind: String(req.workloadKind) } : {}),
+      ...(req.originDeploymentId ? { originDeploymentId: String(req.originDeploymentId) } : {}),
+      ...(req.targetClass ? { targetClass: String(req.targetClass) } : {}),
+      ...(Array.isArray(req.requiredCapabilities) && req.requiredCapabilities.length > 0 ? { requiredCapabilities: req.requiredCapabilities } : {}),
       ...(req.heavyExecution === true ? { heavyExecution: true } : {}),
       ...(req.isWorkflowOrchestration === true ? { isWorkflowOrchestration: true } : {}),
       ...(req.lightweightOnly === true ? { lightweightOnly: true } : {}),
@@ -1031,6 +1039,19 @@ function prepareUnifiedComputePoolContext({
       ...(req.requireShellOrRepoCheckout === true ? { requireShellOrRepoCheckout: true } : {}),
       ...(req.isGeneralTechneCompute === true || profileKey === 'techne_workflow' ? { isGeneralTechneCompute: true } : {}),
       ...(Array.isArray(req.preferredProviders) && req.preferredProviders.length > 0 ? { preferredProviders: req.preferredProviders } : {}),
+      ...(profileKey === 'techne_workflow' &&
+          !req.targetClass &&
+          req.requireShellOrRepoCheckout !== true &&
+          req.heavyExecution !== true &&
+          ['capability_endpoint', 'eval', 'branch', 'transform'].includes(String(req.workloadKind || '').trim().toLowerCase()) &&
+          (Array.isArray(deployments) ? deployments : []).some((d) => {
+            const healthy = d?.healthy !== false && d?.status !== 'offline';
+            const maxC = Math.max(1, Number(d?.maxConcurrency ?? d?.metadata?.max_concurrency ?? 8));
+            const act = Math.max(0, Number(d?.activeInvocations ?? d?.active_invocations ?? 0));
+            return healthy && act < maxC;
+          })
+        ? { excludeNonRepoCiForBoundedTechne: true }
+        : {}),
     },
     ...(excludedProviders.length > 0 || excludedIds.length > 0
       ? {
@@ -1096,6 +1117,7 @@ export async function routeUnifiedComputeViaGravity({
           provider: selectedRes.provider,
           account: selectedRes.account,
           workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          appUrl: selectedRes.metadata?.appUrl || null,
           targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
           executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
           gravityScore: decision.selected.gravityScore,
@@ -1107,6 +1129,7 @@ export async function routeUnifiedComputeViaGravity({
       provider: rc.resource.provider,
       account: rc.resource.account,
       workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      appUrl: rc.resource.metadata?.appUrl || null,
       targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
       executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
       gravityScore: rc.gravityScore,
@@ -1179,6 +1202,7 @@ export async function executeUnifiedComputeWithFallback({
           provider: selectedRes.provider,
           account: selectedRes.account,
           workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          appUrl: selectedRes.metadata?.appUrl || null,
           targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
           executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
           gravityScore: execResult.selected.gravityScore,
@@ -1193,6 +1217,7 @@ export async function executeUnifiedComputeWithFallback({
       provider: rc.resource.provider,
       account: rc.resource.account,
       workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      appUrl: rc.resource.metadata?.appUrl || null,
       targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
       executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
       gravityScore: rc.gravityScore,

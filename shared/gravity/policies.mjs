@@ -816,7 +816,12 @@ export function evaluateBaseEligibility(resource, request, options = {}) {
     prefHits += matched / preferredTags.length;
   }
 
-  const preferenceScore = prefTotal > 0 ? clampNumber(prefHits / prefTotal, 0, 1, 0.5) : 0.5;
+  const resourcePref = typeof resource.preference === 'number' && Number.isFinite(resource.preference)
+    ? clampNumber(resource.preference, 0, 1, 0.5)
+    : 0.5;
+  const preferenceScore = prefTotal > 0
+    ? clampNumber((prefHits / prefTotal) * 0.7 + resourcePref * 0.3, 0, 1, 0.5)
+    : resourcePref;
 
   // Deterministic workload spreading factor (higher when fewer active/recent dispatches)
   const activeCount = typeof resource.load?.active === 'number' && Number.isFinite(resource.load.active)

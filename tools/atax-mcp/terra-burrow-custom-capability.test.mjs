@@ -1,4 +1,4 @@
-import { wrapHandlerWithWorkflowBridge } from './test-session-bootstrap.mjs';
+import { wrapHandlerWithWorkflowBridge, executeAdmittedDispatchesOnPeer } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -150,11 +150,11 @@ function makeCustomCapTestHarness({ useResolveFallback = false } = {}) {
     return json.result?.structuredContent?.result ?? JSON.parse(json.result.content[0].text);
   };
 
-  return { callMcp, outboundRequests };
+  return { callMcp, outboundRequests, handler, env, token };
 }
 
 test('Custom Terra Burrow capability is discovered and executable via Techne Workflow (direct table hydration)', async () => {
-  const { callMcp, outboundRequests } = makeCustomCapTestHarness({ useResolveFallback: false });
+  const { callMcp, outboundRequests, handler, env, token } = makeCustomCapTestHarness({ useResolveFallback: false });
 
   await callMcp('atax_brains', {
     operation: 'atax_session_brain_select',
@@ -192,7 +192,13 @@ test('Custom Terra Burrow capability is discovered and executable via Techne Wor
     },
   });
 
-  assert.equal(execRes.status, 'completed', 'FAIL_DETAIL=' + JSON.stringify(execRes.failure));
+  assert.equal(execRes.status, 'admitted', 'FAIL_DETAIL=' + JSON.stringify(execRes.failure));
+  assert.equal(execRes.executionMode, 'event_driven');
+  const peerRes = await executeAdmittedDispatchesOnPeer(handler, env, execRes, {
+    originUrl: 'https://atax.example',
+    headers: { Authorization: `Bearer ${token}`, 'Mcp-Session-Id': 'terra-burrow-cap-session' },
+  });
+  assert.equal(peerRes.status, 'completed', 'FAIL_DETAIL=' + JSON.stringify(peerRes.failure));
   assert.equal(outboundRequests.length, 1);
   assert.equal(outboundRequests[0].url, 'https://pocket-calc-7ct.pages.dev/api/calculate');
   assert.equal(outboundRequests[0].method, 'POST');

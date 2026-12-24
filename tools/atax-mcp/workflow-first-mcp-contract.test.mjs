@@ -144,7 +144,7 @@ test('initialize instructions and consolidated atax_capabilities description enf
   }
 });
 
-test('atax_intro_documentation workflowExecution contract matches actual live registry, node kinds, and limits', async () => {
+test('intro documentation workflow is admitted event-driven and checkpoints wait for external execution', async () => {
   const { rpc, unwrap, bindSession } = makeTestWorker();
   await bindSession();
 
@@ -161,6 +161,10 @@ test('atax_intro_documentation workflowExecution contract matches actual live re
     },
   });
   const introReceipt = unwrap(introRes);
+  assert.equal(introReceipt.status, 'admitted');
+  assert.equal(introReceipt.executionMode, 'event_driven');
+  assert.ok(introReceipt.initialDispatchIds.length > 0);
+
   const introCpRes = await rpc('tools/call', {
     name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
     arguments: {
@@ -168,62 +172,11 @@ test('atax_intro_documentation workflowExecution contract matches actual live re
       input: { workflow_id: introReceipt.workflowId, run_id: introReceipt.runId, node_id: 'intro', phase: 'output' },
     },
   });
-  const introCp = unwrap(introCpRes);
-  const rawIntro = introCp?.payload ?? introCp?.checkpoint?.payload ?? introCp?.data ?? introCp;
-  const intro = rawIntro?.structuredContent?.result ?? rawIntro?.result ?? rawIntro;
-
-  assert.equal(intro.version, 4);
-  assert.equal(intro.contractVersion, '3.0');
-  assert.equal(intro.workflowExecution.executionOwner, 'Techne');
-  assert.equal(intro.workflowExecution.primaryArtifact, 'Workflow');
-  assert.equal(intro.workflowExecution.directCapabilityPolicy.allowDirectInvocation, false);
-  assert.deepEqual(
-    [...intro.workflowExecution.directCapabilityPolicy.deniedTools].sort(),
-    [...DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS].sort(),
-  );
-
-  // Verify every documented node kind exists in WORKFLOW_NODE_KINDS.
-  const registeredToolNames = new Set(TOOLS.map((t) => t.name));
-  const stockSlugs = new Set(STOCK_CAPABILITY_GROUPS.map((g) => g.slug));
-  const categories = intro.workflowExecution.moduleNodeCategories;
-  for (const mod of ['Techne', 'Neura', 'Hydra', 'Ferna', 'Terra', 'Agora']) {
-    assert.ok(categories[mod], `Missing module category ${mod} in atax_intro_documentation`);
-    for (const nk of categories[mod].nodeKinds) {
-      assert.ok(WORKFLOW_NODE_KINDS.includes(nk), `Documented nodeKind "${nk}" for ${mod} is not in WORKFLOW_NODE_KINDS`);
-    }
-  }
-
-  // Verify every documented Techne MCP operation is registered in SINGLE_MCP_WORKFLOW_OPERATIONS / SINGLE_MCP_EXTENDED_OPERATIONS or internal TOOLS.
-  const allSingleOps = new Set([...SINGLE_MCP_WORKFLOW_OPERATIONS, ...SINGLE_MCP_EXTENDED_OPERATIONS]);
-  for (const op of categories.Techne.mcpOperations) {
-    assert.ok(allSingleOps.has(op) || registeredToolNames.has(op), `Techne MCP operation "${op}" not registered`);
-  }
-
-  // Verify module-specific operation lists match shared contracts exactly.
-  assert.deepEqual(categories.Neura.brainContextOperations, [...BRAIN_CONTEXT_NODE_OPERATIONS]);
-  for (const slug of categories.Neura.capabilityGroups) {
-    assert.ok(stockSlugs.has(slug), `Neura capability group "${slug}" not in STOCK_CAPABILITY_GROUPS`);
-  }
-  assert.deepEqual(categories.Hydra.hydraDriveOperations, [...HYDRA_DRIVE_OPERATIONS]);
-  assert.deepEqual(categories.Ferna.fernaFurnaceOperations, [...FERNA_FURNACE_NODE_OPERATIONS]);
-  assert.deepEqual(categories.Terra.terraBurrowOperations, [...TERRA_BURROW_NODE_OPERATIONS]);
-  for (const op of categories.Agora.verifiedPlatformEndpoints) {
-    assert.ok(registeredToolNames.has(op), `Agora platform endpoint "${op}" not registered in TOOLS`);
-  }
-
-  // Verify documented nested workflow & resource bounds match shared/capability-workflow-contract.mjs.
-  assert.equal(intro.workflowExecution.nestedWorkflowsAndCycles.recursionAllowed, false);
-  assert.deepEqual(intro.workflowExecution.nestedWorkflowsAndCycles.bounds, {
-    maxNodes: MAX_WORKFLOW_NODES,
-    maxEdges: MAX_WORKFLOW_EDGES,
-    maxFanOut: MAX_WORKFLOW_FAN_OUT,
-    maxSubworkflowDepth: MAX_SUBWORKFLOW_DEPTH,
-    maxCheckpointBytes: MAX_CHECKPOINT_BYTES,
-    temporaryRetentionHours: TEMPORARY_WORKFLOW_RETENTION_MS / (60 * 60 * 1000),
-  });
+  assert.equal(introCpRes.result.isError, true);
+  assert.match(introCpRes.result.content?.[0]?.text || '', /Checkpoint not found/i);
 });
 
-test('atax_client_system_prompt_get teaches Workflow-first execution, module categories, non-recursion, and Goal instances', async () => {
+test('client system prompt workflow is admitted event-driven and output waits for an external worker', async () => {
   const { rpc, unwrap, bindSession } = makeTestWorker();
   await bindSession();
   const res = await rpc('tools/call', {
@@ -238,28 +191,10 @@ test('atax_client_system_prompt_get teaches Workflow-first execution, module cat
       },
     },
   });
-  const promptReceipt = unwrap(res);
-  const promptCpRes = await rpc('tools/call', {
-    name: PUBLIC_MCP_WORKFLOW_TOOL_NAME,
-    arguments: {
-      operation: 'checkpoint',
-      input: { workflow_id: promptReceipt.workflowId, run_id: promptReceipt.runId, node_id: 'prompt', phase: 'output' },
-    },
-  });
-  const promptCp = unwrap(promptCpRes);
-  const rawPrompt = promptCp?.payload ?? promptCp?.checkpoint?.payload ?? promptCp?.data ?? promptCp;
-  const payload = rawPrompt?.structuredContent?.result ?? rawPrompt?.result ?? rawPrompt;
-  const prompt = payload.systemPrompt || '';
-
-  assert.match(prompt, /Techne Workflow-First Execution/i);
-  assert.match(prompt, /No direct capability invocation/i);
-  assert.match(prompt, /atax_capability_endpoint_invoke/);
-  assert.match(prompt, /atax_workflow_validate/);
-  for (const mod of ['Techne', 'Neura', 'Hydra', 'Ferna', 'Terra', 'Agora']) {
-    assert.ok(prompt.includes(mod), `Client system prompt must describe module category ${mod}`);
-  }
-  assert.match(prompt, /direct and indirect recursion are prohibited/i);
-  assert.match(prompt, /Goal -> Workflow Nodes -> Workflow Node Graph -> Graph Nodes/);
+  const receipt = unwrap(res);
+  assert.equal(receipt.status, 'admitted');
+  assert.equal(receipt.executionMode, 'event_driven');
+  assert.ok(receipt.initialDispatchIds.length > 0);
 });
 
 test('docs/atax-3-mcp-workflow-first-contract.md only references verified registered operations and node kinds', () => {

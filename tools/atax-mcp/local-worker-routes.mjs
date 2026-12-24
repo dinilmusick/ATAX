@@ -12,7 +12,7 @@
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { defaultWorkflowDispatchStore } from './distributed-workflow-dispatcher.mjs';
+import { defaultWorkflowDispatchStore, executeDispatchEnvelopeLocally } from './distributed-workflow-dispatcher.mjs';
 import { createRemoteControlStore, isGroupChannelId, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
 import {
   listChatMentionModels,
@@ -23,6 +23,7 @@ import {
 } from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
 import { normalizeRemoteWorkerDescriptor } from '../../shared/remote-workflow-protocol.mjs';
+import { createExecutionReceipt } from '../../shared/distributed-workflow-contract.mjs';
 import {
   extractVaultBindingsFromAppRow,
   isForbiddenAppEnvKey,
@@ -61,6 +62,23 @@ async function sha256Hex(text) {
   const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
   const digest = new Uint8Array(await subtle.digest('SHA-256', encoder.encode(text)));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyPeerDispatchSignature(req, rawBody, env) {
+  const sigHeader = String(req.headers.get('x-atax-peer-signature') || '').trim();
+  const secret = String(env?.__peerDispatchSecret || env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sigHeader || !secret) return false;
+  const match = /^t=(\d+),v1=([0-9a-f]{64})$/i.exec(sigHeader);
+  if (!match) return false;
+  const ts = Number(match[1]);
+  const providedHex = match[2].toLowerCase();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) return false;
+  const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
+  const key = await subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const expectedBuf = await subtle.sign('HMAC', key, encoder.encode(`${ts}.${rawBody}`));
+  const expectedHex = Array.from(new Uint8Array(expectedBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+  return timingSafeEqualHex(providedHex, expectedHex);
 }
 
 function bytesToBase64(uint8) {
@@ -1329,6 +1347,47 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         status: proxied.status,
         headers: respHeaders,
       });
+    }
+
+    // Peer ATAX deployment workflow-chunk/node execution endpoint (/api/remote/dispatches/execute)
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/dispatches/execute') {
+      const rawBody = await req.text();
+      if (encoder.encode(rawBody).byteLength > MAX_BODY_BYTES) {
+        return json({ error: 'Payload too large' }, 413);
+      }
+      const peerSigOk = await verifyPeerDispatchSignature(req, rawBody, env).catch(() => false);
+      const authResult = peerSigOk
+        ? { ok: true, boundWorkerId: null, peerSigned: true }
+        : await authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store);
+      if (!authResult.ok) {
+        return json({ error: 'Unauthorized peer dispatch execution request' }, 401);
+      }
+      let envelope;
+      try {
+        envelope = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        return json({ error: 'Invalid JSON body' }, 400);
+      }
+      if (!envelope || typeof envelope !== 'object') {
+        return json({ error: 'Execution envelope object is required' }, 400);
+      }
+
+      const workflowService = env?.__workflowService || null;
+      if (!workflowService || typeof workflowService.executeWorkflow !== 'function') {
+        return json({ error: 'Peer workflow execution service unavailable' }, 503);
+      }
+
+      const receipt = await executeDispatchEnvelopeLocally({
+        envelope,
+        env,
+        fetcher,
+        authenticate,
+        jwksCache,
+        req,
+        peerSigOk,
+        db: env?.__ledgerDb || null,
+      });
+      return json(receipt, 200);
     }
 
     // Authenticated Remote machine routes below

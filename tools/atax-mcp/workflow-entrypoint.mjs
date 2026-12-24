@@ -218,7 +218,7 @@ export function createSingleWorkflowTool({
       name: 'execute',
       category: 'execution',
       scope: 'atax:write',
-      description: 'Execute a persisted or inline Techne Workflow through the canonical Techne runtime with authorization, budgets, checkpoints, redaction, and provenance.',
+      description: 'Admit a persisted or inline Techne Workflow through durable event-driven decomposition and external dispatch. Returns immediately after durable admission; workload nodes never execute in the Cloudflare MCP Worker.',
       inputSchema: schema({
         workflow_id: textField('Persisted workflow ID to execute.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
@@ -229,26 +229,37 @@ export function createSingleWorkflowTool({
         idempotencyKey: textField('Alias for idempotency_key.', 160),
         timeout_ms: { type: 'integer', minimum: 250, maximum: 600000 },
         timeoutMs: { type: 'integer', minimum: 250, maximum: 600000 },
-        execution_mode: { type: 'string', enum: ['auto', 'sync', 'event_driven'], description: 'Execution mode: auto (coalesce remote chunks), sync, or event_driven (thin-client async admission).' },
-        executionMode: { type: 'string', enum: ['auto', 'sync', 'event_driven'], description: 'Alias for execution_mode.' },
-        await_completion: { type: 'boolean', description: 'Wait for workflow completion (default true; set false for thin-client async admission).' },
-        awaitCompletion: { type: 'boolean', description: 'Alias for await_completion.' },
+        execution_mode: { type: 'string', enum: ['event_driven'], description: 'The only supported execution mode: durable event-driven decomposition and external dispatch.' },
+        executionMode: { type: 'string', enum: ['event_driven'], description: 'Alias for execution_mode; event_driven is mandatory.' },
       }, [], true),
-      handler: async (a, db, p, ctx = {}) => service.executeWorkflow({
-        db,
-        principal: p,
-        env: ctx.env || {},
-        fetcher: ctx.fetcher || globalThis.fetch,
-        workflowId: a?.workflow_id || a?.workflowId || null,
-        definition: a?.definition || null,
-        inputs: a?.inputs || {},
-        confirmed: Boolean(a?.confirmed),
-        timeoutMs: a?.timeout_ms ?? a?.timeoutMs,
-        idempotencyKey: a?.idempotency_key || a?.idempotencyKey || null,
-        executionMode: a?.execution_mode || a?.executionMode || null,
-        awaitCompletion: a?.await_completion !== undefined ? Boolean(a.await_completion) : (a?.awaitCompletion !== undefined ? Boolean(a.awaitCompletion) : true),
-        context: ctx,
-      }),
+      handler: async (a, db, p, ctx = {}) => {
+        const requestedMode = a?.execution_mode ?? a?.executionMode;
+        if (requestedMode !== undefined && requestedMode !== null && requestedMode !== 'event_driven') {
+          const err = new Error('EVENT_DRIVEN_ONLY: Techne Workflows can only execute through durable event-driven decomposition and external dispatch.');
+          err.code = 'EVENT_DRIVEN_ONLY';
+          throw err;
+        }
+        if (a?.await_completion === true || a?.awaitCompletion === true) {
+          const err = new Error('EVENT_DRIVEN_ONLY: Workflow execution is always non-blocking at the MCP boundary. Inspect run history or receipts for completion.');
+          err.code = 'EVENT_DRIVEN_ONLY';
+          throw err;
+        }
+        return service.executeWorkflow({
+          db,
+          principal: p,
+          env: ctx.env || {},
+          fetcher: ctx.fetcher || globalThis.fetch,
+          workflowId: a?.workflow_id || a?.workflowId || null,
+          definition: a?.definition || null,
+          inputs: a?.inputs || {},
+          confirmed: Boolean(a?.confirmed),
+          timeoutMs: a?.timeout_ms ?? a?.timeoutMs,
+          idempotencyKey: a?.idempotency_key || a?.idempotencyKey || null,
+          executionMode: 'event_driven',
+          awaitCompletion: false,
+          context: ctx,
+        });
+      },
     },
     {
       name: 'inspect',
@@ -301,7 +312,7 @@ export function createSingleWorkflowTool({
       name: 'rerun',
       category: 'execution',
       scope: 'atax:write',
-      description: 'Rerun an existing persisted Techne Workflow (optionally with overridden inputs or from a prior run).',
+      description: 'Admit a new event-driven run of an existing persisted Techne Workflow (optionally with overridden inputs).',
       inputSchema: schema({
         workflow_id: textField('Workflow ID to rerun.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
@@ -329,7 +340,7 @@ export function createSingleWorkflowTool({
       name: 'resume',
       category: 'execution',
       scope: 'atax:write',
-      description: 'Resume an interrupted, paused, or partially checkpointed Techne Workflow run.',
+      description: 'Reconcile and report an interrupted event-driven Workflow run; external workers continue from durable dispatches.',
       inputSchema: schema({
         workflow_id: textField('Workflow ID.', 120),
         workflowId: textField('Alias for workflow_id.', 120),
