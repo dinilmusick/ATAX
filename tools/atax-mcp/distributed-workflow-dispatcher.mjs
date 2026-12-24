@@ -2368,9 +2368,11 @@ export function createDistributedWorkflowDispatcher({
         },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
-      if (gravityDecision?.selected) mapGravityResourceToTargetClass(gravityDecision.selected);
+      const dispatchChunk = gravityDecision?.selected
+        ? { ...chunk, targetClass: mapGravityResourceToTargetClass(gravityDecision.selected) }
+        : chunk;
       const built = buildChunkDispatchArtifacts({
-        chunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, nowMs,
+        chunk: dispatchChunk, workflow, run, principal, inputs, rootFmrl, gravityDecision, nowMs,
         helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
       });
       dispatches.push(built.dispatch);
@@ -2839,9 +2841,11 @@ export function createDistributedWorkflowDispatcher({
         },
         workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
       });
-      if (gravityDecision?.selected) mapGravityResourceToTargetClass(gravityDecision.selected);
+      const dispatchChunk = gravityDecision?.selected
+        ? { ...chunk, targetClass: mapGravityResourceToTargetClass(gravityDecision.selected) }
+        : chunk;
       const built = buildChunkDispatchArtifacts({
-        chunk, workflow, run, principal, inputs, rootFmrl: null, gravityDecision, nowMs,
+        chunk: dispatchChunk, workflow, run, principal, inputs, rootFmrl: null, gravityDecision, nowMs,
         helpers: { createDispatchId, spawnChildEnvelope, createExecutionEnvelope, validateExecutionEnvelope, buildIdempotencyKey, buildLogicalIdempotencyKey, createOutboxEventRef },
       });
       const created = await dispatchStore.createDispatch(db, built.dispatch, { nowMs });
