@@ -1506,9 +1506,87 @@ test('E2E Production-Faithful: configLoader without raw Supabase env keys admits
     assert.ok(runRecord, JSON.stringify(inspectRes));
     assert.equal(runRecord.status, 'completed', JSON.stringify(runRecord));
     assert.ok(runRecord.completedAt, 'Run must have completedAt after peer receipt reconciliation');
+    assert.ok(Array.isArray(runRecord.nodeSummaries) && runRecord.nodeSummaries.length === 1, JSON.stringify(runRecord));
+    assert.equal(runRecord.nodeSummaries[0].workerId, peerDeploymentId);
+    assert.ok(runRecord.finalOutputSummary != null, 'Run must include reconciled finalOutputSummary');
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('Reconciling a failed peer dispatch receipt preserves failure and nodeSummaries[0].error in inspect', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  const dispatcher = createDistributedWorkflowDispatcher({ dispatchStore, gravityPool: makeSharedPool(), nowProvider: () => NOW });
+  const service = makeTestWorkflowService({ dispatcher });
+  const principal = { id: 'owner-err-1', scopes: new Set(['atax:read', 'atax:write']) };
+
+  const admitted = await service.admitWorkflowRun({
+    db: null,
+    principal,
+    definition: {
+      name: 'Failed Peer Error Propagation',
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: 'step_fail',
+          kind: 'capability_endpoint',
+          capabilityId: 'atax-platform',
+          endpointId: 'atax_step_a',
+          input: {},
+          placement: { targetClass: 'remote_device' },
+        },
+      ],
+      edges: [],
+    },
+    nowMs: NOW,
+  });
+  const dispatchId = admitted.initialDispatchIds[0];
+  const claimed = await dispatchStore.claimDispatchForConsumer(null, { consumerId: 'remote-linux-01', nowMs: NOW + 100 });
+  assert.equal(claimed.dispatchId, dispatchId);
+  const receipt = createExecutionReceipt({
+    dispatchId,
+    workflowId: admitted.workflowId,
+    runId: admitted.runId,
+    nodeId: 'step_fail',
+    workerId: 'remote-linux-01',
+    status: 'failed',
+    attempt: claimed.attempt,
+    fenceToken: claimed.fencingToken,
+    startedAt: new Date(NOW + 100).toISOString(),
+    completedAt: new Date(NOW + 250).toISOString(),
+    output: null,
+    error: {
+      code: 'WORKING_BRAIN_SELECTION_REQUIRED',
+      message: 'Session Working Brain missing on peer.',
+      retryable: false,
+    },
+  });
+
+  await service.reconcileWorkflowDispatchReceipt({
+    db: null,
+    principal,
+    workflowId: admitted.workflowId,
+    runId: admitted.runId,
+    workerId: 'remote-linux-01',
+    dispatchId,
+    fencingToken: claimed.fencingToken,
+    receipt,
+    nowMs: NOW + 300,
+  });
+
+  const inspected = await service.inspectWorkflow({
+    db: null,
+    principal,
+    workflowId: admitted.workflowId,
+    nowMs: NOW + 400,
+  });
+  const runRecord = (inspected.runs || []).find((r) => r.id === admitted.runId);
+  assert.ok(runRecord);
+  assert.equal(runRecord.status, 'failed');
+  assert.equal(runRecord.failure?.code, 'WORKING_BRAIN_SELECTION_REQUIRED');
+  assert.equal(runRecord.failure?.message, 'Session Working Brain missing on peer.');
+  assert.equal(runRecord.nodeSummaries?.[0]?.error?.code, 'WORKING_BRAIN_SELECTION_REQUIRED');
+  assert.equal(runRecord.nodeSummaries?.[0]?.workerId, 'remote-linux-01');
 });
 
 test('Gravity honors explicit targetClass and requiredCapabilities, selecting peer deployment over non_repo_ci when both exist in the pool', async () => {
