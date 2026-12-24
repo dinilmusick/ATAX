@@ -1023,6 +1023,7 @@ function prepareUnifiedComputePoolContext({
       ...(req.gpuRequired === true ? { gpuRequired: true } : {}),
       ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
       ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
+      ...(req.originDeploymentId ? { originDeploymentId: String(req.originDeploymentId) } : {}),
       ...(req.heavyExecution === true ? { heavyExecution: true } : {}),
       ...(req.isWorkflowOrchestration === true ? { isWorkflowOrchestration: true } : {}),
       ...(req.lightweightOnly === true ? { lightweightOnly: true } : {}),
