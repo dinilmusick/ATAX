@@ -276,11 +276,7 @@ test('3. Codespaces is categorically forbidden at the final Gravity eligibility 
 // ---------------------------------------------------------------------------
 // 4. Repository-hosted CI exclusion for general Techne compute
 // ---------------------------------------------------------------------------
-test('Cloudflare Worker resources and explicit placements are rejected as workflow workload targets', () => {
-  assert.throws(
-    () => mapGravityResourceToTargetClass({ provider: 'cloudflare_workers', metadata: { runtime: 'cloudflare-worker' } }),
-    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
-  );
+test('Only the workflow-origin ATAX deployment is excluded; peer deployments are eligible cloud-remote workers', async () => {
   assert.throws(
     () => mapGravityResourceToTargetClass({ targetClass: 'cloudflare_worker' }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
@@ -290,29 +286,30 @@ test('Cloudflare Worker resources and explicit placements are rejected as workfl
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
   assert.equal(
-    mapGravityResourceToTargetClass({ provider: 'cloudflare', targetClass: 'persistent_hosting', metadata: { persistentHosting: true } }),
-    'persistent_hosting',
-    'Cloudflare hosting may be a deployment destination; its Worker runtime is never a workload executor'
-  );
-  assert.equal(
-    mapGravityResourceToTargetClass({ provider: 'cloudflare', targetClass: 'cloud_remote' }),
+    mapGravityResourceToTargetClass({ provider: 'cloudflare_workers', targetClass: 'cloud_remote' }),
     'cloud_remote',
-    'A separately registered external Cloud Remote worker may execute workflow nodes'
+    'A peer ATAX Cloudflare deployment is a valid distributed workflow execution target'
   );
-});
 
-test('Techne Gravity never selects Cloudflare Workers or ATAX deployment replicas for workflow execution', async () => {
-  const cloudflareOnlyPool = {
-    accounts: [
-      { id: 'cf_worker_account', provider: 'cloudflare_workers', account_alias: 'cf-worker', status: 'active', capabilities: ['compute', 'bounded_workflow_node'] },
-      { id: 'atax_deployment_account', provider: 'atax_deployment', account_alias: 'atax-deploy', status: 'active', capabilities: ['compute', 'workflow_node'] },
-    ],
-    localWorkers: [],
-    deployments: [],
-  };
-  const decision = await routeTechneWorkflowNodeViaGravity(cloudflareOnlyPool, { workloadKind: 'workflow_node' }, NOW);
-  assert.equal(decision.ok, false);
-  assert.equal(decision.selected, null);
+  const deployments = [
+    { id: 'origin-deployment', workerId: 'origin-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://origin.example.workers.dev' },
+    { id: 'peer-deployment', workerId: 'peer-deployment', provider: 'cloudflare_workers', status: 'online', capabilities: ['compute', 'workflow_node', 'bounded_workflow_node'], appUrl: 'https://peer.example.workers.dev' },
+  ];
+  const peerDecision = await routeTechneWorkflowNodeViaGravity(
+    { accounts: [], localWorkers: [], deployments },
+    { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
+    NOW
+  );
+  assert.equal(peerDecision.ok, true);
+  assert.equal(peerDecision.selected.workerId, 'peer-deployment');
+
+  const originOnlyDecision = await routeTechneWorkflowNodeViaGravity(
+    { accounts: [], localWorkers: [], deployments: [deployments[0]] },
+    { workloadKind: 'workflow_node', originDeploymentId: 'origin-deployment' },
+    NOW
+  );
+  assert.equal(originOnlyDecision.ok, false, 'The deployment that registered the workflow must not execute its own workload');
+  assert.equal(originOnlyDecision.selected, null);
 });
 
 test('4. Repository-hosted CI providers are excluded from general Techne workflow compute', async () => {
