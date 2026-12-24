@@ -2,7 +2,7 @@
 
 Status: **Foundational design / implementation handoff**
 
-This document establishes the transport-neutral contract for delegating Capability Workflow execution units to other ATAX execution environments. It is deliberately compatible with the current Linux, macOS, Android, and iOS ATAX Remote applications. Future external cloud compute deployments may implement the same contract; they MUST NOT require a second workflow protocol. The Cloudflare Worker hosting the ATAX MCP control plane and ATAX application deployments are never workflow workload targets.
+This document establishes the transport-neutral contract for delegating Capability Workflow execution units to other ATAX execution environments. It is deliberately compatible with the current Linux, macOS, Android, and iOS ATAX Remote applications. Future external cloud compute deployments may implement the same contract; they MUST NOT require a second workflow protocol. The Cloudflare Worker hosting the ATAX MCP control plane and ATAX application deployments are never workflow workload targets. A separately registered external Cloud Remote worker (including one hosted by another provider account) is a distinct execution target and may be used.
 
 ## 1. Objective
 
