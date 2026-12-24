@@ -1136,7 +1136,7 @@ export function mapGravityResourceToTargetClass(resource = null) {
   if (
     metaTargetClass === 'cloudflare_worker' ||
     resource.resourceKind === 'cloudflare_worker' ||
-    provider === 'cloudflare'
+    ['cloudflare', 'cloudflare_workers', 'atax_deployment'].includes(provider)
   ) {
     const err = new Error('CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN: Cloudflare Workers are control-plane only and cannot execute workflow nodes.');
     err.code = 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN';
