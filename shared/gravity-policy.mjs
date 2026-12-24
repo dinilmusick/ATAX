@@ -307,8 +307,6 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
-      'cloudflare_workers',
-      'atax_deployment',
     ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
@@ -784,8 +782,6 @@ export function createAtaxGravityProfileRegistry() {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
         ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
-        'cloudflare_workers',
-        'atax_deployment',
         'fmrl',
         'github_fmrl',
       ],
