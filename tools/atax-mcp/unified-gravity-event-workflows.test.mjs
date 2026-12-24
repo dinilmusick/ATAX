@@ -768,7 +768,7 @@ test('13. Downstream node unlocks ONLY after ALL upstream receipts commit, produ
       workflowId: ack.workflowId,
       runId: ack.runId,
       nodeId: c2.nodeId,
-      workerId: workerId1,
+      workerId: workerId2,
       status: 'succeeded',
       attempt: 1,
       fenceToken: c2.fencingToken,
