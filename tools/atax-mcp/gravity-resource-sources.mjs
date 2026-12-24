@@ -763,7 +763,7 @@ export function createUnifiedComputePoolResourceSource({
           domain: targetDomain,
           provider,
           account: String(dep.account || dep.alias || depId).toUpperCase(),
-          capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'http'],
+          capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'atax_capability_endpoint', 'http'],
           health: {
             state: healthState,
             lastCheckedAt: dep.lastCheckedAt || dep.last_heartbeat_at || new Date(nowMs).toISOString(),
@@ -803,7 +803,7 @@ export function createUnifiedComputePoolResourceSource({
                 targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               },
-          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.45,
+          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.78,
           tags: ['atax_deployment', 'cloud_remote', 'bounded_compute'],
           metadata: {
             providerId: provider,
@@ -1024,6 +1024,8 @@ function prepareUnifiedComputePoolContext({
       ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
       ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
       ...(req.originDeploymentId ? { originDeploymentId: String(req.originDeploymentId) } : {}),
+      ...(req.targetClass ? { targetClass: String(req.targetClass) } : {}),
+      ...(Array.isArray(req.requiredCapabilities) && req.requiredCapabilities.length > 0 ? { requiredCapabilities: req.requiredCapabilities } : {}),
       ...(req.heavyExecution === true ? { heavyExecution: true } : {}),
       ...(req.isWorkflowOrchestration === true ? { isWorkflowOrchestration: true } : {}),
       ...(req.lightweightOnly === true ? { lightweightOnly: true } : {}),

@@ -2369,6 +2369,7 @@ export function createDistributedWorkflowDispatcher({
     const request = {
       profile: profileKey,
       workloadKind: node?.kind || 'workflow_node',
+      targetClass: node?.placement?.targetClass || null,
       requiredCapabilities: Array.isArray(node?.placement?.requiredCapabilities)
         ? node.placement.requiredCapabilities
         : [],
