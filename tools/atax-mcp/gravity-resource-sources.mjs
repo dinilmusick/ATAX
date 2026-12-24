@@ -618,6 +618,7 @@ export function createUnifiedComputePoolResourceSource({
   remoteWorkers = [],
   localWorkers = [],
   deployments = [],
+  originDeploymentId = null,
   capability = 'compute',
   heartbeatStaleSeconds = DEFAULT_HEARTBEAT_STALE_SECONDS,
   nowMs = Date.now(),
@@ -747,7 +748,8 @@ export function createUnifiedComputePoolResourceSource({
         }));
       }
 
-      // 2. Registered ATAX deployment replicas. The originating deployment is filtered by the Gravity request; peer replicas are bounded cloud-remote workers.
+      // 2. Registered ATAX deployment replicas (both originating and peer Cloudflare Workers are eligible bounded cloud-remote workers).
+      const normalizedOriginId = String(originDeploymentId || '').trim();
       for (const dep of Array.isArray(deployments) ? deployments : []) {
         const depId = String(dep.workerId || dep.worker_id || dep.id || dep.scriptId || '').trim();
         if (!depId) continue;
@@ -755,8 +757,9 @@ export function createUnifiedComputePoolResourceSource({
         if (isForbiddenComputeProvider(provider)) continue;
 
         const healthState = dep.healthy === false || dep.status === 'offline' ? 'unhealthy' : 'healthy';
-        const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? 8));
+        const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? dep.metadata?.max_concurrency ?? 8));
         const active = Math.max(0, Number(dep.activeInvocations ?? dep.active_invocations ?? 0));
+        const isOriginDeployment = Boolean(normalizedOriginId && depId === normalizedOriginId);
 
         descriptors.push(assertNoSecretsInDescriptor({
           id: buildResourceId(targetDomain, provider, depId),
@@ -803,7 +806,7 @@ export function createUnifiedComputePoolResourceSource({
                 targetClass: dep.targetClass || 'cloud_remote',
                 workerId: depId,
               },
-          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : 0.83,
+          preference: targetDomain === GRAVITY_DOMAINS.HOSTING ? 0.92 : (isOriginDeployment && active < maxConcurrency ? 0.94 : 0.91),
           tags: ['atax_deployment', 'cloud_remote', 'bounded_compute'],
           metadata: {
             providerId: provider,
@@ -1005,6 +1008,7 @@ function prepareUnifiedComputePoolContext({
       accounts: effectiveAccounts,
       remoteWorkers: [...(Array.isArray(remoteWorkers) ? remoteWorkers : []), ...(Array.isArray(localWorkers) ? localWorkers : [])],
       deployments,
+      originDeploymentId: request?.originDeploymentId || null,
       capability: request.capability || (binding.domain === GRAVITY_DOMAINS.HOSTING ? 'deploy' : 'compute'),
       nowMs,
     }),
@@ -1023,6 +1027,7 @@ function prepareUnifiedComputePoolContext({
       ...(req.gpuRequired === true ? { gpuRequired: true } : {}),
       ...(typeof req.estimatedDurationSeconds === 'number' ? { estimatedDurationSeconds: req.estimatedDurationSeconds } : {}),
       ...(typeof req.payloadBytes === 'number' ? { payloadBytes: req.payloadBytes } : {}),
+      ...(req.workloadKind ? { workloadKind: String(req.workloadKind) } : {}),
       ...(req.originDeploymentId ? { originDeploymentId: String(req.originDeploymentId) } : {}),
       ...(req.targetClass ? { targetClass: String(req.targetClass) } : {}),
       ...(Array.isArray(req.requiredCapabilities) && req.requiredCapabilities.length > 0 ? { requiredCapabilities: req.requiredCapabilities } : {}),
@@ -1034,6 +1039,19 @@ function prepareUnifiedComputePoolContext({
       ...(req.requireShellOrRepoCheckout === true ? { requireShellOrRepoCheckout: true } : {}),
       ...(req.isGeneralTechneCompute === true || profileKey === 'techne_workflow' ? { isGeneralTechneCompute: true } : {}),
       ...(Array.isArray(req.preferredProviders) && req.preferredProviders.length > 0 ? { preferredProviders: req.preferredProviders } : {}),
+      ...(profileKey === 'techne_workflow' &&
+          !req.targetClass &&
+          req.requireShellOrRepoCheckout !== true &&
+          req.heavyExecution !== true &&
+          ['capability_endpoint', 'eval', 'branch', 'transform'].includes(String(req.workloadKind || '').trim().toLowerCase()) &&
+          (Array.isArray(deployments) ? deployments : []).some((d) => {
+            const healthy = d?.healthy !== false && d?.status !== 'offline';
+            const maxC = Math.max(1, Number(d?.maxConcurrency ?? d?.metadata?.max_concurrency ?? 8));
+            const act = Math.max(0, Number(d?.activeInvocations ?? d?.active_invocations ?? 0));
+            return healthy && act < maxC;
+          })
+        ? { excludeNonRepoCiForBoundedTechne: true }
+        : {}),
     },
     ...(excludedProviders.length > 0 || excludedIds.length > 0
       ? {

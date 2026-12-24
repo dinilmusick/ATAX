@@ -1022,6 +1022,212 @@ async function signPeerDispatchPayload(secret, timestampSec, rawBody) {
   return `t=${timestampSec},v1=${hex}`;
 }
 
+/**
+ * Executes a single distributed Techne workflow dispatch envelope directly on the
+ * current Cloudflare Worker / Node runtime using the peer_data_plane execution path.
+ * Used both for in-process self-execution on the originating Worker (avoiding
+ * Cloudflare same-zone HTTP loopback) and by /api/remote/dispatches/execute for
+ * peer deployment dispatches.
+ */
+export async function executeDispatchEnvelopeLocally({
+  envelope,
+  env = {},
+  fetcher = globalThis.fetch,
+  authenticate = null,
+  jwksCache = null,
+  req = null,
+  peerSigOk = true,
+  db = null,
+} = {}) {
+  const workflowService = env?.__workflowService || null;
+  if (!workflowService || typeof workflowService.executeWorkflow !== 'function') {
+    const err = new Error('Peer workflow execution service unavailable');
+    err.status = 503;
+    throw err;
+  }
+
+  const selfDeploymentId = String(env?.ATAX_DEPLOYMENT_ID || env?.__workerDeploymentId || '').trim();
+  const originDeploymentId = String(
+    envelope?.originDeploymentId ||
+      envelope?.policy?.originDeploymentId ||
+      envelope?.gravity?.originDeploymentId ||
+      req?.headers?.get?.('x-atax-origin-deployment-id') ||
+      ''
+  ).trim();
+  const isSelfExecution = Boolean(selfDeploymentId && originDeploymentId && selfDeploymentId === originDeploymentId);
+
+  const startedAt = new Date().toISOString();
+  const dispatchDb = db || env?.__ledgerDb || null;
+  const peerWorkerId = selfDeploymentId || String(envelope?.target?.workerId || 'peer-deployment').trim();
+  const authedPrincipal = !peerSigOk && req && typeof authenticate === 'function'
+    ? await authenticate(req, env, fetcher, jwksCache).catch(() => null)
+    : null;
+  const envOwnerJwt = String(env?.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+  const envCanonicalOwner = String(env?.MCP_OWNER_SUBJECT || '').trim();
+  const envelopeOwner = String(envelope?.ownerSubject || '').trim();
+  const principalId = envelopeOwner || envOwnerJwt || 'peer-worker';
+  const resolvedOwnerSubject = (envOwnerJwt && envCanonicalOwner && principalId === envOwnerJwt)
+    ? envCanonicalOwner
+    : (envelopeOwner || envCanonicalOwner || 'peer-worker');
+  const principal = authedPrincipal || {
+    id: principalId,
+    ownerSubject: resolvedOwnerSubject,
+    authMethod: (envOwnerJwt && principalId === envOwnerJwt) ? 'jwt' : 'shared',
+    scopes: new Set([
+      'atax:admin',
+      'atax:read',
+      'atax:write',
+      'atax:verify',
+      'atax:github:read',
+      'atax:github:create',
+      'atax:cloudflare:read',
+      'atax:neon:read',
+      'atax:neon:write',
+      'atax:vercel:read',
+      'atax:vercel:write',
+      'atax:supabase:read',
+      'atax:supabase:write',
+      'atax:fmrl:execute',
+    ]),
+  };
+
+  const rawInputs =
+    envelope.inputs && typeof envelope.inputs === 'object' && envelope.inputs.mode === 'inline' && 'value' in envelope.inputs
+      ? envelope.inputs.value
+      : envelope.inputs;
+  let definition;
+  let workflowInputs = {};
+  if (envelope.executionKind === 'workflow_chunk' && Array.isArray(rawInputs?.nodes) && rawInputs.nodes.length > 0) {
+    const nodeOrder = Array.isArray(rawInputs.nodeOrder) && rawInputs.nodeOrder.length > 0
+      ? rawInputs.nodeOrder
+      : rawInputs.nodes.map((n) => n.id);
+    definition = {
+      name: String(envelope.nodeSpec?.label || envelope.nodeId || 'Peer Workflow Chunk'),
+      schemaVersion: 1,
+      nodes: rawInputs.nodes,
+      edges: Array.isArray(rawInputs.edges) ? rawInputs.edges : [],
+      outputNodeId: nodeOrder[nodeOrder.length - 1],
+    };
+    workflowInputs = rawInputs.workflowInputs && typeof rawInputs.workflowInputs === 'object'
+      ? rawInputs.workflowInputs
+      : {};
+  } else {
+    const nodeSpec = envelope.nodeSpec && typeof envelope.nodeSpec === 'object' ? envelope.nodeSpec : {};
+    const nodeId = String(envelope.nodeId || 'step_1');
+    definition = {
+      name: String(nodeSpec.label || nodeId),
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: nodeId,
+          kind: nodeSpec.kind || 'capability_endpoint',
+          capabilityCategory: nodeSpec.capabilityCategory || 'stock',
+          ...(nodeSpec.capabilityId ? { capabilityId: nodeSpec.capabilityId } : {}),
+          ...(nodeSpec.endpointId ? { endpointId: nodeSpec.endpointId } : {}),
+          ...(nodeSpec.operation ? { operation: nodeSpec.operation } : {}),
+          ...(nodeSpec.expression !== undefined ? { expression: nodeSpec.expression } : {}),
+          ...(nodeSpec.code !== undefined ? { code: nodeSpec.code } : {}),
+          input: (() => {
+            if (!rawInputs || typeof rawInputs !== 'object') return {};
+            const copy = { ...rawInputs };
+            if (
+              (nodeSpec.kind || 'capability_endpoint') === 'capability_endpoint' &&
+              nodeSpec.endpointId &&
+              typeof copy.operation === 'string' &&
+              /^(android|remote|fs|shell|git|browser|workflow|compute)\./i.test(copy.operation)
+            ) {
+              delete copy.operation;
+            }
+            return copy;
+          })(),
+          checkpoints: { output: true, maxBytes: 131072 },
+        },
+      ],
+      edges: [],
+      outputNodeId: nodeId,
+    };
+  }
+
+  const reqSessionId = req?.headers?.get?.('mcp-session-id') || envelope?.policy?.sessionId || null;
+  const reqClientId = req?.headers?.get?.('x-atax-client-id') || envelope?.policy?.clientId || null;
+  const deploymentEvidence = isSelfExecution
+    ? `self_deployment:${peerWorkerId}`
+    : `peer_deployment:${peerWorkerId}`;
+
+  try {
+    const execResult = await workflowService.executeWorkflow({
+      db: dispatchDb,
+      principal,
+      env,
+      fetcher,
+      definition,
+      inputs: workflowInputs,
+      confirmed: envelope.policy?.confirmationSatisfied === true,
+      timeoutMs: Number(envelope.timeoutMs) || 30_000,
+      awaitCompletion: true,
+      executionMode: 'peer_data_plane',
+      context: {
+        peerExecution: true,
+        selfExecution: isSelfExecution,
+        originDeploymentId: originDeploymentId || null,
+        selfDeploymentId: selfDeploymentId || null,
+        ...(reqSessionId ? { sessionId: reqSessionId, mcpSessionId: reqSessionId } : {}),
+        ...(reqClientId ? { clientId: reqClientId } : {}),
+        ...(envelope?.policy?.workingBrainId ? { workingBrainId: envelope.policy.workingBrainId } : {}),
+      },
+    });
+    const completedAt = new Date().toISOString();
+    const isFailed = execResult?.status === 'failed';
+    const fullOutput = execResult?.[Symbol.for('atax.techne.finalOutput')] !== undefined
+      ? execResult[Symbol.for('atax.techne.finalOutput')]
+      : (execResult?.finalOutputSummary ?? null);
+    return createExecutionReceipt({
+      dispatchId: envelope.dispatchId,
+      workflowId: envelope.workflowId,
+      runId: envelope.runId,
+      nodeId: envelope.nodeId,
+      workerId: peerWorkerId,
+      status: isFailed ? 'failed' : 'succeeded',
+      attempt: envelope.attempt || 1,
+      fenceToken: envelope.fenceToken || 1,
+      startedAt,
+      completedAt,
+      output: isFailed ? null : fullOutput,
+      error: isFailed
+        ? {
+            code: execResult?.failure?.code || 'PEER_EXECUTION_FAILED',
+            message: execResult?.failure?.message || 'Peer deployment execution failed.',
+            retryable: false,
+          }
+        : null,
+      evidence: [deploymentEvidence],
+      gravity: envelope.gravity || null,
+    });
+  } catch (err) {
+    const completedAt = new Date().toISOString();
+    return createExecutionReceipt({
+      dispatchId: envelope.dispatchId,
+      workflowId: envelope.workflowId,
+      runId: envelope.runId,
+      nodeId: envelope.nodeId,
+      workerId: peerWorkerId,
+      status: 'failed',
+      attempt: envelope.attempt || 1,
+      fenceToken: envelope.fenceToken || 1,
+      startedAt,
+      completedAt,
+      output: null,
+      error: {
+        code: err?.code || 'PEER_EXECUTION_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+        retryable: false,
+      },
+      evidence: [deploymentEvidence],
+      gravity: envelope.gravity || null,
+    });
+  }
+}
+
 export function createHttpPushTargetAdapter({
   targetClass = 'cloud_remote',
   fetcher = null,
@@ -1048,17 +1254,63 @@ export function createHttpPushTargetAdapter({
         throw err;
       }
       const runtimeEnv = target?.env || env || {};
+      const selfDeploymentId = String(
+        runtimeEnv?.ATAX_DEPLOYMENT_ID ||
+          runtimeEnv?.__workerDeploymentId ||
+          env?.ATAX_DEPLOYMENT_ID ||
+          ''
+      ).trim();
       const originDeploymentId = String(
         envelope?.policy?.originDeploymentId ||
           envelope?.gravity?.originDeploymentId ||
-          runtimeEnv?.ATAX_DEPLOYMENT_ID ||
+          selfDeploymentId ||
           ''
       ).trim();
-      if (originDeploymentId && target?.workerId && String(target.workerId).trim() === originDeploymentId) {
-        const err = new Error('ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN: Originating deployment cannot execute its own workflow workload.');
-        err.code = 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN';
-        throw err;
+      const isSelfTarget = Boolean(
+        selfDeploymentId && target?.workerId && String(target.workerId).trim() === selfDeploymentId
+      );
+
+      // In-process self-execution on the originating Cloudflare Worker (avoids same-zone HTTP loopback)
+      if (isSelfTarget && typeof runtimeEnv?.__workflowService?.executeWorkflow === 'function') {
+        const claimed = await dispatchStore.claimDispatch(db, {
+          workerId: target.workerId,
+          dispatchId: dispatch.dispatchId,
+          leaseSeconds: envelope.leaseSeconds || DEFAULT_LEASE_SECONDS,
+          nowMs: nowProvider(),
+        });
+        const activeDispatch = claimed || dispatch;
+        const fencedEnvelope = {
+          ...envelope,
+          fenceToken: activeDispatch.fencingToken,
+          target: {
+            ...(isObj(envelope?.target) ? envelope.target : {}),
+            class: activeDispatch.targetClass || target.targetClass || envelope?.target?.class || 'cloud_remote',
+            workerId: activeDispatch.targetWorkerId || target.workerId,
+          },
+        };
+        const activeFetch = typeof fetcher === 'function' ? fetcher : globalThis.fetch;
+        const receipt = await executeDispatchEnvelopeLocally({
+          envelope: fencedEnvelope,
+          env: runtimeEnv,
+          fetcher: activeFetch,
+          peerSigOk: true,
+          db,
+        });
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: target.workerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt,
+          nowMs: nowProvider(),
+        });
+        if (!completed.accepted) {
+          const err = new Error(`Receipt validation failed: ${(completed.errors || [completed.reason]).join('; ')}`);
+          err.code = 'INVALID_RECEIPT';
+          throw err;
+        }
+        return completed.dispatch;
       }
+
       const baseUrl = String(target?.appUrl || target?.endpointUrl || target?.endpointIdentity || '').trim().replace(/\/+$/, '');
       if (!baseUrl.startsWith('https://') && !baseUrl.startsWith('http://')) {
         const err = new Error(`Target "${target?.workerId}" does not expose a valid HTTP endpoint URL.`);
@@ -1868,22 +2120,19 @@ export function createDistributedWorkflowDispatcher({
       };
 
   async function resolveTargets(workflow = null, runtimeEnv = env, runtimeDb = null) {
-    const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || runtimeEnv?.ATAX_DEPLOYMENT_ID || env?.ATAX_DEPLOYMENT_ID || '').trim();
     if (typeof listTargets === 'function') {
       const raw = await listTargets();
-      const normalized = (Array.isArray(raw) ? raw : [])
+      return (Array.isArray(raw) ? raw : [])
         .map((t) => normalizeExecutionTarget(t, { nowMs: nowProvider() }))
         .filter(Boolean);
-      return originDeploymentId ? normalized.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : normalized;
     }
-    const targets = await listNormalizedExecutionTargets({
+    return listNormalizedExecutionTargets({
       localWorkerStore,
       listDeployments: () => effectiveListDeployments(runtimeEnv, runtimeDb),
       cloudRemoteTargets,
       dispatchStore,
       nowMs: nowProvider(),
     });
-    return originDeploymentId ? targets.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : targets;
   }
 
   /**
@@ -3313,15 +3562,14 @@ export function createDistributedWorkflowDispatcher({
             ''
         ).trim() || null;
 
-        if (dispatch.targetClass === 'cloud_remote' && (!targetAppUrl || (originDeploymentId && targetWorkerId === originDeploymentId))) {
+        if (dispatch.targetClass === 'cloud_remote' && !targetAppUrl) {
           const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null, runtimeEnv, db).catch(() => []);
-          const cloudPeers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
+          const cloudWorkers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
             t.targetClass === 'cloud_remote' &&
             t.online !== false &&
-            (!originDeploymentId || String(t.workerId || '').trim() !== originDeploymentId) &&
             String(t.appUrl || t.endpointIdentity || '').startsWith('http')
           );
-          const matched = cloudPeers.find((t) => String(t.workerId || '').trim() === String(targetWorkerId).trim()) || cloudPeers[0] || null;
+          const matched = cloudWorkers.find((t) => String(t.workerId || '').trim() === String(targetWorkerId).trim()) || cloudWorkers[0] || null;
           if (matched) {
             targetWorkerId = matched.workerId;
             targetAppUrl = String(matched.appUrl || matched.endpointIdentity).trim();
