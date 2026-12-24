@@ -285,6 +285,10 @@ test('Cloudflare Worker resources and explicit placements are rejected as workfl
     () => mapGravityResourceToTargetClass({ targetClass: 'cloudflare_worker' }),
     (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
+  assert.throws(
+    () => mapGravityResourceToTargetClass({ targetClass: 'atax_deployment' }),
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
+  );
 });
 
 test('Techne Gravity never selects Cloudflare Workers or ATAX deployment replicas for workflow execution', async () => {
