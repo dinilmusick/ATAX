@@ -116,7 +116,7 @@ test('tryExecuteFullRemoteChunk awaits single remote chunk dispatch and returns 
 
 test('generic workflow nodes never default to Cloudflare Worker execution', () => {
   const generic = { id: 'generic', kind: 'capability_endpoint', capabilityId: 'custom', endpointId: 'custom_execute' };
-  assert.equal(classifyNodeComputeDestination(generic).targetClass, 'cloud_remote');
+  assert.equal(classifyNodeComputeDestination(generic).targetClass, 'remote_device');
   assert.throws(
     () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'cloudflare_worker' } }),
     (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
