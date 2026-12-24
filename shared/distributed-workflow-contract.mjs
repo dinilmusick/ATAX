@@ -101,7 +101,7 @@ export const AVAILABILITY_STATES = Object.freeze([
 ]);
 
 export const MAX_ENVELOPE_INPUT_BYTES = 32 * 1024;
-export const MAX_RECEIPT_OUTPUT_BYTES = 32 * 1024;
+export const MAX_RECEIPT_OUTPUT_BYTES = 128 * 1024;
 export const MAX_RECEIPT_BYTES = 48 * 1024;
 export const MAX_EVIDENCE_ITEMS = 32;
 export const MAX_CHILD_RECEIPTS = 32;
@@ -207,7 +207,8 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
     explicitClass === 'cloudflare_worker' ||
     raw.resourceKind === 'atax_deployment' ||
     raw.resourceKind === 'cloudflare_worker' ||
-    ['atax_deployment', 'cloudflare_workers'].includes(provider) ||
+    provider === 'atax_deployment' ||
+    (provider === 'cloudflare_workers' && explicitClass !== 'cloud_remote') ||
     (!explicitClass && hasAppUrl)
   ) return null;
   const targetClass = TARGET_CLASSES.includes(explicitClass) ? explicitClass : 'remote_device';
@@ -306,7 +307,7 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
     Number(
       raw.staleAfterSeconds ??
         raw.stale_after_seconds ??
-        (targetClass === 'atax_deployment' ? DEFAULT_DEPLOYMENT_STALE_SECONDS : DEFAULT_DEVICE_STALE_SECONDS)
+        (targetClass === 'atax_deployment' || (targetClass === 'cloud_remote' && hasAppUrl) ? DEFAULT_DEPLOYMENT_STALE_SECONDS : DEFAULT_DEVICE_STALE_SECONDS)
     ) || DEFAULT_DEVICE_STALE_SECONDS
   );
 
@@ -343,6 +344,7 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
     workerId,
     targetClass,
     endpointIdentity: String(raw.appUrl || raw.app_url || raw.endpointIdentity || `remote://${workerId}`).trim(),
+    ...(hasAppUrl ? { appUrl: String(raw.appUrl || raw.app_url).trim() } : {}),
     hostname: String(raw.hostname || meta.hostname || '').trim() || null,
     platform: platform || null,
     arch: arch || null,
@@ -517,6 +519,7 @@ export function createExecutionEnvelope({
       ...(nodeSpec.capabilityId ? { capabilityId: nodeSpec.capabilityId } : {}),
       ...(nodeSpec.endpointId ? { endpointId: nodeSpec.endpointId } : {}),
       ...(nodeSpec.subWorkflowId ? { subWorkflowId: nodeSpec.subWorkflowId } : {}),
+      ...(nodeSpec.operation ? { operation: String(nodeSpec.operation).slice(0, 160) } : {}),
       ...(nodeSpec.label ? { label: String(nodeSpec.label).slice(0, 160) } : {}),
       ...(nodeSpec.timeoutMs ? { timeoutMs: Number(nodeSpec.timeoutMs) } : {}),
     },
@@ -525,6 +528,7 @@ export function createExecutionEnvelope({
       maxAttempts: safeMaxAttempts,
       attempt: safeAttempt,
       leaseSeconds,
+      ...(policy.originDeploymentId ? { originDeploymentId: String(policy.originDeploymentId).trim() } : {}),
     },
     fmrl: fmrl || null,
     ...(isObj(gravity)
@@ -536,6 +540,8 @@ export function createExecutionEnvelope({
             resourceId: gravity.resourceId ? String(gravity.resourceId) : null,
             targetClass: gravity.targetClass ? String(gravity.targetClass) : null,
             decisionId: gravity.decisionId ? String(gravity.decisionId) : null,
+            ...(gravity.targetAppUrl ? { targetAppUrl: String(gravity.targetAppUrl).trim() } : {}),
+            ...(gravity.originDeploymentId ? { originDeploymentId: String(gravity.originDeploymentId).trim() } : {}),
           },
         }
       : {}),
