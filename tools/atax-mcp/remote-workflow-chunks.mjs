@@ -339,7 +339,7 @@ const SUBREQUEST_SAFE_POLL_BACKOFF_MS = [400, 600, 900, 1200, 1600, 2000, 2500, 
 
 export async function tryExecuteFullRemoteChunk({
   workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
-  awaitCompletion, db, principal, entityKind, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore,
+  awaitCompletion, allowSingleRemoteChunk = true, db, principal, entityKind, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore,
 }) {
   const nodes = Array.isArray(workflow?.definition?.nodes) ? workflow.definition.nodes : [];
   if (nodes.length < 2) return null;
@@ -377,7 +377,7 @@ export async function tryExecuteFullRemoteChunk({
     nodes.length >= 5
   );
 
-  if (!isSingleRemoteChunk && !isHeavyOrHeterogeneous) {
+  if ((isSingleRemoteChunk && !allowSingleRemoteChunk) || (!isSingleRemoteChunk && !isHeavyOrHeterogeneous)) {
     return null;
   }
 
