@@ -2671,18 +2671,10 @@ export function createDistributedWorkflowDispatcher({
       };
     }
 
-    // Duplicate delivery of an already-committed receipt is idempotent
-    if (completed.duplicate) {
-      return {
-        accepted: true,
-        duplicate: true,
-        dispatch: completed.dispatch,
-        unlockedDispatches: [],
-        retriedDispatch: null,
-        outboxEvents: [],
-      };
-    }
-
+    // Duplicate delivery must remain idempotent, but it must still re-run
+    // deterministic decomposition so a coordinator restart can unlock downstream
+    // dispatches whose upstream receipt was committed before the crash.
+    const duplicateReceipt = Boolean(completed.duplicate);
     const committed = completed.dispatch;
     const allDispatches = await dispatchStore.listDispatchesForRun(db, {
       ownerId: principal.id,
@@ -3038,7 +3030,7 @@ export function createDistributedWorkflowDispatcher({
 
     return {
       accepted: true,
-      duplicate: false,
+      duplicate: duplicateReceipt,
       dispatch: committed,
       retriedDispatch,
       unlockedDispatches,
