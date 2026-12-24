@@ -119,7 +119,7 @@ test('generic workflow nodes never default to Cloudflare Worker execution', () =
   assert.equal(classifyNodeComputeDestination(generic).targetClass, 'cloud_remote');
   assert.throws(
     () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'cloudflare_worker' } }),
-    (err) => err?.code === 'CLOUDFLARE_WORKLOAD_EXECUTION_FORBIDDEN'
+    (err) => err?.code === 'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN'
   );
   assert.throws(
     () => classifyNodeComputeDestination({ ...generic, placement: { targetClass: 'atax_deployment' } }),
