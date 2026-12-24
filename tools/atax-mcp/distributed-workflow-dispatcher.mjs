@@ -2370,7 +2370,7 @@ export function createDistributedWorkflowDispatcher({
     ];
 
     const { chunks: coalescedChunks, unchunkedReadyNodes } = coalesceRemoteWorkflowChunks({
-      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile,
+      definitionSnapshot, decomposition, resolveGravityProfile: resolveNodeGravityProfile, externalOnly: true,
     });
     for (const chunk of coalescedChunks) {
       const anchor = nodeById.get(chunk.nodeOrder[0]) || { id: chunk.chunkId, kind: 'workflow_chunk' };
