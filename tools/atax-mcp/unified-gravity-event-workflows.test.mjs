@@ -1160,3 +1160,179 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
   });
   assert.equal(drain2.polled, 0);
 });
+
+test('E2E peer deployment execution: origin excludes itself (409 guard), outbox drains via HMAC-signed HTTP push to peer deployment, and receipt reconciles', async () => {
+  const { createHandler } = await import('./worker.mjs');
+  const { createWorkingBrain, resetBrainState } = await import('./brain-store.mjs');
+  const { createSessionBindingRpcHandler } = await import('./test-session-bootstrap.mjs');
+
+  resetBrainState('all');
+  const sharedSecret = 'test-shared-supabase-secret-for-peer-hmac-0123456789';
+  const originDeploymentId = 'worker-origin-a';
+  const peerDeploymentId = 'worker-peer-b';
+  const sessionId = 'e2e-peer-session-1';
+  const wb = createWorkingBrain({ name: 'E2E Peer Brain', description: 'Peer execution E2E test' }).workingBrain;
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const db = {
+    async rpc(name, args) {
+      const sr = handleSessionRpc(name, args);
+      if (sr !== undefined) return sr;
+      return null;
+    },
+  };
+
+  const baseEnv = {
+    ATAX_SUPABASE_SECRET_KEY: sharedSecret,
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-e2e',
+    __ledgerDb: db,
+  };
+  const originEnv = { ...baseEnv, ATAX_DEPLOYMENT_ID: originDeploymentId };
+  const peerEnv = { ...baseEnv, ATAX_DEPLOYMENT_ID: peerDeploymentId };
+
+  const originHandler = createHandler(fetch, async (e) => ({ ...originEnv, ...e }));
+  const peerHandler = createHandler(fetch, async (e) => ({ ...peerEnv, ...e }));
+
+  const { routeRpc } = await import('./worker.mjs');
+  const bindRes = await routeRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'bind-e2e-wb',
+      method: 'tools/call',
+      params: {
+        name: 'atax_workflow',
+        arguments: { operation: 'session.brain.select', input: { working_brain_id: wb.id } },
+      },
+    },
+    { id: 'owner-e2e', ownerSubject: 'owner-e2e', authMethod: 'jwt', scopes: new Set(['atax:admin', 'atax:read', 'atax:write']) },
+    originEnv,
+    fetch,
+    null,
+    { sessionId },
+  );
+  assert.equal(bindRes?.result?.isError, undefined, JSON.stringify(bindRes));
+
+  const dispatchStore = createWorkflowDispatchStore();
+  const peerPushCalls = [];
+  const peerFetcher = async (url, init) => {
+    peerPushCalls.push({ url: String(url), headers: init?.headers || {} });
+    assert.equal(String(url), 'https://peer-b.workers.dev/api/remote/dispatches/execute');
+    return peerHandler(
+      new Request(String(url), {
+        method: init?.method || 'POST',
+        headers: {
+          ...(init?.headers || {}),
+          'mcp-session-id': sessionId,
+        },
+        body: init?.body,
+      }),
+      peerEnv,
+    );
+  };
+
+  const nowIso = new Date().toISOString();
+  const dispatcher = createDistributedWorkflowDispatcher({
+    dispatchStore,
+    env: originEnv,
+    fetcher: peerFetcher,
+    listDeployments: async () => [
+      {
+        worker_id: originDeploymentId,
+        app_url: 'https://origin-a.workers.dev',
+        status: 'active',
+        provider: 'cloudflare_workers',
+        last_heartbeat_at: nowIso,
+      },
+      {
+        worker_id: peerDeploymentId,
+        app_url: 'https://peer-b.workers.dev',
+        status: 'active',
+        provider: 'cloudflare_workers',
+        last_heartbeat_at: nowIso,
+      },
+    ],
+  });
+
+  const resolved = await dispatcher.resolveTargets({ originDeploymentId });
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].workerId, peerDeploymentId);
+  assert.equal(resolved[0].targetClass, 'cloud_remote');
+  assert.equal(resolved[0].appUrl, 'https://peer-b.workers.dev');
+
+  const workflow = {
+    id: 'wf_e2e_peer_1',
+    revision: 1,
+    ownerId: 'owner-e2e',
+    originDeploymentId,
+    definition: {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: 'step_intro',
+          kind: 'capability_endpoint',
+          capabilityCategory: 'stock',
+          capabilityId: 'atax-brains',
+          endpointId: 'atax_brain_working_list',
+          input: {},
+          placement: { targetClass: 'cloud_remote' },
+        },
+      ],
+      edges: [],
+      outputNodeId: 'step_intro',
+    },
+  };
+  const run = {
+    id: 'run_e2e_peer_1',
+    workflowId: workflow.id,
+    workflowRevision: 1,
+    definitionSnapshot: workflow.definition,
+    ownerId: 'owner-e2e',
+    status: 'admitted',
+  };
+
+  const admitted = await dispatcher.admitAndDecomposeRun({
+    db: null,
+    principal: { id: 'owner-e2e' },
+    workflow,
+    run,
+    inputs: {},
+  });
+  assert.equal(admitted.dispatches.length, 1);
+  const envelope = admitted.dispatches[0].envelope;
+  assert.equal(envelope.policy.originDeploymentId, originDeploymentId);
+
+  // Defense-in-depth: sending this envelope to Origin Worker A MUST be rejected with 409
+  const selfExecRes = await originHandler(
+    new Request('https://origin-a.workers.dev/api/remote/dispatches/execute', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-atax-origin-deployment-id': originDeploymentId,
+      },
+      body: JSON.stringify(envelope),
+    }),
+    { ...originEnv, ATAX_LOCAL_WORKER_ALLOW_OPEN: 'true' },
+  );
+  assert.equal(selfExecRes.status, 409);
+  const selfExecJson = await selfExecRes.json();
+  assert.equal(selfExecJson.code, 'ORIGIN_DEPLOYMENT_SELF_EXECUTION_FORBIDDEN');
+
+  // Outbox drain on Origin Worker A pushes to Peer Worker B with HMAC signature, executes, and reconciles!
+  let reconciledReceipt = null;
+  const drainRes = await dispatcher.drainPendingOutboxDispatches({
+    db: null,
+    consumerId: originDeploymentId,
+    env: originEnv,
+    onReceipt: async ({ receipt }) => {
+      reconciledReceipt = receipt;
+    },
+  });
+  assert.equal(drainRes.processedCount, 1);
+  assert.equal(drainRes.failedCount, 0);
+  assert.equal(peerPushCalls.length, 1);
+  assert.ok(peerPushCalls[0].headers['x-atax-peer-signature'], 'Peer push must include HMAC signature');
+  assert.equal(peerPushCalls[0].headers['x-atax-origin-deployment-id'], originDeploymentId);
+  assert.ok(reconciledReceipt, 'Peer execution must return a valid receipt');
+  assert.equal(reconciledReceipt.status, 'succeeded', JSON.stringify(reconciledReceipt));
+  assert.equal(reconciledReceipt.workerId, peerDeploymentId);
+  assert.ok(Array.isArray(reconciledReceipt.output?.value?.workingBrains), JSON.stringify(reconciledReceipt.output));
+});
