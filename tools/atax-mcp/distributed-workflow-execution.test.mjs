@@ -496,7 +496,8 @@ test('Reliability: coordinator restart (resumeWorkflowRun) reuses already-succee
     }),
   });
 
-  // Note: NO remote workers are online now! Resume MUST hydrate step_remote from durable dispatch and only run step_local_after!
+  // Resume reconciles the durable receipt and admits the downstream node for an external worker.
+  // It must never execute the local_only node in the coordinator.
   const resumed = await service.resumeWorkflowRun({
     db: null,
     principal: PRINCIPAL,
@@ -504,10 +505,12 @@ test('Reliability: coordinator restart (resumeWorkflowRun) reuses already-succee
     runId: priorRunId,
   });
 
-  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.executionMode, 'event_driven');
+  assert.equal(resumed.status, 'running');
   assert.equal(resumed.runId, priorRunId);
-  assert.deepEqual(resumed.finalOutputSummary, { computedOn: 'local', value: 52 }); // 42 + 10
-  assert.equal(resumed.steps.find((s) => s.nodeId === 'step_remote').placement, 'reconciled');
+  assert.equal(resumed.completedNodeIds.includes('step_remote'), true);
+  assert.equal(resumed.pendingDispatchIds.length, 1);
+  assert.equal(resumed.dispatches.some((d) => d.nodeId === 'step_local_after' && d.status === 'pending'), true);
 });
 
 test('Reliability: cancellation propagates to active dispatches and partial failure prevents downstream execution', async () => {
