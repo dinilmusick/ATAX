@@ -297,6 +297,9 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
   const targetClass = normalizeChunkTargetClass(chunk.targetClass) || 'remote_device';
   const dispatchId = createDispatchId();
   const childFmrl = rootFmrl ? spawnChildEnvelope(rootFmrl, { subtaskKey: `${workflow.id}:${chunk.chunkId}`, childRunId: `${run.id}:${chunk.chunkId}` }) : { ok: false, envelope: null };
+  const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || '').trim() || null;
+  const targetAppUrl = String(sRes?.appUrl || sRes?.metadata?.appUrl || sRes?.endpointIdentity || '').trim();
+  const safeTargetAppUrl = targetAppUrl.startsWith('http://') || targetAppUrl.startsWith('https://') ? targetAppUrl : null;
   const gravityMeta = {
     profileId: gravityDecision?.profileId || chunk.gravityProfile,
     provider: sRes?.provider || chunk.providerHint || defaultProviderForTargetClass(targetClass),
@@ -304,6 +307,8 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     resourceId: sRes?.resourceId || sRes?.id || chunk.workerId || chunk.destinationKey || targetClass,
     targetClass,
     decisionId: gravityDecision?.decisionId || null,
+    ...(safeTargetAppUrl ? { targetAppUrl: safeTargetAppUrl } : {}),
+    ...(originDeploymentId ? { originDeploymentId } : {}),
   };
   const resolvedWorkerId = chunk.workerId || sRes?.workerId || gravityMeta.resourceId || `${targetClass}:pool`;
   const targetSpec = { class: targetClass, workerId: resolvedWorkerId };
@@ -314,7 +319,7 @@ export function buildChunkDispatchArtifacts({ chunk, workflow, run, principal, i
     target: targetSpec, attempt: 1, fenceToken: 1, timeoutMs: chunk.timeoutMs,
     inputs: { operation: 'workflow.chunk', chunkId: chunk.chunkId, targetClass, destinationKey: chunk.destinationKey || null, workerId: chunk.workerId || null, nodeOrder: chunk.nodeOrder, nodes: chunk.nodes, edges: chunk.edges, workflowInputs: isObj(inputs) ? inputs : {} },
     nodeSpec: { kind: 'workflow_chunk', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_workflow_chunk_execute', label: `${targetClass} Chunk (${chunk.nodeOrder.length} nodes -> ${chunk.workerId || chunk.providerHint || 'gravity-pool'})`, timeoutMs: chunk.timeoutMs },
-    policy: { confirmationSatisfied: chunk.confirmationSatisfied, maxAttempts: chunk.maxAttempts, leaseSeconds: chunk.leaseSeconds },
+    policy: { confirmationSatisfied: chunk.confirmationSatisfied, maxAttempts: chunk.maxAttempts, leaseSeconds: chunk.leaseSeconds, ...(originDeploymentId ? { originDeploymentId } : {}) },
     fmrl: childFmrl.ok ? childFmrl.envelope : null, gravity: gravityMeta, ownerSubject: principal.id, nowMs,
   });
   const envCheck = validateExecutionEnvelope(envelope, { parentFmrl: rootFmrl, ownerSubject: principal.id });
