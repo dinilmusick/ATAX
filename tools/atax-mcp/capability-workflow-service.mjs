@@ -3923,38 +3923,62 @@ export function createCapabilityWorkflowService({
     if (!workflowId || !runId) throw new Error('workflowId and runId are required to resume a workflow run.');
 
     const activeDispatcher = context.dispatcher || dispatcher || null;
-    const prehydratedOutputs = new Map();
-
-    if (activeDispatcher?.dispatchStore) {
-      await activeDispatcher.dispatchStore.reconcileExpiredLeases(db, { runId, nowMs });
-      const dispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
-        ownerId: principal.id,
-        runId,
-      });
-      for (const d of dispatches) {
-        if (d.status === 'succeeded' && isObj(d.receipt)) {
-          const val = isObj(d.receipt.output) && Object.prototype.hasOwnProperty.call(d.receipt.output, 'value')
-            ? d.receipt.output.value
-            : d.receipt.output;
-          prehydratedOutputs.set(d.nodeId, val);
-        }
-      }
+    if (!activeDispatcher?.dispatchStore) {
+      const err = new Error('EVENT_DRIVEN_RESUME_UNAVAILABLE: Durable dispatch storage is required to resume a workflow run.');
+      err.code = 'EVENT_DRIVEN_RESUME_UNAVAILABLE';
+      throw err;
     }
 
-    return executeWorkflow({
-      db,
-      principal,
-      env,
-      fetcher,
-      workflowId,
-      inputs,
-      confirmed,
-      timeoutMs,
-      nowMs,
-      context,
-      resumeRunId: runId,
-      prehydratedOutputs,
+    const expiredDispatches = await activeDispatcher.dispatchStore.reconcileExpiredLeases(db, { runId, nowMs });
+    const dispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId,
     });
+    const workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!workflow) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const runHistory = await store.listRuns(db, { ownerId: principal.id, workflowId, limit: 100, nowMs });
+    const run = runHistory.find((item) => item.id === runId);
+    if (!run) {
+      const err = new Error(`Workflow run "${runId}" not found.`);
+      err.code = 'RUN_NOT_FOUND';
+      throw err;
+    }
+
+    const completedNodeIds = dispatches.filter((d) => d.status === 'succeeded').map((d) => d.nodeId);
+    const pendingDispatchIds = dispatches.filter((d) => d.status === 'pending').map((d) => d.dispatchId);
+    const activeDispatchIds = dispatches.filter((d) => d.status === 'accepted' || d.status === 'running').map((d) => d.dispatchId);
+    const expiredDispatchIds = (Array.isArray(expiredDispatches) ? expiredDispatches : []).map((d) => d.dispatchId);
+    const allTerminal = dispatches.length > 0 && dispatches.every((d) => ['succeeded', 'failed', 'timed_out', 'cancelled', 'rejected', 'expired'].includes(d.status));
+    const status = run.status === 'completed' || (allTerminal && dispatches.every((d) => d.status === 'succeeded'))
+      ? 'completed'
+      : run.status === 'failed' || (allTerminal && dispatches.some((d) => d.status !== 'succeeded'))
+        ? 'failed'
+        : 'running';
+
+    return {
+      resumed: true,
+      executionMode: 'event_driven',
+      workflowId,
+      runId,
+      status,
+      completedNodeIds,
+      pendingDispatchIds,
+      activeDispatchIds,
+      expiredDispatchIds,
+      requiresReconciliation: expiredDispatchIds.length > 0,
+      dispatches: dispatches.map((d) => ({
+        dispatchId: d.dispatchId,
+        nodeId: d.nodeId,
+        status: d.status,
+        targetClass: d.targetClass,
+        selectedProvider: d.selectedProvider || null,
+      })),
+      message: 'The existing durable dispatch graph remains authoritative. Resume does not execute workflow nodes in the MCP Worker; external workers and outbox consumers continue processing persisted dispatches.',
+    };
   }
 
   async function cancelWorkflowRun({ db, principal, runId, reason = 'cancelled_by_user', context = {} }) {
