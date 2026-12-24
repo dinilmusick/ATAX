@@ -1164,7 +1164,7 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
 test('E2E peer deployment execution: origin excludes itself (409 guard), outbox drains via HMAC-signed HTTP push to peer deployment, and receipt reconciles', async () => {
   const { createHandler } = await import('./worker.mjs');
   const { createWorkingBrain, resetBrainState } = await import('./brain-store.mjs');
-  const { createSessionBindingRpcHandler } = await import('./test-session-bootstrap.mjs');
+  const { createSessionBindingRpcHandler, ensureTestWorkingBrainSession } = await import('./test-session-bootstrap.mjs');
 
   resetBrainState('all');
   const sharedSecret = 'test-shared-supabase-secret-for-peer-hmac-0123456789';
@@ -1335,4 +1335,178 @@ test('E2E peer deployment execution: origin excludes itself (409 guard), outbox 
   assert.equal(reconciledReceipt.status, 'succeeded', JSON.stringify(reconciledReceipt));
   assert.equal(reconciledReceipt.workerId, peerDeploymentId);
   assert.ok(Array.isArray(reconciledReceipt.output?.value?.workingBrains), JSON.stringify(reconciledReceipt.output));
+});
+
+test('E2E Production-Faithful: configLoader without raw Supabase env keys admits via Gravity, excludes origin, HMAC-pushes to peer via waitUntil, and reconciles to completed', async () => {
+  const { createHandler } = await import('./worker.mjs');
+  const { createSessionBindingRpcHandler, ensureTestWorkingBrainSession } = await import('./test-session-bootstrap.mjs');
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const originDeploymentId = '9b776cd1-d4ac-47a6-a888-a540e2865261';
+  const peerDeploymentId = 'ff4ad8c8-a811-4868-86c6-c8445b4a913b';
+  const sharedSecret = 'sb_secret_prod_faithful_peer_hmac_key_2026';
+  const nowIso = new Date().toISOString();
+
+  // Simulate raw Supabase atax_workers rows (snake_case, no targetClass)
+  const rawWorkersTable = [
+    {
+      worker_id: originDeploymentId,
+      app_url: 'https://atax-origin-prod.workers.dev',
+      status: 'active',
+      last_heartbeat_at: nowIso,
+      active_invocations: 0,
+      metadata: {},
+    },
+    {
+      worker_id: peerDeploymentId,
+      app_url: 'https://atax-peer-prod.workers.dev',
+      status: 'active',
+      last_heartbeat_at: nowIso,
+      active_invocations: 0,
+      metadata: {},
+    },
+  ];
+
+  // Shared ledger db whose .request() serves atax_workers (just like real Supabase Data API)
+  const ledgerDb = {
+    async request(path) {
+      if (String(path).startsWith('atax_workers')) {
+        return rawWorkersTable;
+      }
+      return [];
+    },
+    async rpc(fnName, params = {}) {
+      const handled = handleSessionRpc(fnName, params);
+      if (handled?.handled) return handled.value;
+      const err = new Error(`PGRST202: Could not find the function public.${fnName} in the schema cache`);
+      err.code = 'PGRST202';
+      err.status = 404;
+      throw err;
+    },
+  };
+
+  // Production-faithful configLoader: strips ATAX_SUPABASE_URL / ATAX_SUPABASE_SECRET_KEY / ATAX_DEPLOYMENT_ID
+  // and returns ONLY { __ledgerDb, ...settings } (matching loadMcpRuntimeConfig!)
+  const prodConfigLoader = async () => ({
+    __ledgerDb: ledgerDb,
+    MCP_SHARED_TOKEN_SHA256: 'a'.repeat(64),
+    ATAX_LOCAL_WORKER_ALLOW_OPEN: 'false',
+  });
+
+  const peerHandler = createHandler(globalThis.fetch, prodConfigLoader);
+
+  const peerPushCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === 'https://atax-peer-prod.workers.dev/api/remote/dispatches/execute') {
+      peerPushCalls.push({ url: u, headers: { ...(init.headers || {}) }, body: init.body });
+      const peerResp = await peerHandler(
+        new Request(u, { method: init.method || 'POST', headers: init.headers || {}, body: init.body }),
+        {
+          ATAX_DEPLOYMENT_ID: peerDeploymentId,
+          ATAX_SUPABASE_SECRET_KEY: sharedSecret,
+        }
+      );
+      return peerResp;
+    }
+    return origFetch(url, init);
+  };
+
+  try {
+    const waitUntilPromises = [];
+    const execCtx = { waitUntil(promise) { waitUntilPromises.push(Promise.resolve(promise)); } };
+
+    const token = 'test-prod-faithful-bearer-token-2026';
+    const hashBuf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    const tokenHash = Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+
+    const originHandler = createHandler(globalThis.fetch, async () => ({
+      __ledgerDb: ledgerDb,
+      MCP_SHARED_TOKEN_SHA256: tokenHash,
+      MCP_SHARED_SCOPES: 'atax:admin atax:read atax:write',
+    }));
+
+    const sessionId = 'prod-faithful-e2e-session';
+    const mcpCall = async (toolName, args) => {
+      const res = await originHandler(
+        new Request('https://atax-origin-prod.workers.dev/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+            'mcp-session-id': sessionId,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: toolName, arguments: args },
+          }),
+        }),
+        {
+          ATAX_DEPLOYMENT_ID: originDeploymentId,
+          ATAX_SUPABASE_SECRET_KEY: sharedSecret,
+        },
+        execCtx
+      );
+      assert.equal(res.status, 200);
+      const payload = await res.json();
+      assert.equal(payload.error, undefined, JSON.stringify(payload));
+      return payload.result?.structuredContent?.result ?? (payload.result?.content?.[0]?.text ? (() => { try { return JSON.parse(payload.result.content[0].text); } catch { return { text: payload.result.content[0].text }; } })() : {});
+    };
+
+    await ensureTestWorkingBrainSession(
+      originHandler,
+      { ATAX_DEPLOYMENT_ID: originDeploymentId, ATAX_SUPABASE_SECRET_KEY: sharedSecret },
+      { token, sessionId, workspaceName: 'Prod Faithful E2E Brain' }
+    );
+
+    const execRes = await mcpCall('atax_workflow', {
+      operation: 'execute',
+      input: {
+        definition: {
+          name: 'Prod Faithful Origin-A to Peer-B',
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: 'list_brains_peer',
+              kind: 'capability_endpoint',
+              capabilityId: 'atax-platform',
+              endpointId: 'atax_provider_accounts_list',
+              input: {},
+              placement: { targetClass: 'cloud_remote' },
+            },
+          ],
+          edges: [],
+        },
+      },
+    });
+
+    assert.equal(execRes.admitted, true, JSON.stringify(execRes));
+    assert.equal(execRes.executionMode, 'event_driven');
+    assert.equal(execRes.dispatches.length, 1);
+    assert.equal(execRes.dispatches[0].targetClass, 'cloud_remote');
+    assert.equal(execRes.dispatches[0].targetWorkerId, peerDeploymentId, 'Gravity must select Peer B, not null and not Origin A');
+    assert.equal(execRes.dispatches[0].selectedProvider, 'cloudflare_workers');
+
+    // Await ctx.waitUntil auto-drain
+    assert.ok(waitUntilPromises.length >= 1, 'admitWorkflowRun must schedule ctx.waitUntil outbox drain');
+    await Promise.all(waitUntilPromises);
+
+    assert.equal(peerPushCalls.length, 1, 'waitUntil drain must HTTP-push to Peer B');
+    assert.ok(peerPushCalls[0].headers['x-atax-peer-signature'], 'Peer push must be HMAC-signed using __peerDispatchSecret');
+    assert.equal(peerPushCalls[0].headers['x-atax-origin-deployment-id'], originDeploymentId);
+
+    // Inspect workflow run on Origin A -> MUST be reconciled to completed!
+    const inspectRes = await mcpCall('atax_workflow', {
+      operation: 'inspect',
+      input: { workflowId: execRes.workflowId, runId: execRes.runId },
+    });
+    const runRecord = (inspectRes.runs || []).find((r) => r.id === execRes.runId);
+    assert.ok(runRecord, JSON.stringify(inspectRes));
+    assert.equal(runRecord.status, 'completed', JSON.stringify(runRecord));
+    assert.ok(runRecord.completedAt, 'Run must have completedAt after peer receipt reconciliation');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

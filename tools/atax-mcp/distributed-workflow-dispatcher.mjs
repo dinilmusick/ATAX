@@ -994,7 +994,7 @@ async function signPeerDispatchPayload(secret, timestampSec, rawBody) {
 
 export function createHttpPushTargetAdapter({
   targetClass = 'cloud_remote',
-  fetcher = globalThis.fetch,
+  fetcher = null,
   getAuthHeader = null,
   dispatchStore = defaultWorkflowDispatchStore,
   env = {},
@@ -1043,11 +1043,19 @@ export function createHttpPushTargetAdapter({
         nowMs: nowProvider(),
       });
       const activeDispatch = claimed || dispatch;
-      const fencedEnvelope = { ...envelope, fenceToken: activeDispatch.fencingToken };
+      const fencedEnvelope = {
+        ...envelope,
+        fenceToken: activeDispatch.fencingToken,
+        target: {
+          ...(isObj(envelope?.target) ? envelope.target : {}),
+          class: activeDispatch.targetClass || target.targetClass || envelope?.target?.class || 'cloud_remote',
+          workerId: activeDispatch.targetWorkerId || target.workerId,
+        },
+      };
       const rawBody = JSON.stringify(fencedEnvelope);
 
       const authHeader = typeof getAuthHeader === 'function' ? await getAuthHeader(target) : null;
-      const peerSecret = String(runtimeEnv?.ATAX_SUPABASE_SECRET_KEY || runtimeEnv?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      const peerSecret = String(runtimeEnv?.__peerDispatchSecret || runtimeEnv?.ATAX_SUPABASE_SECRET_KEY || runtimeEnv?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
       const peerSig = peerSecret
         ? await signPeerDispatchPayload(peerSecret, Math.floor(nowProvider() / 1000), rawBody).catch(() => null)
         : null;
@@ -1057,12 +1065,15 @@ export function createHttpPushTargetAdapter({
       if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
 
       try {
-        const res = await fetcher(`${baseUrl}/api/remote/dispatches/execute`, {
+        const activeFetch = typeof fetcher === 'function' ? fetcher : globalThis.fetch;
+        const res = await activeFetch(`${baseUrl}/api/remote/dispatches/execute`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
             'x-atax-protocol': DISTRIBUTED_WORKFLOW_PROTOCOL,
             ...(originDeploymentId ? { 'x-atax-origin-deployment-id': originDeploymentId } : {}),
+            ...(envelope?.policy?.sessionId ? { 'mcp-session-id': String(envelope.policy.sessionId) } : {}),
+            ...(envelope?.policy?.clientId ? { 'x-atax-client-id': String(envelope.policy.clientId) } : {}),
             ...(peerSig ? { 'x-atax-peer-signature': peerSig } : {}),
             ...(authHeader ? { authorization: authHeader } : {}),
           },
@@ -1767,7 +1778,7 @@ export function createDistributedWorkflowDispatcher({
   gravityPool = null,
   routeCompute = null,
   env = {},
-  fetcher = globalThis.fetch,
+  fetcher = null,
   getAuthHeader = null,
   pollIntervalMs = 25,
   nowProvider = () => Date.now(),
@@ -1793,11 +1804,24 @@ export function createDistributedWorkflowDispatcher({
 
   const effectiveListDeployments = typeof listDeployments === 'function'
     ? listDeployments
-    : async () => {
-        const sbUrl = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-        const sbKey = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-        if (!sbUrl || !sbKey || typeof fetcher !== 'function') return [];
-        const res = await fetcher(
+    : async (runtimeEnv = env, runtimeDb = null) => {
+        const activeDb = runtimeDb || runtimeEnv?.__ledgerDb || env?.__ledgerDb || null;
+        if (activeDb && typeof activeDb.request === 'function') {
+          try {
+            const rows = await activeDb.request(
+              'atax_workers?status=eq.active&select=worker_id,app_url,status,last_heartbeat_at,active_invocations,metadata'
+            );
+            if (Array.isArray(rows)) return rows;
+          } catch {
+            // Fall back to direct REST lookup when env credentials are provided.
+          }
+        }
+        const activeEnv = runtimeEnv && typeof runtimeEnv === 'object' ? runtimeEnv : env;
+        const sbUrl = String(activeEnv?.ATAX_SUPABASE_URL || activeEnv?.SUPABASE_URL || env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const sbKey = String(activeEnv?.ATAX_SUPABASE_SECRET_KEY || activeEnv?.SUPABASE_SERVICE_ROLE_KEY || env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+        const activeFetch = typeof fetcher === 'function' ? fetcher : globalThis.fetch;
+        if (!sbUrl || !sbKey || typeof activeFetch !== 'function') return [];
+        const res = await activeFetch(
           `${sbUrl}/rest/v1/atax_workers?status=eq.active&select=worker_id,app_url,status,last_heartbeat_at,active_invocations,metadata`,
           {
             method: 'GET',
@@ -1813,23 +1837,22 @@ export function createDistributedWorkflowDispatcher({
         return Array.isArray(rows) ? rows : [];
       };
 
-  async function resolveTargets(workflow = null) {
+  async function resolveTargets(workflow = null, runtimeEnv = env, runtimeDb = null) {
+    const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || runtimeEnv?.ATAX_DEPLOYMENT_ID || env?.ATAX_DEPLOYMENT_ID || '').trim();
     if (typeof listTargets === 'function') {
       const raw = await listTargets();
       const normalized = (Array.isArray(raw) ? raw : [])
         .map((t) => normalizeExecutionTarget(t, { nowMs: nowProvider() }))
         .filter(Boolean);
-      const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim();
       return originDeploymentId ? normalized.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : normalized;
     }
     const targets = await listNormalizedExecutionTargets({
       localWorkerStore,
-      listDeployments: effectiveListDeployments,
+      listDeployments: () => effectiveListDeployments(runtimeEnv, runtimeDb),
       cloudRemoteTargets,
       dispatchStore,
       nowMs: nowProvider(),
     });
-    const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim();
     return originDeploymentId ? targets.filter((target) => String(target.workerId || '').trim() !== originDeploymentId) : targets;
   }
 
@@ -2292,14 +2315,14 @@ export function createDistributedWorkflowDispatcher({
     });
   }
 
-  async function resolveGravityPool(runtimeEnv = env) {
+  async function resolveGravityPool(runtimeEnv = env, runtimeDb = null) {
     if (typeof gravityPool === 'function') {
       return (await gravityPool(runtimeEnv)) || {};
     }
     if (isObj(gravityPool)) {
       return gravityPool;
     }
-    const effectiveEnv = isObj(runtimeEnv) && Object.keys(runtimeEnv).length > 0 ? runtimeEnv : env;
+    const effectiveEnv = runtimeEnv && typeof runtimeEnv === 'object' && (Object.keys(runtimeEnv).length > 0 || runtimeEnv.__ledgerDb || runtimeEnv.ATAX_DEPLOYMENT_ID) ? runtimeEnv : env;
     const ownerPrincipal = resolveInternalOwnerPrincipal(effectiveEnv);
     const accounts = ownerPrincipal
       ? buildUnifiedAccounts(effectiveEnv, ownerPrincipal, [])
@@ -2315,7 +2338,7 @@ export function createDistributedWorkflowDispatcher({
     }
     let deployments = [];
     try {
-      const listedDeps = await effectiveListDeployments();
+      const listedDeps = await effectiveListDeployments(effectiveEnv, runtimeDb);
       deployments = Array.isArray(listedDeps) ? listedDeps : [];
     } catch {
       deployments = [];
@@ -2339,6 +2362,8 @@ export function createDistributedWorkflowDispatcher({
     excludeProviders = [],
     estimatedDurationSeconds = null,
     payloadBytes = null,
+    env: runtimeEnv = env,
+    db: runtimeDb = null,
   }) {
     const profileKey = resolveNodeGravityProfile(node, policy);
     const request = {
@@ -2354,14 +2379,14 @@ export function createDistributedWorkflowDispatcher({
       estimatedDurationSeconds: estimatedDurationSeconds ?? Math.ceil((Number(node?.timeoutMs) || 30_000) / 1000),
       payloadBytes: payloadBytes ?? 0,
       allowDatabaseEdge: node?.placement?.allowDatabaseEdge === true,
-      originDeploymentId: String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim() || null,
+      originDeploymentId: String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || runtimeEnv?.ATAX_DEPLOYMENT_ID || env?.ATAX_DEPLOYMENT_ID || '').trim() || null,
     };
 
     if (typeof routeCompute === 'function') {
       return routeCompute({ node, workflow, profileKey, request, nowMs: nowProvider() });
     }
 
-    const pool = await resolveGravityPool();
+    const pool = await resolveGravityPool(runtimeEnv, runtimeDb);
     if (!pool) return null;
 
     return routeUnifiedComputeViaGravity({
@@ -2387,6 +2412,8 @@ export function createDistributedWorkflowDispatcher({
     confirmed = false,
     correlationId = null,
     idempotencyKey = null,
+    sessionContext = null,
+    env: runtimeEnv = env,
     nowMs = nowProvider(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required for workflow admission.');
@@ -2445,7 +2472,7 @@ export function createDistributedWorkflowDispatcher({
             ...(chunk.providerHint ? { provider: chunk.providerHint } : {}),
           },
         },
-        workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000),
+        workflow, policy, estimatedDurationSeconds: Math.ceil(chunk.timeoutMs / 1000), env: runtimeEnv, db,
       });
       const dispatchChunk = gravityDecision?.selected
         ? { ...chunk, targetClass: mapGravityResourceToTargetClass(gravityDecision.selected) }
@@ -2461,7 +2488,7 @@ export function createDistributedWorkflowDispatcher({
       const node = nodeById.get(planNode.nodeId);
       const explicitWid = extractNodeTargetWorkerId(node);
       const gravityDecision = await selectComputeViaGravity({
-        node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000),
+        node, workflow, policy, estimatedDurationSeconds: Math.ceil(planNode.budgets.timeoutMs / 1000), env: runtimeEnv, db,
       });
       const selectedRes = gravityDecision?.selected || null;
       if (['cloudflare_worker', 'atax_deployment'].includes(node?.placement?.targetClass)) {
@@ -2485,7 +2512,7 @@ export function createDistributedWorkflowDispatcher({
         childRunId: `${run.id}:${node.id}`,
       });
 
-      const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || env?.ATAX_DEPLOYMENT_ID || '').trim() || null;
+      const originDeploymentId = String(workflow?.originDeploymentId || workflow?.registeredFromDeploymentId || workflow?.metadata?.originDeploymentId || runtimeEnv?.ATAX_DEPLOYMENT_ID || env?.ATAX_DEPLOYMENT_ID || '').trim() || null;
       const selectedAppUrl = String(selectedRes?.appUrl || selectedRes?.metadata?.appUrl || selectedRes?.endpointIdentity || '').trim();
       const safeSelectedAppUrl = selectedAppUrl.startsWith('http://') || selectedAppUrl.startsWith('https://') ? selectedAppUrl : null;
       const gravityMeta = selectedRes
@@ -2538,6 +2565,9 @@ export function createDistributedWorkflowDispatcher({
           maxAttempts: planNode.budgets.maxAttempts,
           leaseSeconds: planNode.budgets.leaseSeconds,
           ...(originDeploymentId ? { originDeploymentId } : {}),
+          ...(sessionContext?.sessionId ? { sessionId: String(sessionContext.sessionId).trim() } : {}),
+          ...(sessionContext?.clientId ? { clientId: String(sessionContext.clientId).trim() } : {}),
+          ...(sessionContext?.workingBrainId ? { workingBrainId: String(sessionContext.workingBrainId).trim() } : {}),
         },
         fmrl: childFmrl.ok ? childFmrl.envelope : null,
         gravity: gravityMeta,
@@ -3202,7 +3232,7 @@ export function createDistributedWorkflowDispatcher({
         ).trim() || null;
 
         if (dispatch.targetClass === 'cloud_remote' && (!targetAppUrl || (originDeploymentId && targetWorkerId === originDeploymentId))) {
-          const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null).catch(() => []);
+          const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null, runtimeEnv, db).catch(() => []);
           const cloudPeers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
             t.targetClass === 'cloud_remote' &&
             t.online !== false &&

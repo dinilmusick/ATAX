@@ -756,7 +756,7 @@ export function createUnifiedComputePoolResourceSource({
 
         const healthState = dep.healthy === false || dep.status === 'offline' ? 'unhealthy' : 'healthy';
         const maxConcurrency = Math.max(1, Number(dep.maxConcurrency ?? 8));
-        const active = Math.max(0, Number(dep.activeInvocations ?? 0));
+        const active = Math.max(0, Number(dep.activeInvocations ?? dep.active_invocations ?? 0));
 
         descriptors.push(assertNoSecretsInDescriptor({
           id: buildResourceId(targetDomain, provider, depId),
@@ -766,7 +766,7 @@ export function createUnifiedComputePoolResourceSource({
           capabilities: Array.isArray(dep.capabilities) ? dep.capabilities : ['hosting', 'bounded_workflow_node', 'http'],
           health: {
             state: healthState,
-            lastCheckedAt: dep.lastCheckedAt || new Date(nowMs).toISOString(),
+            lastCheckedAt: dep.lastCheckedAt || dep.last_heartbeat_at || new Date(nowMs).toISOString(),
           },
           load: { active, recentDispatches: active },
           quota: {
@@ -809,7 +809,7 @@ export function createUnifiedComputePoolResourceSource({
             providerId: provider,
             workerId: depId,
             alias: String(dep.account || dep.alias || depId).toUpperCase(),
-            appUrl: dep.appUrl || dep.endpointUrl || null,
+            appUrl: dep.appUrl || dep.app_url || dep.endpointUrl || null,
             targetClass: dep.targetClass || (targetDomain === GRAVITY_DOMAINS.HOSTING ? 'persistent_hosting' : 'cloud_remote'),
           },
         }));
@@ -1097,6 +1097,7 @@ export async function routeUnifiedComputeViaGravity({
           provider: selectedRes.provider,
           account: selectedRes.account,
           workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          appUrl: selectedRes.metadata?.appUrl || null,
           targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
           executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
           gravityScore: decision.selected.gravityScore,
@@ -1108,6 +1109,7 @@ export async function routeUnifiedComputeViaGravity({
       provider: rc.resource.provider,
       account: rc.resource.account,
       workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      appUrl: rc.resource.metadata?.appUrl || null,
       targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
       executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
       gravityScore: rc.gravityScore,
@@ -1180,6 +1182,7 @@ export async function executeUnifiedComputeWithFallback({
           provider: selectedRes.provider,
           account: selectedRes.account,
           workerId: selectedRes.metadata?.workerId || selectedRes.specs?.workerId || null,
+          appUrl: selectedRes.metadata?.appUrl || null,
           targetClass: selectedRes.metadata?.targetClass || selectedRes.specs?.targetClass || 'cloud_sandbox',
           executionClass: selectedRes.metadata?.executionClass || selectedRes.specs?.executionClass || 'compute',
           gravityScore: execResult.selected.gravityScore,
@@ -1194,6 +1197,7 @@ export async function executeUnifiedComputeWithFallback({
       provider: rc.resource.provider,
       account: rc.resource.account,
       workerId: rc.resource.metadata?.workerId || rc.resource.specs?.workerId || null,
+      appUrl: rc.resource.metadata?.appUrl || null,
       targetClass: rc.resource.metadata?.targetClass || rc.resource.specs?.targetClass || 'cloud_sandbox',
       executionClass: rc.resource.metadata?.executionClass || rc.resource.specs?.executionClass || 'compute',
       gravityScore: rc.gravityScore,

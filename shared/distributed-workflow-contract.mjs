@@ -529,6 +529,9 @@ export function createExecutionEnvelope({
       attempt: safeAttempt,
       leaseSeconds,
       ...(policy.originDeploymentId ? { originDeploymentId: String(policy.originDeploymentId).trim() } : {}),
+      ...(policy.sessionId ? { sessionId: String(policy.sessionId).trim() } : {}),
+      ...(policy.clientId ? { clientId: String(policy.clientId).trim() } : {}),
+      ...(policy.workingBrainId ? { workingBrainId: String(policy.workingBrainId).trim() } : {}),
     },
     fmrl: fmrl || null,
     ...(isObj(gravity)

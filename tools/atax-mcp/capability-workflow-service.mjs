@@ -1926,7 +1926,7 @@ export function createCapabilityWorkflowService({
       throw err;
     }
 
-    if (_depth === 0 && !resumeRunId && executionMode !== 'sync') {
+    if (_depth === 0 && !resumeRunId && executionMode !== 'sync' && executionMode !== 'peer_data_plane' && !context?.peerExecution) {
       const chunkRes = await tryExecuteFullRemoteChunk({
         workflow, inputs, confirmed, timeoutMs, idempotencyKey, correlationId, nowMs, context,
         awaitCompletion, allowSingleRemoteChunk: false, db, principal, entityKind: WORKFLOW_ENTITY_KIND, decomposeWorkflowGraph, admitWorkflowRun, dispatchStore: (context.dispatcher || dispatcher)?.dispatchStore || defaultWorkflowDispatchStore,
@@ -3791,6 +3791,12 @@ export function createCapabilityWorkflowService({
         confirmed,
         correlationId: run.correlationId,
         idempotencyKey: cleanIdempotencyKey,
+        sessionContext: {
+          sessionId: context?.sessionId || context?.mcpSessionId || null,
+          clientId: context?.clientId || null,
+          workingBrainId: context?.workingBrainId || null,
+        },
+        env: effectiveEnv,
         nowMs,
       });
 
@@ -3932,6 +3938,7 @@ export function createCapabilityWorkflowService({
       nowMs,
     });
 
+    run.ownerId = run.ownerId || principal.id;
     if (result.accepted && result.rootReceipt) {
       run.status = result.rootReceipt.status;
       run.finalOutputSummary = result.rootReceipt.finalOutput;

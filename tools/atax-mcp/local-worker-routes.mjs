@@ -66,7 +66,7 @@ async function sha256Hex(text) {
 
 async function verifyPeerDispatchSignature(req, rawBody, env) {
   const sigHeader = String(req.headers.get('x-atax-peer-signature') || '').trim();
-  const secret = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const secret = String(env?.__peerDispatchSecret || env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!sigHeader || !secret) return false;
   const match = /^t=(\d+),v1=([0-9a-f]{64})$/i.exec(sigHeader);
   if (!match) return false;
@@ -1498,8 +1498,9 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             peerExecution: true,
             originDeploymentId: originDeploymentId || null,
             selfDeploymentId: selfDeploymentId || null,
-            ...(req.headers.get('mcp-session-id') ? { sessionId: req.headers.get('mcp-session-id'), mcpSessionId: req.headers.get('mcp-session-id') } : {}),
-            ...(req.headers.get('x-atax-client-id') ? { clientId: req.headers.get('x-atax-client-id') } : {}),
+            ...((req.headers.get('mcp-session-id') || envelope?.policy?.sessionId) ? { sessionId: req.headers.get('mcp-session-id') || envelope.policy.sessionId, mcpSessionId: req.headers.get('mcp-session-id') || envelope.policy.sessionId } : {}),
+            ...((req.headers.get('x-atax-client-id') || envelope?.policy?.clientId) ? { clientId: req.headers.get('x-atax-client-id') || envelope.policy.clientId } : {}),
+            ...(envelope?.policy?.workingBrainId ? { workingBrainId: envelope.policy.workingBrainId } : {}),
           },
         });
         const completedAt = new Date().toISOString();
