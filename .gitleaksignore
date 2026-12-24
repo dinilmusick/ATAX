@@ -1,3 +1,5 @@
 # False positive: generic-api-key rule matched boolean property name "api21Compatible"
 d45b18a44f0a00998464f1da1019ec75f24e5204:shared/appium-automation/driver-provisioning.mjs:generic-api-key:80
 d45b18a44f0a00998464f1da1019ec75f24e5204:shared/appium-automation/driver-provisioning.mjs:generic-api-key:355
+bbefe129df7abfbe1236f12df2855ae0e668aae9:shared/appium-automation/driver-provisioning.mjs:generic-api-key:80
+bbefe129df7abfbe1236f12df2855ae0e668aae9:shared/appium-automation/driver-provisioning.mjs:generic-api-key:355
