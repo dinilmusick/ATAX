@@ -35,6 +35,8 @@ export const ATAX_GRAVITY_DOMAIN_BINDINGS = Object.freeze({
   hydra_sync: Object.freeze({ domain: GRAVITY_DOMAINS.COMPUTE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_sync }),
   neura_inference: Object.freeze({ domain: GRAVITY_DOMAINS.AI_INFERENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_inference }),
   neura_intelligence: Object.freeze({ domain: GRAVITY_DOMAINS.INTELLIGENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_intelligence }),
+  neura_indra_decision: Object.freeze({ domain: GRAVITY_DOMAINS.INTELLIGENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_decision }),
+  neura_indra_generation: Object.freeze({ domain: GRAVITY_DOMAINS.AI_INFERENCE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_generation }),
   hydra_storage: Object.freeze({ domain: GRAVITY_DOMAINS.STORAGE, profileId: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage }),
 });
 

@@ -62,6 +62,8 @@ export const GRAVITY_DOMAIN_PROFILE_IDS = Object.freeze({
   hydra_sync: 'hydra.sync.v1',
   neura_inference: 'neura.inference.v1',
   neura_intelligence: 'neura.intelligence.v1',
+  neura_indra_decision: 'neura.indra.decision.v1',
+  neura_indra_generation: 'neura.indra.generation.v1',
   hydra_storage: 'hydra.storage.v1',
 });
 
@@ -356,6 +358,49 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
       'huggingface',
     ]),
     excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
+    accountDistribution: 'weighted_multi_account_rotation',
+  }),
+  neura_indra_decision: Object.freeze({
+    domain: 'neura_indra_decision',
+    gravityDomain: GRAVITY_DOMAINS.INTELLIGENCE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_decision,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
+    ownerModule: 'neura',
+    unitName: 'IndraDecision',
+    operationClass: 'decision',
+    providerPreferenceOrder: Object.freeze(['gemini_decisions']),
+    excludedProviders: Object.freeze([
+      ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+      ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+    ]),
+    accountDistribution: 'weighted_multi_account_rotation',
+  }),
+  neura_indra_generation: Object.freeze({
+    domain: 'neura_indra_generation',
+    gravityDomain: GRAVITY_DOMAINS.AI_INFERENCE,
+    gravityProfileId: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_generation,
+    contractVersion: GRAVITY_CONTRACT_VERSION,
+    ownerModule: 'neura',
+    unitName: 'IndraGeneration',
+    operationClass: 'generation',
+    providerPreferenceOrder: Object.freeze([
+      'cloudflare',
+      'google_ai_studio',
+      'groq',
+      'openrouter',
+      'nvidia',
+      'vercel_ai',
+      'zai',
+      'cerebras',
+      'huggingface',
+      'anthropic',
+      'openai',
+    ]),
+    excludedProviders: Object.freeze([
+      'gemini_decisions',
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
     ]),
@@ -923,7 +968,68 @@ export function createAtaxGravityProfileRegistry() {
     },
   });
 
-  registry.extend('storage.default', {
+  const indraDecisionOnlyRule = {
+    id: 'indra-decision-forbid-generation-only',
+    code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+    reason: 'Indra decision profile forbids generation-only providers.',
+    predicate: (resource) => {
+      const caps = Array.isArray(resource?.capabilities) ? resource.capabilities.map((c) => String(c).toLowerCase()) : [];
+      const opClass = String(resource?.metadata?.operationClass || '').toLowerCase();
+      const role = String(resource?.metadata?.providerRole || '').toLowerCase();
+      return opClass === 'generation' || role === 'generation_only' || caps.includes('generation_only');
+    },
+  };
+
+  const indraGenerationOnlyRule = {
+    id: 'indra-generation-forbid-decision-only',
+    code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+    reason: 'Indra generation profile forbids decision-only providers.',
+    predicate: (resource) => {
+      const caps = Array.isArray(resource?.capabilities) ? resource.capabilities.map((c) => String(c).toLowerCase()) : [];
+      const opClass = String(resource?.metadata?.operationClass || '').toLowerCase();
+      const role = String(resource?.metadata?.providerRole || '').toLowerCase();
+      const providerKey = normalizeGravityProviderKey(resource?.provider);
+      return (
+        opClass === 'decision'
+        || role === 'decision_only'
+        || caps.includes('decision_only')
+        || providerKey === 'gemini_decisions'
+        || providerKey === 'google_decisions'
+      );
+    },
+  };
+
+  registry.extend('intelligence.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_decision,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Neura Indra Decision profile loaded on Gravity Engine: routes structured decision operations exclusively to verified decision-capable providers; never fails over to generation-only endpoints.',
+    hardExclusions: {
+      excludedProviders: [
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [codespacesHardRule, indraDecisionOnlyRule],
+    },
+  });
+
+  registry.extend('ai_inference.default', {
+    id: GRAVITY_DOMAIN_PROFILE_IDS.neura_indra_generation,
+    version: GRAVITY_ENGINE_VERSION,
+    description:
+      'Neura Indra Generation profile loaded on Gravity Engine: routes token-generation operations across Intelligence-Spec-ranked generative providers; never routes to decision-only providers.',
+    hardExclusions: {
+      excludedProviders: [
+        'gemini_decisions',
+        'google_decisions',
+        ...GRAVITY_REPO_HOST_CI_PROVIDERS,
+        ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ],
+      rules: [codespacesHardRule, indraGenerationOnlyRule],
+    },
+  });
+
+    registry.extend('storage.default', {
     id: GRAVITY_DOMAIN_PROFILE_IDS.hydra_storage,
     version: GRAVITY_ENGINE_VERSION,
     description:

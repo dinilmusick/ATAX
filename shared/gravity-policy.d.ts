@@ -59,6 +59,8 @@ export declare const GRAVITY_DOMAIN_PROFILE_IDS: Readonly<{
   readonly terra_burrow: 'terra.burrow.v1';
   readonly neura_inference: 'neura.inference.v1';
   readonly neura_intelligence: 'neura.intelligence.v1';
+  readonly neura_indra_decision: 'neura.indra.decision.v1';
+  readonly neura_indra_generation: 'neura.indra.generation.v1';
   readonly hydra_storage: 'hydra.storage.v1';
 }>;
 export declare const GRAVITY_REPO_HOST_CI_PROVIDERS: readonly string[];

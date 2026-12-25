@@ -1,3 +1,4 @@
+import { createIndraService } from './indra-service.mjs';
 /**
  * Canonical ATAX 3.0 Public MCP Tool Entrypoints:
  *   1. `atax_workflow` — primary Techne Workflow execution interface
@@ -188,6 +189,11 @@ export function createSingleWorkflowTool({
           db,
           principal: p,
           definition: def,
+          intention: typeof a?.intention === 'string' ? a.intention : null,
+          assist: Boolean(a?.assist ?? a?.indra_assist ?? a?.indraAssist),
+          workingBrain: a?.working_brain ?? a?.workingBrain ?? null,
+          constraints: a?.constraints && typeof a.constraints === 'object' ? a.constraints : {},
+          saveDraft: Boolean(a?.save_draft ?? a?.saveDraft),
           kind: a?.kind || 'temporary',
           name: a?.name || null,
           description: a?.description ?? null,
@@ -730,8 +736,11 @@ export function createWorkflowPublicTools({
       edgeId: textField('Alias for edge_id.', 160),
       include_payloads: { type: 'boolean', description: 'Include redacted node input/output, edge transfer, and checkpoint payloads (default true).' },
       includePayloads: { type: 'boolean', description: 'Alias for include_payloads.' },
+      assist: { type: 'boolean', description: 'Enable optional Indra debugging analysis grounded in deterministic execution evidence.' },
+      indra_assist: { type: 'boolean', description: 'Alias for assist.' },
+      indraAssist: { type: 'boolean', description: 'Alias for assist.' },
     }),
-    invoke: async (args, db, principal) => service.debugWorkflowRun({
+    invoke: async (args, db, principal, ctx = {}) => service.debugWorkflowRun({
       db,
       principal,
       runId: args?.run_id || args?.runId || null,
@@ -740,6 +749,8 @@ export function createWorkflowPublicTools({
       edgeId: args?.edge_id || args?.edgeId || null,
       includeEdgeData: args?.include_payloads !== false && args?.includePayloads !== false,
       includeCheckpoints: args?.include_payloads !== false && args?.includePayloads !== false,
+      assist: Boolean(args?.assist || args?.indra_assist || args?.indraAssist),
+      env: ctx?.env || {},
     }),
   };
 
@@ -883,6 +894,8 @@ export function createWorkflowPublicTools({
       steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of exploration trail steps for "back" or "forward" navigation (default 1).' },
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to include in the focal viewport (default 6).' },
       maxNeighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Alias for max_neighbors.' },
+      intention: textField('Optional natural-language intention for Indra-assisted Working Brain selection or creation recommendation using authorized Brain catalogues.', 1000),
+      assist: { type: 'boolean', description: 'Enable Indra-assisted Working Brain recommendation without implicitly binding a global or default Brain.' },
     }),
     invoke: async (args, db, principal, ctx = {}) => {
       const sessionId = ctx.sessionId || ctx.clientSessionId || null;
@@ -893,8 +906,38 @@ export function createWorkflowPublicTools({
       }
 
       const listOnly = Boolean(args?.list_only || args?.listOnly);
+      const intention = typeof args?.intention === 'string' ? args.intention.trim() : '';
       const rawSelector = args?.working_brain_id || args?.workingBrainId || args?.working_brain || args?.name || null;
       const createSpec = args?.create && typeof args.create === 'object' ? args.create : null;
+      if (intention && !rawSelector && !createSpec) {
+        const opts = workingBrainSessionService
+          ? await workingBrainSessionService.options({ principal, sessionId, db })
+          : await invokeTool('atax_session_brain_options', {}, principal, ctx.env, ctx.fetcher, { skipEnvelope: true, sessionId, clientSessionId: sessionId });
+        const workingBrains = Array.isArray(opts?.available_working_brains)
+          ? opts.available_working_brains
+          : (Array.isArray(opts?.workingBrains) ? opts.workingBrains : []);
+        const persistentBrains = Array.isArray(opts?.available_persistent_brains)
+          ? opts.available_persistent_brains
+          : (Array.isArray(opts?.persistentBrains) ? opts.persistentBrains : []);
+        const currentSessionBrainId = opts?.current_working_brain_id || opts?.workingBrainId || null;
+        const indra = createIndraService({ env: ctx?.env || {}, principal });
+        const recommendation = await indra.assistBrainSelection({
+          intention,
+          workingBrains,
+          persistentBrains,
+          currentSessionBrainId,
+        });
+        return {
+          session_id: sessionId,
+          bound: Boolean(currentSessionBrainId),
+          current_working_brain_id: currentSessionBrainId,
+          auto_bound: false,
+          indra_recommendation: recommendation,
+          available_working_brains: workingBrains,
+          available_persistent_brains: persistentBrains,
+          guidance: 'Explicitly bind a Working Brain by passing working_brain_id / name or create: { name, description }.',
+        };
+      }
       if (rawSelector && createSpec) {
         const err = new Error('Provide either an existing Working Brain selector (working_brain_id / name) or create, not both.');
         err.code = 'INVALID_WORKING_BRAIN_LOAD';

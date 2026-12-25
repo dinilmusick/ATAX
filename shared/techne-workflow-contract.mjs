@@ -147,7 +147,9 @@ export function isWorkflowInvokeNode(node) {
 export function getTargetWorkflowId(node) {
   if (!isObj(node)) return '';
   const raw = node.targetWorkflowId ?? node.subWorkflowId ?? node.workflowId ?? '';
-  return typeof raw === 'string' ? raw.trim() : '';
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  const snapRunId = node.sourceRunId ?? node.snapshotRunId ?? node.historicalRunId ?? '';
+  return typeof snapRunId === 'string' && snapRunId.trim() ? `run:${snapRunId.trim()}` : '';
 }
 
 export function resolveNodeModuleCategory(node, adapterRegistry = null) {

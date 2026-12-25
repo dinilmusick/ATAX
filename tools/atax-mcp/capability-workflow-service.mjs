@@ -1,3 +1,4 @@
+import { createIndraService } from './indra-service.mjs';
 /**
  * Canonical Server-Side Capability Workflow Service & Execution Engine.
  *
@@ -1235,6 +1236,18 @@ export function createCapabilityWorkflowService({
     while (queue.length > 0 && knownMap.size < maxTransitiveLoads) {
       const subId = queue.shift();
       if (subId === selfWorkflowId) continue;
+      if (typeof subId === 'string' && subId.startsWith('run:')) {
+        const snapRunId = subId.slice(4);
+        const histRun = await store.getRunById(db, { ownerId: principal.id, runId: snapRunId }).catch(() => null);
+        if (histRun?.definitionSnapshot) {
+          knownMap.set(subId, { id: subId, kind: 'historical_snapshot', definition: histRun.definitionSnapshot, sourceRunId: snapRunId, sourceWorkflowId: histRun.workflowId || null });
+          if (histRun.workflowId && histRun.workflowId !== selfWorkflowId && !knownMap.has(histRun.workflowId)) {
+            knownMap.set(histRun.workflowId, { id: histRun.workflowId, kind: 'historical_snapshot', definition: histRun.definitionSnapshot, sourceRunId: snapRunId });
+          }
+          enqueueRefs(histRun.definitionSnapshot);
+        }
+        continue;
+      }
       const full = await store.getWorkflow(db, {
         ownerId: principal.id,
         workflowId: subId,
@@ -1654,7 +1667,14 @@ export function createCapabilityWorkflowService({
   async function composeWorkflow({
     db,
     principal,
-    definition,
+    definition = null,
+    intention = null,
+    assist = false,
+    workingBrain = null,
+    constraints = {},
+    saveDraft = false,
+    providerAccounts = null,
+    env = {},
     kind = 'temporary',
     name = null,
     description = null,
@@ -1664,6 +1684,105 @@ export function createCapabilityWorkflowService({
     nowMs = Date.now(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
+
+    // Phase 4: Optional Indra-assisted workflow composition (manual composition unaffected)
+    if ((assist || (typeof intention === 'string' && intention.trim())) && !definition) {
+      const indra = createIndraService({ env, principal });
+      let availableNodes = [];
+      try {
+        const catalog = await listAvailableWorkflowNodes({ db, principal, includeBuiltins: true, includeCapabilities: true, includeModuleNodes: true });
+        availableNodes = [
+          ...(Array.isArray(catalog?.builtins) ? catalog.builtins : []),
+          ...(Array.isArray(catalog?.moduleNodes) ? catalog.moduleNodes : []),
+          ...(Array.isArray(catalog?.capabilities) ? catalog.capabilities : []),
+        ];
+      } catch {
+        availableNodes = [];
+      }
+      const savedWorkflows = await store.listWorkflows(db, {
+        ownerId: principal.id,
+        kind: 'saved',
+        limit: 50,
+        nowMs,
+      }).catch(() => []);
+      const historicalWorkflows = await store.listRuns(db, {
+        ownerId: principal.id,
+        status: 'completed',
+        limit: 30,
+        nowMs,
+      }).catch(() => []);
+
+      const assisted = await indra.assistWorkflowComposition({
+        intention,
+        availableNodes,
+        savedWorkflows,
+        historicalWorkflows,
+        workingBrain,
+        constraints: { ...(constraints || {}), ...(name ? { name } : {}) },
+        providerAccounts,
+      });
+
+      if (!assisted.ok || assisted.status === 'needs_clarification' || !assisted.proposedWorkflow) {
+        return {
+          entityKind: WORKFLOW_ENTITY_KIND,
+          mode: 'indra_assisted',
+          autoExecuted: false,
+          ...assisted,
+        };
+      }
+
+      const proposedDef = {
+        schemaVersion: 1,
+        ...assisted.proposedWorkflow,
+        ...(name ? { name } : {}),
+        ...(description !== null && description !== undefined ? { description } : {}),
+      };
+      const endpointResolver = await buildEndpointResolver({ db, principal, definition: proposedDef });
+      const knownWorkflowsById = await loadTransitiveWorkflowGraph({ db, principal, rootDefinition: proposedDef, nowMs });
+      const validation = validateWorkflowDefinition(proposedDef, {
+        endpointResolver,
+        adapterRegistry,
+        knownWorkflowsById,
+        maxSubworkflowDepth: proposedDef.policy?.maxDepth ?? MAX_SUBWORKFLOW_DEPTH,
+        maxTotalNodes: proposedDef.policy?.maxTotalNodes ?? MAX_TOTAL_EXECUTION_NODES,
+      });
+      if (!validation.valid) {
+        const err = new Error(`Indra-composed workflow failed deterministic validation: ${validation.errors.join(' ')}`);
+        err.code = validation.transitiveGraph?.cyclePath ? 'TRANSITIVE_WORKFLOW_CYCLE' : 'VALIDATION_FAILED';
+        err.validation = validation;
+        throw err;
+      }
+
+      let draftRecord = null;
+      if (saveDraft) {
+        draftRecord = await composeWorkflow({
+          db,
+          principal,
+          definition: proposedDef,
+          kind,
+          name,
+          description,
+          tags,
+          preventDuplicate,
+          reuseExisting,
+          nowMs,
+        });
+      }
+
+      return {
+        entityKind: WORKFLOW_ENTITY_KIND,
+        mode: 'indra_assisted',
+        status: 'proposed',
+        autoExecuted: false,
+        valid: true,
+        proposedWorkflow: proposedDef,
+        validation,
+        rationale: assisted.rationale || null,
+        selectedCandidates: assisted.selectedCandidates || [],
+        indraRouting: assisted.indraRouting || null,
+        ...(draftRecord ? { draft: draftRecord } : {}),
+      };
+    }
     if (kind === 'task' || (definition && definition.kind === 'task')) {
       const err = new Error('Workflow kind "task" has been removed; Capability Workflow is the sole executable work entity.');
       err.code = 'VALIDATION_FAILED';
@@ -2485,16 +2604,37 @@ export function createCapabilityWorkflowService({
               }, nodeTimeout, `Custom endpoint ${node.capabilityId}/${node.endpointId}`);
             }
           } else if (isWorkflowInvokeNode(node)) {
-            const targetWorkflowId = getTargetWorkflowId(node);
+            const historicalSnapshotRunId = (node.sourceType === 'historical_snapshot' || node.sourceRunId || node.snapshotRunId)
+              ? String(node.sourceRunId || node.snapshotRunId || '').trim()
+              : '';
+            const targetWorkflowId = historicalSnapshotRunId
+              ? `run:${historicalSnapshotRunId}`
+              : getTargetWorkflowId(node);
             if (!targetWorkflowId) {
-              const err = new Error(`Workflow invocation node "${node.id}" is missing targetWorkflowId.`);
+              const err = new Error(`Workflow invocation node "${node.id}" is missing targetWorkflowId or sourceRunId.`);
               err.code = 'VALIDATION_FAILED';
               throw err;
             }
-            if (_visitedSubworkflows.has(targetWorkflowId) || targetWorkflowId === workflow.id) {
-              const err = new Error(`Transitive workflow cycle detected on "${targetWorkflowId}" (chain: ${[...currentCallChain, targetWorkflowId].join(' -> ')}).`);
-              err.code = 'TRANSITIVE_WORKFLOW_CYCLE';
-              throw err;
+            let historicalRunRecord = null;
+            if (historicalSnapshotRunId) {
+              historicalRunRecord = await store.getRunById(db, {
+                ownerId: principal.id,
+                runId: historicalSnapshotRunId,
+              });
+              if (!historicalRunRecord || !historicalRunRecord.definitionSnapshot) {
+                const err = new Error(`Historical workflow snapshot run "${historicalSnapshotRunId}" not found or has no immutable definition snapshot.`);
+                err.code = 'NOT_FOUND';
+                throw err;
+              }
+            }
+            const cycleIdsToCheck = [targetWorkflowId];
+            if (historicalRunRecord?.workflowId) cycleIdsToCheck.push(historicalRunRecord.workflowId);
+            for (const checkId of cycleIdsToCheck) {
+              if (_visitedSubworkflows.has(checkId) || checkId === workflow.id) {
+                const err = new Error(`Transitive workflow cycle detected on "${checkId}" (chain: ${[...currentCallChain, checkId].join(' -> ')}).`);
+                err.code = 'TRANSITIVE_WORKFLOW_CYCLE';
+                throw err;
+              }
             }
             budgetTracker.checkDepth(_depth + 1);
 
@@ -2523,7 +2663,9 @@ export function createCapabilityWorkflowService({
               principal,
               env,
               fetcher,
-              workflowId: targetWorkflowId,
+              ...(historicalRunRecord
+                ? { definition: structuredClone(historicalRunRecord.definitionSnapshot) }
+                : { workflowId: targetWorkflowId }),
               inputs: mappedInputs,
               confirmed,
               timeoutMs: childTimeout,
@@ -4794,6 +4936,11 @@ export function createCapabilityWorkflowService({
     phase = 'all',
     includeEdgeData = true,
     includeCheckpoints = true,
+    assist = false,
+    indraAssist = false,
+    workingBrain = null,
+    providerAccounts = null,
+    env = {},
     nowMs = Date.now(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
@@ -5040,7 +5187,7 @@ export function createCapabilityWorkflowService({
             capturedAt: cp.capturedAt,
           }));
 
-    return {
+    const debugReport = {
       workflowId: wf.id,
       workflowName: wf.definition?.name || wf.name || wf.id,
       workflowRevision: trace?.workflowRevision ?? runRecord?.workflowRevision ?? wf.revision ?? 1,
@@ -5062,6 +5209,17 @@ export function createCapabilityWorkflowService({
       edges: inspectedEdges,
       ...(includeCheckpoints === false ? {} : { checkpoints: filteredCheckpoints }),
     };
+    if (assist || indraAssist) {
+      const indra = createIndraService({ env, principal });
+      debugReport.indraAnalysis = await indra.assistWorkflowDebugging({
+        debugReport,
+        workflowDefinition: wf?.definition || null,
+        focusNodeId: nodeId,
+        workingBrain,
+        providerAccounts,
+      });
+    }
+    return debugReport;
   }
 
   /**
