@@ -659,6 +659,19 @@ export function createWorkflowDispatchStore() {
         }));
       }
 
+      const MAX_OUTBOX_DELIVERY_ATTEMPTS = 5;
+      for (const e of outboxByEventId.values()) {
+        const leaseExpired =
+          e.status === 'claimed' &&
+          e.leaseExpiresAt &&
+          Number.isFinite(Date.parse(e.leaseExpiresAt)) &&
+          Date.parse(e.leaseExpiresAt) <= nowMs;
+        if ((e.status === 'pending' || leaseExpired) && Number(e.deliveryAttempts || 0) >= MAX_OUTBOX_DELIVERY_ATTEMPTS) {
+          e.status = 'dead_letter';
+          e.processedAt = new Date(nowMs).toISOString();
+        }
+      }
+
       const claimed = [];
       const candidates = Array.from(outboxByEventId.values())
         .filter((e) => {
@@ -667,8 +680,10 @@ export function createWorkflowDispatchStore() {
             e.leaseExpiresAt &&
             Number.isFinite(Date.parse(e.leaseExpiresAt)) &&
             Date.parse(e.leaseExpiresAt) <= nowMs;
-          const eligibleState = e.status === 'pending' || leaseExpired;
-          const classMatch = !allowedClasses || !e.targetClass || allowedClasses.includes(e.targetClass);
+          const eligibleState = (e.status === 'pending' || leaseExpired) && Number(e.deliveryAttempts || 0) < MAX_OUTBOX_DELIVERY_ATTEMPTS;
+          const classMatch = !allowedClasses
+            ? true
+            : e.eventType === 'dispatch.ready' && Boolean(e.targetClass && allowedClasses.includes(e.targetClass));
           return eligibleState && classMatch;
         })
         .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
@@ -1291,9 +1306,22 @@ export function createHttpPushTargetAdapter({
           selfDeploymentId ||
           ''
       ).trim();
-      const isSelfTarget = Boolean(
-        selfDeploymentId && target?.workerId && String(target.workerId).trim() === selfDeploymentId
+      const extractNormalizedOrigin = (raw) => {
+        const str = String(raw || '').trim();
+        if (!str || (!str.startsWith('https://') && !str.startsWith('http://'))) return '';
+        try { return new URL(str).origin.toLowerCase(); } catch { return ''; }
+      };
+      const selfOrigin = extractNormalizedOrigin(
+        runtimeEnv?.__appOrigin || runtimeEnv?.APP_URL || env?.__appOrigin || env?.APP_URL || ''
       );
+      const targetOrigin = extractNormalizedOrigin(
+        target?.appUrl || target?.endpointUrl || target?.endpointIdentity || ''
+      );
+      const isSelfIdMatch = Boolean(
+        selfDeploymentId && target?.workerId && String(target.workerId).trim().toLowerCase() === selfDeploymentId.toLowerCase()
+      );
+      const isSameOriginTarget = Boolean(selfOrigin && targetOrigin && selfOrigin === targetOrigin);
+      const isSelfTarget = Boolean(isSelfIdMatch || isSameOriginTarget);
 
       // In-process self-execution on the originating Cloudflare Worker (avoids same-zone HTTP loopback)
       if (isSelfTarget && typeof runtimeEnv?.__workflowService?.executeWorkflow === 'function') {
@@ -1321,11 +1349,16 @@ export function createHttpPushTargetAdapter({
           peerSigOk: true,
           db,
         });
+        const assignedWorkerId = activeDispatch.targetWorkerId || target.workerId;
+        const alignedReceipt =
+          receipt && typeof receipt === 'object' && assignedWorkerId && receipt.workerId !== assignedWorkerId
+            ? { ...receipt, workerId: assignedWorkerId }
+            : receipt;
         const completed = await dispatchStore.completeDispatch(db, {
-          workerId: target.workerId,
+          workerId: assignedWorkerId,
           dispatchId: activeDispatch.dispatchId,
           fencingToken: activeDispatch.fencingToken,
-          receipt,
+          receipt: alignedReceipt,
           nowMs: nowProvider(),
         });
         if (!completed.accepted) {
@@ -1390,11 +1423,48 @@ export function createHttpPushTargetAdapter({
 
         const body = await res.json().catch(() => null);
         if (!res.ok || !isObj(body)) {
+          const failureStatus = res.status === 408 || res.status === 504 ? 'timed_out' : 'failed';
+          const assignedWorkerId = activeDispatch.targetWorkerId || target.workerId;
+          const errCode = `HTTP_${res.status}`;
+          const errMsg = body?.error || `Remote target returned HTTP ${res.status}.`;
+          const failureReceipt = createExecutionReceipt({
+            dispatchId: activeDispatch.dispatchId,
+            workflowId: activeDispatch.workflowId,
+            runId: activeDispatch.runId,
+            nodeId: activeDispatch.nodeId,
+            workerId: assignedWorkerId,
+            status: failureStatus,
+            attempt: activeDispatch.attempt || 1,
+            fenceToken: activeDispatch.fencingToken,
+            completedAt: new Date(nowProvider()).toISOString(),
+            error: {
+              code: errCode,
+              message: errMsg,
+              retryable: res.status >= 500 || res.status === 429 || res.status === 408,
+            },
+          });
+          const completedFailure = await dispatchStore
+            .completeDispatch(db, {
+              workerId: assignedWorkerId,
+              dispatchId: activeDispatch.dispatchId,
+              fencingToken: activeDispatch.fencingToken,
+              receipt: failureReceipt,
+              nowMs: nowProvider(),
+            })
+            .catch(() => null);
+          if (completedFailure?.accepted && completedFailure.dispatch) {
+            return {
+              ...completedFailure.dispatch,
+              errorCode: completedFailure.dispatch.errorCode || errCode,
+              errorMessage: completedFailure.dispatch.errorMessage || errMsg,
+            };
+          }
           return {
             ...activeDispatch,
-            status: res.status === 408 || res.status === 504 ? 'timed_out' : 'failed',
-            errorCode: `HTTP_${res.status}`,
-            errorMessage: body?.error || `Remote target returned HTTP ${res.status}.`,
+            status: failureStatus,
+            errorCode: errCode,
+            errorMessage: errMsg,
+            receipt: failureReceipt,
           };
         }
 
@@ -3541,34 +3611,101 @@ export function createDistributedWorkflowDispatcher({
     leaseSeconds = 60,
     env: runtimeEnv = env,
     onReceipt = null,
+    priorityDispatches = [],
     nowMs = nowProvider(),
   } = {}) {
-    const events = await dispatchStore.pollOutboxEvents(db, {
-      consumerId,
-      targetClasses,
-      limit,
-      leaseSeconds,
-      nowMs,
-    });
+    const priorityEvents = [];
+    const seenDispatchIds = new Set();
+    const seenEventIds = new Set();
+    const priorityDispatchById = new Map();
+
+    if (Array.isArray(priorityDispatches) && priorityDispatches.length > 0) {
+      for (const item of priorityDispatches) {
+        const d = item?.dispatch || null;
+        const e = item?.outboxEvent || null;
+        const dId = d?.dispatchId || item?.dispatchId || e?.dispatchId || null;
+        const eId = e?.eventId || item?.eventId || null;
+        if (!dId || seenDispatchIds.has(dId)) continue;
+        seenDispatchIds.add(dId);
+        if (eId) seenEventIds.add(eId);
+        if (d) priorityDispatchById.set(dId, d);
+        priorityEvents.push({
+          eventId: eId || `priority:${dId}`,
+          eventType: 'dispatch.ready',
+          dispatchId: dId,
+          targetClass: d?.targetClass || e?.targetClass || null,
+          deliveryAttempts: Number(e?.deliveryAttempts || 1),
+          _isSyntheticPriority: !eId,
+        });
+        if (priorityEvents.length >= limit) break;
+      }
+    }
+
+    const remainingLimit = Math.max(0, limit - priorityEvents.length);
+    const polledEvents = remainingLimit > 0
+      ? await dispatchStore.pollOutboxEvents(db, {
+          consumerId,
+          targetClasses,
+          limit: remainingLimit,
+          leaseSeconds,
+          nowMs,
+        })
+      : [];
+
+    const events = [...priorityEvents];
+    for (const pe of Array.isArray(polledEvents) ? polledEvents : []) {
+      const peId = pe?.eventId || pe?.event_id;
+      const pdId = pe?.dispatchId || pe?.dispatch_id;
+      if ((peId && seenEventIds.has(peId)) || (pdId && seenDispatchIds.has(pdId))) continue;
+      if (peId) seenEventIds.add(peId);
+      if (pdId) seenDispatchIds.add(pdId);
+      events.push(pe);
+    }
+
     const processed = [];
     const skipped = [];
     const failed = [];
+    const cloudWorkersCache = new Map();
 
-    for (const evt of Array.isArray(events) ? events : []) {
+    const getCachedCloudWorkers = async (originDeploymentId) => {
+      const cacheKey = originDeploymentId || '__default__';
+      if (cloudWorkersCache.has(cacheKey)) return cloudWorkersCache.get(cacheKey);
+      const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null, runtimeEnv, db).catch(() => []);
+      const cloudWorkers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
+        t.targetClass === 'cloud_remote' &&
+        t.online !== false &&
+        String(t.appUrl || t.endpointIdentity || '').startsWith('http')
+      );
+      cloudWorkersCache.set(cacheKey, cloudWorkers);
+      return cloudWorkers;
+    };
+
+    const NON_RETRYABLE_ERROR_CODES = new Set([
+      'TARGET_ENDPOINT_MISSING',
+      'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN',
+      'INVALID_RECEIPT',
+    ]);
+
+    for (const evt of events) {
       const eventId = evt?.eventId || evt?.event_id;
       const eventType = evt?.eventType || evt?.event_type;
       const dispatchId = evt?.dispatchId || evt?.dispatch_id;
+      const isSyntheticPriority = Boolean(evt?._isSyntheticPriority);
       if (!eventId) continue;
 
       if (eventType !== 'dispatch.ready' || !dispatchId) {
-        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        if (!isSyntheticPriority) {
+          await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        }
         skipped.push({ eventId, reason: 'non_dispatch_ready_event' });
         continue;
       }
 
-      const dispatch = await dispatchStore.getDispatch(db, { dispatchId });
+      const dispatch = priorityDispatchById.get(dispatchId) || (await dispatchStore.getDispatch(db, { dispatchId }));
       if (!dispatch || dispatch.status !== 'pending') {
-        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        if (!isSyntheticPriority) {
+          await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs }).catch(() => undefined);
+        }
         skipped.push({ eventId, dispatchId, reason: dispatch ? `status_${dispatch.status}` : 'dispatch_not_found' });
         continue;
       }
@@ -3596,13 +3733,11 @@ export function createDistributedWorkflowDispatcher({
         ).trim() || null;
 
         if (dispatch.targetClass === 'cloud_remote' && !targetAppUrl) {
-          const candidates = await resolveTargets(originDeploymentId ? { originDeploymentId } : null, runtimeEnv, db).catch(() => []);
-          const cloudWorkers = (Array.isArray(candidates) ? candidates : []).filter((t) =>
-            t.targetClass === 'cloud_remote' &&
-            t.online !== false &&
-            String(t.appUrl || t.endpointIdentity || '').startsWith('http')
-          );
-          const matched = cloudWorkers.find((t) => String(t.workerId || '').trim() === String(targetWorkerId).trim()) || cloudWorkers[0] || null;
+          const cloudWorkers = await getCachedCloudWorkers(originDeploymentId);
+          const matched =
+            cloudWorkers.find((t) => String(t.workerId || '').trim().toLowerCase() === String(targetWorkerId).trim().toLowerCase()) ||
+            cloudWorkers[0] ||
+            null;
           if (matched) {
             targetWorkerId = matched.workerId;
             targetAppUrl = String(matched.appUrl || matched.endpointIdentity).trim();
@@ -3626,7 +3761,9 @@ export function createDistributedWorkflowDispatcher({
         if (typeof onReceipt === 'function' && result?.receipt) {
           await onReceipt({ db, dispatch, target, result, receipt: result.receipt, nowMs: nowProvider() }).catch(() => undefined);
         }
-        await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs: nowProvider() }).catch(() => undefined);
+        if (!isSyntheticPriority) {
+          await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs: nowProvider() }).catch(() => undefined);
+        }
         processed.push({
           eventId,
           dispatchId,
@@ -3635,18 +3772,61 @@ export function createDistributedWorkflowDispatcher({
           status: result?.status || result?.receipt?.status || 'completed',
         });
       } catch (err) {
+        const errorCode = String(err?.code || 'OUTBOX_DISPATCH_ERROR');
+        const errorMessage = err instanceof Error ? err.message.slice(0, 200) : 'outbox_dispatch_error';
+        const attempts = Number(evt?.deliveryAttempts ?? evt?.delivery_attempts ?? 1);
+        const shouldDeadLetter = NON_RETRYABLE_ERROR_CODES.has(errorCode) || attempts >= 3;
+        if (shouldDeadLetter) {
+          if (!isSyntheticPriority) {
+            await dispatchStore.ackOutboxEvent(db, { consumerId, eventId, nowMs: nowProvider() }).catch(() => undefined);
+          }
+          const failWorkerId = dispatch.targetWorkerId || consumerId;
+          const failureReceipt = {
+            dispatchId: dispatch.dispatchId,
+            workflowId: dispatch.workflowId,
+            runId: dispatch.runId,
+            nodeId: dispatch.nodeId,
+            workerId: failWorkerId,
+            targetClass: dispatch.targetClass,
+            status: 'failed',
+            fenceToken: dispatch.fencingToken ?? 1,
+            errorCode,
+            errorMessage,
+            completedAt: new Date(nowProvider()).toISOString(),
+          };
+          const completedFail = await dispatchStore
+            .completeDispatch(db, {
+              workerId: failWorkerId,
+              dispatchId: dispatch.dispatchId,
+              fencingToken: dispatch.fencingToken ?? 1,
+              receipt: failureReceipt,
+              nowMs: nowProvider(),
+            })
+            .catch(() => null);
+          if (typeof onReceipt === 'function') {
+            await onReceipt({
+              db,
+              dispatch,
+              target: { workerId: failWorkerId, targetClass: dispatch.targetClass },
+              result: completedFail?.dispatch || { ...dispatch, status: 'failed', receipt: failureReceipt },
+              receipt: failureReceipt,
+              nowMs: nowProvider(),
+            }).catch(() => undefined);
+          }
+        }
         failed.push({
           eventId,
           dispatchId,
           targetClass: dispatch.targetClass,
           selectedProvider: dispatch.selectedProvider || null,
-          error: err instanceof Error ? err.message.slice(0, 200) : 'outbox_dispatch_error',
+          error: errorMessage,
+          deadLettered: shouldDeadLetter,
         });
       }
     }
 
     return {
-      polled: Array.isArray(events) ? events.length : 0,
+      polled: events.length,
       processedCount: processed.length,
       skippedCount: skipped.length,
       failedCount: failed.length,
