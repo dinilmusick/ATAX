@@ -30,6 +30,8 @@ export const REMOTE_WORKFLOW_OPERATIONS = Object.freeze([
   'execute_workflow',
   'execute_global_workflow',
   'automation_execute',
+  'prepare_session',
+  'launch_application',
   'inspect_run',
   'cancel_run',
   'admin_snapshot',
@@ -48,6 +50,9 @@ export const REMOTE_DISPATCH_OPS = Object.freeze({
   WORKFLOWS_GLOBAL_SYNC_AND_EXECUTE: 'remote.workflows.global.sync_and_execute',
   WORKFLOWS_HISTORY: 'remote.workflows.history',
   AUTOMATION_EXECUTE: 'remote.automation.execute',
+  SESSION_STATE: 'remote.session.state',
+  SESSION_PREPARE: 'remote.session.prepare',
+  LAUNCH_APPLICATION: 'remote.app.launch_application',
   ADMIN_SNAPSHOT: 'remote.admin.snapshot',
 });
 
@@ -60,6 +65,8 @@ export const REMOTE_WORKFLOW_ERROR_CODES = Object.freeze([
   'REMOTE_CANCELLED',
   'REMOTE_INVALID_INPUT',
   'REMOTE_DRIVER_UNAVAILABLE',
+  'REMOTE_SESSION_LOCKED',
+  'REMOTE_UNLOCK_UNAUTHORIZED',
   'STALE_WORKFLOW_REVISION',
   'PERMISSION_DENIED',
   'RECURSION_BLOCKED',
@@ -281,6 +288,14 @@ export function validateRemoteWorkflowNode(node) {
     const autoReq = node.input?.request || node.input;
     if (!isPlainObject(autoReq) || !autoReq.operation) {
       errors.push(`remote_workflow node "${node.id || '?'}" operation "automation_execute" requires input.operation (or input.request.operation).`);
+    }
+  }
+
+  if (op === 'launch_application') {
+    const launchReq = node.input?.request || node.input || {};
+    const targetApp = String(launchReq.appName || launchReq.appId || launchReq.bundleId || launchReq.url || '').trim();
+    if (!targetApp) {
+      errors.push(`remote_workflow node "${node.id || '?'}" operation "launch_application" requires input.appName (or appId, bundleId, or url).`);
     }
   }
 
