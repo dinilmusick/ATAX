@@ -1690,7 +1690,7 @@ export function createCapabilityWorkflowService({
       const indra = createIndraService({ env, principal });
       let availableNodes = [];
       try {
-        const catalog = await listAvailableWorkflowNodes({ db, principal, includeBuiltins: false, includeCapabilities: true, includeModuleNodes: false });
+        const catalog = await listAvailableWorkflowNodes({ db, principal, env, includeCapabilities: true, limit: 200 });
         availableNodes = [
           ...(Array.isArray(catalog?.capabilityNodes) ? catalog.capabilityNodes : []),
           ...(Array.isArray(catalog?.capabilities) ? catalog.capabilities : []),

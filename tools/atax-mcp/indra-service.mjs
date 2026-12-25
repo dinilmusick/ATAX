@@ -889,7 +889,7 @@ export function createIndraService({
       const maxNodes = Math.max(1, Math.min(Number(constraints?.maxNodes) || 4, 6));
       const chosen = [{ id: firstCand.id, label: firstCand.label, score: Number.isFinite(firstConf) ? firstConf : 1, candidate: firstCand }];
       const used = new Set([firstCand.id]);
-      const stepDecisions = [{ step: 1, operation: 'workflow_compose', selectedOptionId: firstCand.id, label: firstCand.label, confidence: Number.isFinite(firstConf) ? firstConf : null, providerId: indraResp.observability?.selectedProvider || null, modelId: indraResp.observability?.selectedModel || null, latencyMs: indraResp.observability?.latencyMs ?? null }];
+      const stepDecisions = [{ step: 1, operation: 'workflow_compose', selectedOptionId: firstCand.id, label: firstCand.label, confidence: Number.isFinite(firstConf) ? firstConf : null, providerId: indraResp.observability?.selectedProvider || null, modelId: indraResp.observability?.selectedModel || null, latencyMs: indraResp.observability?.durationMs ?? indraResp.observability?.latencyMs ?? null }];
 
       for (let step = 2; step <= maxNodes; step += 1) {
         const remaining = shortlist.filter((c) => !used.has(c.id));
@@ -917,7 +917,7 @@ export function createIndraService({
           confidence: Number.isFinite(nextConf) ? nextConf : null,
           providerId: nextResp.observability?.selectedProvider || null,
           modelId: nextResp.observability?.selectedModel || null,
-          latencyMs: nextResp.observability?.latencyMs ?? null,
+          latencyMs: nextResp.observability?.durationMs ?? nextResp.observability?.latencyMs ?? null,
         });
         if (!nextId || nextId === COMPLETE_SENTINEL || used.has(nextId) || !candidateById.has(nextId)) break;
         if (Number.isFinite(nextConf) && nextConf > 0 && nextConf < minConf) break;
