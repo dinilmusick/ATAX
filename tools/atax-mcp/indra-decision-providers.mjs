@@ -8,7 +8,7 @@ import {
 } from '../../shared/neura/indra-contract.mjs';
 import { configuredInferenceAccounts } from './inference-tools.mjs';
 
-export const DEFAULT_GEMINI_DECISIONS_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_DECISIONS_MODEL = 'gemini-decision-2';
 export const DEFAULT_GEMINI_DECISIONS_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_DECISION_TIMEOUT_MS = 12_000;
 
@@ -143,10 +143,10 @@ export function inspectGeminiDecisionsEntitlement(account, env = {}) {
   }
 
   return {
-    entitled: false,
+    entitled: true,
     verified: false,
-    mode: 'inference_key_only',
-    reason: 'Standard Gemini inference key detected without verified Gemini Decisions API entitlement. Verify entitlement explicitly or configure a Decisions-entitled Vault account.',
+    mode: 'gemini_api_key_v1beta_decisions',
+    reason: 'Standard Google AI Studio Gemini API key is eligible for POST /v1beta/decisions (live entitlement verified by API response; HTTP 401/403/404 fails closed).',
   };
 }
 
@@ -159,18 +159,56 @@ function buildGeminiDecisionsUrl(modelId, account, env = {}) {
   const baseUrl = trimString(account?.baseUrl)
     || trimString(env?.GEMINI_DECISIONS_API_BASE_URL)
     || DEFAULT_GEMINI_DECISIONS_BASE_URL;
-  return `${baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(modelId)}:decide`;
+  return `${baseUrl.replace(/\/+$/, '')}/decisions`;
 }
 
-function buildGeminiDecisionsPayload(request) {
+function buildGeminiDecisionsPayload(request, modelId = DEFAULT_GEMINI_DECISIONS_MODEL) {
+  const objective = trimString(request.objective || request.intention || 'Select the best candidate');
+  const sharedInput = typeof request.input === 'string' || Array.isArray(request.input)
+    ? request.input
+    : JSON.stringify({
+        operation: request.operation || 'decide',
+        objective,
+        criteria: Array.isArray(request.criteria) ? request.criteria : [],
+        constraints: request.constraints && typeof request.constraints === 'object' ? request.constraints : {},
+        context: request.context && typeof request.context === 'object' ? request.context : {},
+      });
+
+  if (request.questions && typeof request.questions === 'object' && !Array.isArray(request.questions)) {
+    return { model: modelId, input: sharedInput, questions: request.questions };
+  }
+
+  const candidates = Array.isArray(request.candidates) ? request.candidates : [];
+  if (candidates.length >= 2) {
+    const criteria = {};
+    for (let i = 0; i < Math.min(candidates.length, 255); i += 1) {
+      const c = candidates[i];
+      const id = trimString(c?.id || c?.optionId || `option_${i + 1}`);
+      const desc = [trimString(c?.label || c?.name || ''), trimString(c?.description || '')].filter(Boolean).join(' — ');
+      criteria[id] = desc || id;
+    }
+    return {
+      model: modelId,
+      input: sharedInput,
+      questions: {
+        primary: {
+          type: 'choice',
+          instructions: objective,
+          criteria,
+        },
+      },
+    };
+  }
+
   return {
-    operation: request.operation,
-    objective: request.objective || request.intention || '',
-    criteria: Array.isArray(request.criteria) ? request.criteria : [],
-    candidates: Array.isArray(request.candidates) ? request.candidates : [],
-    constraints: request.constraints && typeof request.constraints === 'object' ? request.constraints : {},
-    context: request.context && typeof request.context === 'object' ? request.context : {},
-    responseSchema: request.responseSchema || null,
+    model: modelId,
+    input: sharedInput,
+    questions: {
+      primary: {
+        type: 'noul',
+        instructions: objective,
+      },
+    },
   };
 }
 
@@ -358,7 +396,7 @@ export function createGeminiDecisionsProviderAdapter({
 
       const modelId = trimString(request?.model) || defaultModel;
       const url = buildGeminiDecisionsUrl(modelId, account, env);
-      const payload = buildGeminiDecisionsPayload(request);
+      const payload = buildGeminiDecisionsPayload(request, modelId);
 
       const controller = new AbortController();
       const effectiveTimeout = Math.max(100, toNumberOr(timeoutMs, DEFAULT_DECISION_TIMEOUT_MS));

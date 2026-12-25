@@ -174,7 +174,7 @@ export function createSingleWorkflowTool({
         reuse_existing: { type: 'boolean', description: 'Alias for prevent_duplicate.' },
         reuseExisting: { type: 'boolean', description: 'Alias for prevent_duplicate.' },
       }, [], true),
-      handler: async (a, db, p) => {
+      handler: async (a, db, p, ctx) => {
         const def = a?.definition || a?.workflow || (Array.isArray(a?.nodes)
           ? {
               nodes: a.nodes,
@@ -182,12 +182,14 @@ export function createSingleWorkflowTool({
               ...(a.outputNodeId ? { outputNodeId: a.outputNodeId } : {}),
             }
           : null);
-        if (!def || typeof def !== 'object') {
+        const hasIndraIntention = Boolean((typeof a?.intention === 'string' && a.intention.trim()) || a?.assist || a?.indra_assist || a?.indraAssist);
+        if ((!def || typeof def !== 'object') && !hasIndraIntention) {
           throw new Error('definition (or workflow / nodes) object is required.');
         }
         return service.composeWorkflow({
           db,
           principal: p,
+          env: ctx?.env || {},
           definition: def,
           intention: typeof a?.intention === 'string' ? a.intention : null,
           assist: Boolean(a?.assist ?? a?.indra_assist ?? a?.indraAssist),

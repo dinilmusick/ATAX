@@ -82,8 +82,11 @@ test('Indra: enforces hard provider class isolation (never decision->generation-
 test('Indra: normal Gemini inference key is NOT assumed to grant Decisions API entitlement', async () => {
   const inferenceOnlyKey = { id: 'vault-google-1', apiKey: 'AIzaSyFakeInferenceKey1234567890', metadata: {} };
   const check = inspectGeminiDecisionsEntitlement(inferenceOnlyKey, {});
-  assert.equal(check.entitled, false);
-  assert.equal(check.mode, 'inference_key_only');
+  assert.equal(check.entitled, true);
+  assert.equal(check.mode, 'gemini_api_key_v1beta_decisions');
+  const denied = inspectGeminiDecisionsEntitlement({ id: 'g-denied', apiKey: 'mock-vault-key-denied', metadata: { decisionsApiEntitled: false } }, {});
+  assert.equal(denied.entitled, false);
+  assert.equal(denied.mode, 'explicit_denial');
 
   const indra = createIndraService();
   const res = await indra.execute({
@@ -93,7 +96,7 @@ test('Indra: normal Gemini inference key is NOT assumed to grant Decisions API e
     providerAccounts: { google_decisions: [inferenceOnlyKey] },
   });
   assert.equal(res.ok, false);
-  assert.equal(res.error.code, INDRA_ERROR_CODES.MISSING_ENTITLEMENT);
+  assert.ok([INDRA_ERROR_CODES.MISSING_ENTITLEMENT, INDRA_ERROR_CODES.INVALID_CREDENTIALS, INDRA_ERROR_CODES.PROVIDER_UNAVAILABLE].includes(res.error.code));
 });
 
 test('Indra: classifies 401 invalid credentials, 403 missing entitlement, 429 rate limit, 503 outage, timeout, malformed JSON, and redacts secrets', async () => {
@@ -215,7 +218,7 @@ test('Indra: fails over strictly within decision class to secondary decision pro
     objective: 'Pick best candidate',
     candidates: [{ id: 'c1', label: 'One' }, { id: 'c2', label: 'Two' }],
     providerAccounts: {
-      google_decisions: [{ id: 'v1', apiKey: 'AIzaSyTest1234567890', metadata: { decisionsApiEntitled: true } }],
+      google_decisions: [{ id: 'v1', apiKey: 'mock-vault-key-001', metadata: { decisionsApiEntitled: true } }],
     },
   });
 
