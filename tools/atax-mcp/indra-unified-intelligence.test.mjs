@@ -600,3 +600,64 @@ test('Gemini Decisions adapter resolves Map returned by configuredInferenceAccou
   assert.equal(avail.available, true);
   assert.equal(avail.entitled, true);
 });
+
+test('Indra assistWorkflowComposition iteratively composes capability nodes via Gemini Decisions adapter without deterministic fallback', async () => {
+  const calls = [];
+  const mockFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push(body);
+    let choice = '__COMPLETE_WORKFLOW__';
+    let confidence = 0.96;
+    if (calls.length === 1) {
+      choice = 'node:atax-platform/atax_github_repository_inspect';
+      confidence = 0.94;
+    } else if (calls.length === 2) {
+      choice = 'node:atax-platform/atax_github_workflow_runs_list';
+      confidence = 0.89;
+    }
+    return new Response(JSON.stringify({
+      answers: {
+        primary: {
+          choice,
+          probabilities: { [choice]: confidence },
+          confidence,
+        },
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const registry = createDecisionProviderRegistry({ includeDefaults: false });
+  registry.register(createGeminiDecisionsProviderAdapter({ fetchImpl: mockFetch }));
+  const indra = createIndraService({ decisionRegistry: registry, fetchImpl: mockFetch });
+
+  const composed = await indra.assistWorkflowComposition({
+    intention: 'Inspect the dinilmusick/ATAX repository and check its recent workflow runs',
+    availableNodes: [
+      { nodeKind: 'capability_endpoint', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_repository_inspect', name: 'GitHub Repository Inspect', description: 'Inspect a GitHub repository', requiredInputs: ['owner', 'repo'] },
+      { nodeKind: 'capability_endpoint', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_workflow_runs_list', name: 'GitHub Workflow Runs List', description: 'List recent workflow runs', requiredInputs: ['owner', 'repo'] },
+      { nodeKind: 'capability_endpoint', capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_notes_list', name: 'Notes List', description: 'List user notes', requiredInputs: [] },
+    ],
+    constraints: { maxNodes: 4 },
+    providerAccounts: {
+      google_decisions: [{ providerId: 'google', alias: 'primary', token: 'mock-vault-key-compose', metadata: { decisionsApiEntitled: true } }],
+    },
+  });
+
+  assert.equal(composed.ok, true);
+  assert.equal(composed.status, 'proposed');
+  assert.equal(composed.autoExecuted, false);
+  assert.equal(composed.indraRouting.selectedProvider, 'google_decisions');
+  assert.equal(composed.indraRouting.selectedModel, 'gemini-decision-2');
+  assert.equal(composed.indraRouting.providerFallbackMode, undefined);
+  assert.equal(composed.indraRouting.decisionSteps, 3);
+  assert.equal(composed.stepDecisions.length, 3);
+  assert.equal(composed.proposedWorkflow.nodes.length, 2);
+  assert.equal(composed.proposedWorkflow.nodes[0].kind, 'capability_endpoint');
+  assert.equal(composed.proposedWorkflow.nodes[0].endpointId, 'atax_github_repository_inspect');
+  assert.equal(composed.proposedWorkflow.nodes[1].kind, 'capability_endpoint');
+  assert.equal(composed.proposedWorkflow.nodes[1].endpointId, 'atax_github_workflow_runs_list');
+  assert.equal(composed.proposedWorkflow.edges.length, 1);
+  assert.equal(composed.proposedWorkflow.edges[0].sourceHandle, 'out');
+  assert.equal(composed.proposedWorkflow.edges[0].targetHandle, 'in');
+  assert.equal(calls.length, 3);
+});

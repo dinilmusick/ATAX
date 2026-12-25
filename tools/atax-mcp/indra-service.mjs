@@ -754,188 +754,214 @@ export function createIndraService({
         ok: true,
         status: 'needs_clarification',
         autoExecuted: false,
-        clarificationQuestions: [
-          'What outcome or sequence of steps should this workflow accomplish?',
-        ],
+        clarificationQuestions: ['What outcome or sequence of steps should this workflow accomplish?'],
         proposedWorkflow: null,
         selectedCandidates: [],
         indraRouting: null,
       };
     }
 
-    const candidates = [
-      ...availableNodes.map((node) => ({
-        id: `node:${node.id || node.endpointId || node.type}`,
-        kind: 'catalog_node',
-        label: node.name || node.label || node.endpointId || node.type,
-        description: node.description || '',
-        node,
-      })),
+    const COMPLETE_SENTINEL = '__COMPLETE_WORKFLOW__';
+    const rawCandidates = [
+      ...availableNodes.map((node) => {
+        const key = node.id || (node.capabilityId && node.endpointId ? `${node.capabilityId}/${node.endpointId}` : null) || node.endpointId || node.nodeKind || node.kind || node.type;
+        const req = Array.isArray(node.requiredInputs) && node.requiredInputs.length ? ` [required: ${node.requiredInputs.join(', ')}]` : '';
+        return {
+          id: `node:${key}`,
+          kind: 'catalog_node',
+          label: node.name || node.label || node.endpointId || node.nodeKind || node.kind || node.type || 'Capability Node',
+          description: `${node.description || ''}${req}`.trim(),
+          node,
+        };
+      }),
       ...savedWorkflows.map((wf) => ({
         id: `saved:${wf.id || wf.workflowId}`,
         kind: 'saved_workflow',
-        label: wf.name || wf.id,
-        description: wf.description || '',
+        label: wf.name || wf.id || wf.workflowId,
+        description: wf.description || 'Reusable saved workflow',
         workflow: wf,
       })),
       ...historicalWorkflows.map((run) => ({
         id: `historical:${run.runId || run.id}`,
         kind: 'historical_workflow',
-        label: run.workflowName || run.workflowId || run.runId,
+        label: run.workflowName || run.workflowId || run.runId || run.id,
         description: `Historical run snapshot (${run.status || 'completed'})`,
         run,
       })),
     ];
 
+    const seen = new Set();
+    const candidates = rawCandidates.filter((c) => c.id && !seen.has(c.id) && seen.add(c.id));
+    if (candidates.length === 0) {
+      return {
+        ok: true,
+        status: 'needs_clarification',
+        autoExecuted: false,
+        clarificationQuestions: [`No available nodes, saved workflows, or historical snapshots matched "${cleanIntention}". Which capability or workflow should be used?`],
+        proposedWorkflow: null,
+        selectedCandidates: [],
+        indraRouting: null,
+      };
+    }
+
+    let shortlist = candidates;
+    if (candidates.length > 60) {
+      const pre = deterministicScoreCandidates(cleanIntention, candidates, workingBrain?.domainTags || []);
+      const picked = new Map();
+      for (const entry of pre.slice(0, 45)) picked.set(entry.candidate.id, entry.candidate);
+      for (const c of candidates) { if (picked.size >= 55) break; if (c.kind === 'saved_workflow' && !picked.has(c.id)) picked.set(c.id, c); }
+      for (const c of candidates) { if (picked.size >= 60) break; if (c.kind === 'historical_workflow' && !picked.has(c.id)) picked.set(c.id, c); }
+      for (const entry of pre) { if (picked.size >= 60) break; if (!picked.has(entry.candidate.id)) picked.set(entry.candidate.id, entry.candidate); }
+      shortlist = Array.from(picked.values());
+    }
+    const candidateById = new Map(shortlist.map((c) => [c.id, c]));
+
+    const buildNode = (cand, stepId) => {
+      if (cand.kind === 'saved_workflow') {
+        return { id: stepId, kind: 'workflow_invoke', label: cand.label, workflowId: cand.workflow.id || cand.workflow.workflowId, revision: cand.workflow.revision || 1, sourceType: 'saved_workflow', inputMapping: {}, outputMapping: {} };
+      }
+      if (cand.kind === 'historical_workflow') {
+        return { id: stepId, kind: 'workflow_invoke', label: cand.label, sourceType: 'historical_snapshot', sourceRunId: cand.run.runId || cand.run.id, workflowId: cand.run.workflowId || undefined, inputMapping: {}, outputMapping: {} };
+      }
+      const n = cand.node || {};
+      return {
+        id: stepId,
+        kind: n.nodeKind || n.kind || n.type || 'capability_endpoint',
+        label: cand.label,
+        ...(n.capabilityId ? { capabilityId: n.capabilityId } : {}),
+        ...(n.capabilityCategory ? { capabilityCategory: n.capabilityCategory } : {}),
+        ...(n.endpointId ? { endpointId: n.endpointId } : {}),
+        input: n.defaultInput && typeof n.defaultInput === 'object' ? { ...n.defaultInput } : {},
+      };
+    };
+
+    const buildGraph = (chosenList) => {
+      const nodes = [];
+      const edges = [];
+      chosenList.forEach((entry, idx) => {
+        const stepId = `step_${idx + 1}`;
+        nodes.push(buildNode(entry.candidate, stepId));
+        if (idx > 0) edges.push({ id: `edge_${idx}_${idx + 1}`, source: `step_${idx}`, sourceHandle: 'out', target: stepId, targetHandle: 'in' });
+      });
+      return { nodes, edges };
+    };
+
     const indraResp = await execute({
       operation: 'workflow_compose',
-      intention: cleanIntention,
-      candidates,
+      intention: `Select the best initial workflow node or reusable workflow to start fulfilling this intention: "${cleanIntention}".`,
+      candidates: shortlist,
       constraints,
       workingBrain,
-      context: {
-        workingBrainId: workingBrain?.id || null,
-        availableNodeCount: availableNodes.length,
-        savedWorkflowCount: savedWorkflows.length,
-        historicalWorkflowCount: historicalWorkflows.length,
-      },
+      context: { stage: 'initial_node_selection', workingBrainId: workingBrain?.id || null, availableNodeCount: availableNodes.length, savedWorkflowCount: savedWorkflows.length, historicalWorkflowCount: historicalWorkflows.length, shortlistCount: shortlist.length },
       providerAccounts,
     });
 
     if (indraResp.ok && indraResp.result) {
       if (indraResp.result.needsClarification) {
         return {
-          ok: true,
-          status: 'needs_clarification',
-          autoExecuted: false,
-          clarificationQuestions: indraResp.result.clarificationQuestions?.length
-            ? indraResp.result.clarificationQuestions
-            : [indraResp.result.clarificationQuestion || 'Please clarify the target steps and inputs for this workflow.'],
-          proposedWorkflow: null,
-          selectedCandidates: indraResp.result.rankings || [],
-          indraRouting: indraResp.observability,
+          ok: true, status: 'needs_clarification', autoExecuted: false,
+          clarificationQuestions: indraResp.result.clarificationQuestions?.length ? indraResp.result.clarificationQuestions : [indraResp.result.clarificationQuestion || 'Please clarify the target steps and inputs for this workflow.'],
+          proposedWorkflow: null, selectedCandidates: indraResp.result.rankings || [], indraRouting: indraResp.observability,
         };
       }
-
       if (indraResp.result.proposedWorkflow && Array.isArray(indraResp.result.proposedWorkflow.nodes)) {
         return {
-          ok: true,
-          status: 'proposed',
-          autoExecuted: false,
-          clarificationQuestions: [],
-          proposedWorkflow: indraResp.result.proposedWorkflow,
-          rationale: indraResp.result.rationale || 'Proposed by Indra decision provider.',
-          selectedCandidates: indraResp.result.rankings || [],
-          indraRouting: indraResp.observability,
+          ok: true, status: 'proposed', autoExecuted: false, clarificationQuestions: [],
+          proposedWorkflow: indraResp.result.proposedWorkflow, rationale: indraResp.result.rationale || 'Proposed by Indra decision provider.',
+          selectedCandidates: indraResp.result.rankings || [], indraRouting: indraResp.observability,
         };
       }
-    }
 
-    if (!allowDeterministicFallback) {
+      const firstId = indraResp.result.selectedOptionId || indraResp.result.rankings?.[0]?.optionId || indraResp.result.rankings?.[0]?.id || null;
+      const firstConf = Number(indraResp.result.confidence ?? indraResp.result.rankings?.[0]?.score ?? 0);
+      const firstCand = firstId ? candidateById.get(firstId) || null : null;
+      const minConf = Number.isFinite(Number(constraints?.minConfidence)) ? Number(constraints.minConfidence) : 0.15;
+
+      if (!firstCand || (shortlist.length > 2 && Number.isFinite(firstConf) && firstConf > 0 && firstConf < minConf)) {
+        const top = (indraResp.result.rankings || []).slice(0, 3).map((r) => candidateById.get(r.optionId || r.id)?.label || r.optionId || r.id).filter(Boolean);
+        return {
+          ok: true, status: 'needs_clarification', autoExecuted: false,
+          clarificationQuestions: [top.length ? `Indra had low confidence selecting a starting step for "${cleanIntention}". Did you want to start with: ${top.join(', ')}?` : `Please clarify which capability or workflow should be used for "${cleanIntention}".`],
+          proposedWorkflow: null, selectedCandidates: indraResp.result.rankings || [], indraRouting: indraResp.observability,
+        };
+      }
+
+      const maxNodes = Math.max(1, Math.min(Number(constraints?.maxNodes) || 4, 6));
+      const chosen = [{ id: firstCand.id, label: firstCand.label, score: Number.isFinite(firstConf) ? firstConf : 1, candidate: firstCand }];
+      const used = new Set([firstCand.id]);
+      const stepDecisions = [{ step: 1, operation: 'workflow_compose', selectedOptionId: firstCand.id, label: firstCand.label, confidence: Number.isFinite(firstConf) ? firstConf : null, providerId: indraResp.observability?.selectedProvider || null, modelId: indraResp.observability?.selectedModel || null, latencyMs: indraResp.observability?.latencyMs ?? null }];
+
+      for (let step = 2; step <= maxNodes; step += 1) {
+        const remaining = shortlist.filter((c) => !used.has(c.id));
+        if (remaining.length === 0) break;
+        const stepCandidates = [
+          { id: COMPLETE_SENTINEL, kind: 'control', label: 'Complete workflow (no more steps needed)', description: 'Choose when the current workflow already covers the user intention.' },
+          ...remaining.slice(0, 59),
+        ];
+        const graphSummary = chosen.map((c, i) => `${i + 1}. ${c.label} (${c.id})`).join(' -> ');
+        const nextResp = await execute({
+          operation: 'select',
+          intention: `User intention: "${cleanIntention}". Current workflow graph: ${graphSummary}. Select the best NEXT node after "${chosen[chosen.length - 1].label}", or select ${COMPLETE_SENTINEL} if the workflow already satisfies the intention.`,
+          candidates: stepCandidates,
+          constraints,
+          workingBrain,
+          context: { stage: 'next_node_selection', step, currentNodes: chosen.map((c) => ({ id: c.id, label: c.label })), workingBrainId: workingBrain?.id || null },
+          providerAccounts,
+        });
+        if (!nextResp.ok || !nextResp.result) break;
+        const nextId = nextResp.result.selectedOptionId || nextResp.result.rankings?.[0]?.optionId || nextResp.result.rankings?.[0]?.id || null;
+        const nextConf = Number(nextResp.result.confidence ?? nextResp.result.rankings?.[0]?.score ?? 0);
+        stepDecisions.push({
+          step, operation: 'select', selectedOptionId: nextId,
+          label: nextId === COMPLETE_SENTINEL ? 'Complete workflow' : (candidateById.get(nextId)?.label || nextId),
+          confidence: Number.isFinite(nextConf) ? nextConf : null,
+          providerId: nextResp.observability?.selectedProvider || null,
+          modelId: nextResp.observability?.selectedModel || null,
+          latencyMs: nextResp.observability?.latencyMs ?? null,
+        });
+        if (!nextId || nextId === COMPLETE_SENTINEL || used.has(nextId) || !candidateById.has(nextId)) break;
+        if (Number.isFinite(nextConf) && nextConf > 0 && nextConf < minConf) break;
+        const nextCand = candidateById.get(nextId);
+        chosen.push({ id: nextCand.id, label: nextCand.label, score: Number.isFinite(nextConf) ? nextConf : 1, candidate: nextCand });
+        used.add(nextCand.id);
+      }
+
+      const { nodes, edges } = buildGraph(chosen);
+      const totalLatencyMs = stepDecisions.reduce((sum, d) => sum + (Number(d.latencyMs) || 0), 0);
       return {
-        ok: false,
-        status: 'failed',
-        autoExecuted: false,
-        error: indraResp.error,
-        proposedWorkflow: null,
-        indraRouting: indraResp.observability,
+        ok: true, status: 'proposed', autoExecuted: false, clarificationQuestions: [],
+        proposedWorkflow: { name: constraints?.name || `indra_composed_${Date.now().toString(36)}`, description: `Indra-composed workflow for: ${cleanIntention}`, version: 1, nodes, edges },
+        rationale: `Indra (${indraResp.observability?.selectedProvider || 'decision_provider'}/${indraResp.observability?.selectedModel || 'default'}) composed ${nodes.length} node(s) across ${stepDecisions.length} iterative decision step(s) for "${cleanIntention}".`,
+        selectedCandidates: chosen.map((c) => ({ id: c.id, label: c.label, score: c.score })),
+        stepDecisions,
+        indraRouting: { ...(indraResp.observability || {}), decisionSteps: stepDecisions.length, totalLatencyMs },
       };
     }
 
-    // Structured local composition grounded in the provided catalogues
+    if (!allowDeterministicFallback) {
+      return { ok: false, status: 'failed', autoExecuted: false, error: indraResp.error, proposedWorkflow: null, indraRouting: indraResp.observability };
+    }
+
     const ranked = deterministicScoreCandidates(cleanIntention, candidates, workingBrain?.domainTags || []);
     const matched = ranked.filter((item) => item.score > 0);
     if (matched.length === 0) {
       return {
-        ok: true,
-        status: 'needs_clarification',
-        autoExecuted: false,
-        clarificationQuestions: [
-          `No available nodes, saved workflows, or historical snapshots matched "${cleanIntention}". Which capability or saved workflow should be used?`,
-        ],
-        proposedWorkflow: null,
-        selectedCandidates: [],
-        indraRouting: {
-          ...(indraResp.observability || {}),
-          providerFallbackMode: 'deterministic_catalog_matcher',
-          providerErrorCode: indraResp.error?.code || null,
-        },
+        ok: true, status: 'needs_clarification', autoExecuted: false,
+        clarificationQuestions: [`No available nodes, saved workflows, or historical snapshots matched "${cleanIntention}". Which capability or saved workflow should be used?`],
+        proposedWorkflow: null, selectedCandidates: [],
+        indraRouting: { ...(indraResp.observability || {}), providerFallbackMode: 'deterministic_catalog_matcher', providerErrorCode: indraResp.error?.code || null },
       };
     }
 
     const maxNodes = Math.max(1, Math.min(Number(constraints?.maxNodes) || 4, matched.length));
     const chosen = matched.slice(0, maxNodes);
-    const nodes = [];
-    const edges = [];
-
-    chosen.forEach((entry, idx) => {
-      const stepId = `step_${idx + 1}`;
-      const cand = entry.candidate;
-      if (cand.kind === 'saved_workflow') {
-        nodes.push({
-          id: stepId,
-          kind: "workflow_invoke",
-          label: cand.label,
-          workflowId: cand.workflow.id || cand.workflow.workflowId,
-          revision: cand.workflow.revision || 1,
-          sourceType: 'saved_workflow',
-          inputMapping: {},
-          outputMapping: {},
-        });
-      } else if (cand.kind === 'historical_workflow') {
-        nodes.push({
-          id: stepId,
-          kind: "workflow_invoke",
-          label: cand.label,
-          sourceType: 'historical_snapshot',
-          sourceRunId: cand.run.runId || cand.run.id,
-          workflowId: cand.run.workflowId || undefined,
-          inputMapping: {},
-          outputMapping: {},
-        });
-      } else {
-        const n = cand.node || {};
-        nodes.push({
-          id: stepId,
-          type: n.type || 'capability_endpoint',
-          label: cand.label,
-          ...(n.capabilityId ? { capabilityId: n.capabilityId } : {}),
-          ...(n.capabilityCategory ? { capabilityCategory: n.capabilityCategory } : {}),
-          ...(n.endpointId ? { endpointId: n.endpointId } : {}),
-          input: n.defaultInput || {},
-        });
-      }
-
-      if (idx > 0) {
-        edges.push({
-          id: `edge_${idx}_${idx + 1}`,
-          source: `step_${idx}`,
-          sourceHandle: 'output',
-          target: stepId,
-          targetHandle: 'input',
-        });
-      }
-    });
-
+    const { nodes, edges } = buildGraph(chosen);
     return {
-      ok: true,
-      status: 'proposed',
-      autoExecuted: false,
-      clarificationQuestions: [],
-      proposedWorkflow: {
-        name: constraints?.name || `indra_composed_${Date.now().toString(36)}`,
-        description: `Indra-composed workflow for: ${cleanIntention}`,
-        version: 1,
-        nodes,
-        edges,
-      },
+      ok: true, status: 'proposed', autoExecuted: false, clarificationQuestions: [],
+      proposedWorkflow: { name: constraints?.name || `indra_composed_${Date.now().toString(36)}`, description: `Indra-composed workflow for: ${cleanIntention}`, version: 1, nodes, edges },
       rationale: `Selected ${nodes.length} compatible node(s) from the verified Techne catalogue matching "${cleanIntention}".`,
       selectedCandidates: chosen.map((c) => ({ id: c.id, label: c.label, score: c.score })),
-      indraRouting: {
-        ...(indraResp.observability || {}),
-        providerFallbackMode: 'deterministic_catalog_matcher',
-        providerErrorCode: indraResp.error?.code || null,
-      },
+      indraRouting: { ...(indraResp.observability || {}), providerFallbackMode: 'deterministic_catalog_matcher', providerErrorCode: indraResp.error?.code || null },
     };
   }
 
