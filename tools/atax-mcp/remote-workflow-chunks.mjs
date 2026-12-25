@@ -177,9 +177,55 @@ export function mapEndpointToRemoteOp(node) {
   return typeof raw.operation === 'string' ? raw.operation : null;
 }
 
-export function toWorkflowChunkNodeSpec(node) {
+export function synthesizeCommandFromSteps(rawInput) {
+  if (!isObj(rawInput)) return null;
+  if (typeof rawInput.command === 'string' && rawInput.command.trim()) {
+    return rawInput.command;
+  }
+  if (!Array.isArray(rawInput.steps) || rawInput.steps.length === 0) return null;
+  const stepCmds = [];
+  for (const step of rawInput.steps) {
+    if (isObj(step)) {
+      const cmd = typeof step.cmd === 'string' ? step.cmd.trim() : (typeof step.command === 'string' ? step.command.trim() : '');
+      if (cmd) {
+        const label = typeof step.name === 'string' && step.name.trim()
+          ? `# step: ${step.name.trim().replace(/[\r\n]+/g, ' ')}\n`
+          : '';
+        stepCmds.push(`${label}${cmd}`);
+      }
+    }
+  }
+  if (stepCmds.length === 0) return null;
+  return `set -e\n${stepCmds.join('\n')}`;
+}
+
+export function normalizeRemoteDispatchInputs(node, rawInputs, targetClass = 'remote_device') {
+  const copy = isObj(rawInputs) ? { ...rawInputs } : {};
+  const op = mapEndpointToRemoteOp(node);
+  const isRemote = normalizeChunkTargetClass(targetClass) === 'remote_device';
+  if (isRemote) {
+    if (op && !copy.operation) {
+      copy.operation = op;
+    }
+    if (op === 'command' && !(typeof copy.command === 'string' && copy.command.trim())) {
+      const synthesized = synthesizeCommandFromSteps(copy);
+      if (synthesized) copy.command = synthesized;
+    }
+  } else if (
+    op &&
+    copy.operation === op &&
+    !(isObj(node?.input) && node.input.operation === op) &&
+    !(isObj(node?.config) && node.config.operation === op)
+  ) {
+    delete copy.operation;
+  }
+  return copy;
+}
+
+export function toWorkflowChunkNodeSpec(node, { targetClass = 'remote_device' } = {}) {
   const rawInput = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
   const op = mapEndpointToRemoteOp(node);
+  const isRemote = normalizeChunkTargetClass(targetClass) === 'remote_device';
   return {
     id: node.id,
     kind: node.kind || node.type || 'capability_endpoint',
@@ -187,10 +233,10 @@ export function toWorkflowChunkNodeSpec(node) {
     ...(node.capabilityCategory || node.category ? { capabilityCategory: node.capabilityCategory || node.category } : {}),
     capabilityId: node.capabilityId || node.capability_id || null,
     endpointId: node.endpointId || node.endpoint_id || null,
-    operation: op,
+    operation: isRemote ? op : (typeof rawInput.operation === 'string' ? rawInput.operation : null),
     ...(node.expression !== undefined ? { expression: node.expression } : {}),
     ...(node.code !== undefined ? { code: node.code } : {}),
-    input: op && !rawInput.operation ? { ...rawInput, operation: op } : { ...rawInput },
+    input: normalizeRemoteDispatchInputs(node, rawInput, targetClass),
     inputBindings: isObj(node.inputBindings) ? node.inputBindings : null,
     timeoutMs: Number(node.timeoutMs) || 30_000,
     continueOnError: Boolean(node.continueOnError),
@@ -267,7 +313,7 @@ export function coalesceWorkflowChunks({ definitionSnapshot, decomposition, reso
     }
     if (order.length >= minChunkSize) {
       for (const nid of order) assigned.add(nid);
-      const chunkNodes = order.map((nid) => toWorkflowChunkNodeSpec(nodeById.get(nid)));
+      const chunkNodes = order.map((nid) => toWorkflowChunkNodeSpec(nodeById.get(nid), { targetClass: dest.targetClass }));
       const chunkEdges = edges.filter((e) => chunkSet.has(e.source || e.from) && chunkSet.has(e.target || e.to));
       const totalTimeoutMs = Math.min(300_000, chunkNodes.reduce((s, cn) => s + (Number(cn.timeoutMs) || 30_000), 10_000));
       const anchor = nodeById.get(order[0]);
