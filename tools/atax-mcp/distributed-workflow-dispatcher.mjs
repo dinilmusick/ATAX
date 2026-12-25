@@ -6,6 +6,7 @@ import {
   isRemoteChunkEligibleNode,
   isRepoOrBurrowNode,
   mapEndpointToRemoteOp,
+  normalizeRemoteDispatchInputs,
   buildChunkDispatchArtifacts,
 } from './remote-workflow-chunks.mjs';
 export {
@@ -1101,10 +1102,31 @@ export async function executeDispatchEnvelopeLocally({
     const nodeOrder = Array.isArray(rawInputs.nodeOrder) && rawInputs.nodeOrder.length > 0
       ? rawInputs.nodeOrder
       : rawInputs.nodes.map((n) => n.id);
+    const stripPeerInjectedRemoteOp = (spec, inp) => {
+      if (!inp || typeof inp !== 'object') return {};
+      const copy = { ...inp };
+      const ep = String(spec?.endpointId || spec?.endpoint_id || '').trim();
+      if (
+        (spec?.kind || spec?.type || 'capability_endpoint') === 'capability_endpoint' &&
+        ep &&
+        typeof copy.operation === 'string' &&
+        (
+          /^(android|ios|remote|fs|shell|git|browser|workflow|compute|apps|mcp)\./i.test(copy.operation) ||
+          (copy.operation === 'command' && (ep === 'atax_compute_remote_job_submit' || ep === 'atax_compute_local_job_submit'))
+        )
+      ) {
+        delete copy.operation;
+      }
+      return copy;
+    };
     definition = {
       name: String(envelope.nodeSpec?.label || envelope.nodeId || 'Peer Workflow Chunk'),
       schemaVersion: 1,
-      nodes: rawInputs.nodes,
+      nodes: rawInputs.nodes.map((cn) => (
+        cn && typeof cn === 'object' && cn.input && typeof cn.input === 'object'
+          ? { ...cn, input: stripPeerInjectedRemoteOp(cn, cn.input) }
+          : cn
+      )),
       edges: Array.isArray(rawInputs.edges) ? rawInputs.edges : [],
       outputNodeId: nodeOrder[nodeOrder.length - 1],
     };
@@ -1134,7 +1156,10 @@ export async function executeDispatchEnvelopeLocally({
               (nodeSpec.kind || 'capability_endpoint') === 'capability_endpoint' &&
               nodeSpec.endpointId &&
               typeof copy.operation === 'string' &&
-              /^(android|remote|fs|shell|git|browser|workflow|compute)\./i.test(copy.operation)
+              (
+                /^(android|ios|remote|fs|shell|git|browser|workflow|compute|apps|mcp)\./i.test(copy.operation) ||
+                (copy.operation === 'command' && (nodeSpec.endpointId === 'atax_compute_remote_job_submit' || nodeSpec.endpointId === 'atax_compute_local_job_submit'))
+              )
             ) {
               delete copy.operation;
             }
@@ -2830,7 +2855,11 @@ export function createDistributedWorkflowDispatcher({
         attempt,
         fenceToken: 1,
         timeoutMs: planNode.budgets.timeoutMs,
-        inputs: { ...(isObj(inputs) ? inputs : {}), ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})), ...(mapEndpointToRemoteOp(node) ? { operation: mapEndpointToRemoteOp(node) } : {}) },
+        inputs: normalizeRemoteDispatchInputs(
+          node,
+          { ...(isObj(inputs) ? inputs : {}), ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})) },
+          targetClass
+        ),
         nodeSpec: {
           kind: node.kind || 'capability_endpoint',
           capabilityCategory: node.capabilityCategory || node.category || 'stock',
@@ -3326,11 +3355,15 @@ export function createDistributedWorkflowDispatcher({
         attempt,
         fenceToken: 1,
         timeoutMs: readyNode.budgets.timeoutMs,
-        inputs: {
-          ...(isObj(inputs) ? inputs : {}),
-          ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})),
-          ...(Object.keys(upstreamOutputs).length > 0 ? { upstream: upstreamOutputs } : {}),
-        },
+        inputs: normalizeRemoteDispatchInputs(
+          node,
+          {
+            ...(isObj(inputs) ? inputs : {}),
+            ...(isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {})),
+            ...(Object.keys(upstreamOutputs).length > 0 ? { upstream: upstreamOutputs } : {}),
+          },
+          targetClass
+        ),
         nodeSpec: {
           kind: node.kind || 'capability_endpoint',
           capabilityCategory: node.capabilityCategory || node.category || 'stock',
