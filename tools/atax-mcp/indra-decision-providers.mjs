@@ -239,7 +239,12 @@ export function createGeminiDecisionsProviderAdapter({
         return accountsOverride.filter((acct) => acct && resolveAccountApiKey(acct));
       }
       const vaultAccounts = await configuredInferenceAccounts(env, accountProviderId, principal);
-      return Array.isArray(vaultAccounts) ? vaultAccounts.filter((acct) => Boolean(resolveAccountApiKey(acct))) : [];
+      const list = vaultAccounts instanceof Map
+        ? [...vaultAccounts.values()]
+        : Array.isArray(vaultAccounts)
+          ? vaultAccounts
+          : [];
+      return list.filter((acct) => Boolean(resolveAccountApiKey(acct)));
     },
 
     async checkAvailability({

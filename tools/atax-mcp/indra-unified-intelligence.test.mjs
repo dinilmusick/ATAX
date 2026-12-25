@@ -583,3 +583,20 @@ test('Gemini Decisions adapter accepts ATAX Vault token field and parses v1beta/
   assert.equal(res.decision.confidence, 0.91);
   assert.equal(res.decision.rankings[0].id, 'brain_a');
 });
+
+
+test('Gemini Decisions adapter resolves Map returned by configuredInferenceAccounts from env', async () => {
+  const adapter = createGeminiDecisionsProviderAdapter();
+  const env = {
+    AI_INFERENCE_ACCOUNTS_JSON: JSON.stringify([
+      { providerId: 'google', alias: 'PRIMARY', token: 'mock-vault-google-token-999' },
+    ]),
+  };
+  const accounts = await adapter.resolveAccounts({ env });
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].alias, 'PRIMARY');
+  assert.equal(accounts[0].token, 'mock-vault-google-token-999');
+  const avail = await adapter.checkAvailability({ env });
+  assert.equal(avail.available, true);
+  assert.equal(avail.entitled, true);
+});
