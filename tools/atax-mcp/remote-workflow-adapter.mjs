@@ -28,6 +28,7 @@ import {
   validateInputsAgainstJsonSchema,
   validateRemoteWorkflowNode,
 } from '../../shared/remote-workflow-protocol.mjs';
+import { validateLaunchApplicationRequest } from '../../shared/remote-session-launch-contract.mjs';
 
 const DISTRIBUTED_PROTOCOL = 'atax-workflow-execution-v1';
 
@@ -484,6 +485,39 @@ export function createRemoteWorkflowAdapter({
         timeoutMs, abortSignal, provenance,
       });
       return { ok: true, operation: op, workerId: worker.workerId, dispatchId: res.dispatchId, result: res.output };
+    }
+
+    if (op === 'prepare_session') {
+      const request = isPlainObject(rawIn.request) ? { ...rawIn.request } : { ...rawIn };
+      delete request.workerId;
+      delete request.operation;
+      const res = await dispatchAndAwait({
+        db, principal, workflow, run, node, workerId: worker.workerId,
+        operation: REMOTE_DISPATCH_OPS.SESSION_PREPARE,
+        payload: { request },
+        timeoutMs, abortSignal, provenance,
+      });
+      return { ok: true, operation: op, workerId: worker.workerId, os: worker.os, dispatchId: res.dispatchId, result: res.output };
+    }
+
+    if (op === 'launch_application') {
+      const rawReq = isPlainObject(rawIn.request) ? { ...rawIn.request } : { ...rawIn };
+      delete rawReq.workerId;
+      delete rawReq.operation;
+      const checkReq = validateLaunchApplicationRequest(rawReq);
+      if (!checkReq.valid) {
+        throw makeError('REMOTE_INVALID_INPUT', checkReq.errors.join(' '), {
+          workerId: worker.workerId,
+          validationErrors: checkReq.errors,
+        });
+      }
+      const res = await dispatchAndAwait({
+        db, principal, workflow, run, node, workerId: worker.workerId,
+        operation: REMOTE_DISPATCH_OPS.LAUNCH_APPLICATION,
+        payload: { request: checkReq.normalized },
+        timeoutMs, abortSignal, provenance,
+      });
+      return { ok: true, operation: op, workerId: worker.workerId, os: worker.os, dispatchId: res.dispatchId, result: res.output };
     }
 
     if (op === 'inspect_run') {
