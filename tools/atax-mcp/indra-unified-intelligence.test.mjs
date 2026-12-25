@@ -544,3 +544,42 @@ test('Christos: Indra recommends existing Working Brain, recommends new Working 
   assert.deepEqual(recommendCreate.indra_recommendation.recommendedPersistentBrainIds, ['pb-music']);
 });
 
+
+
+test('Gemini Decisions adapter accepts ATAX Vault token field and parses v1beta/decisions answers', async () => {
+  const adapter = createGeminiDecisionsProviderAdapter({
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/decisions');
+      assert.equal(init.headers['x-goog-api-key'], 'vault-token-value-123');
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, 'gemini-decision-2');
+      assert.equal(body.questions.primary.type, 'choice');
+      return new Response(JSON.stringify({
+        answers: {
+          primary: {
+            type: 'choice',
+            choice: 'brain_a',
+            probabilities: { brain_a: 0.91, brain_b: 0.09 },
+            confidence: 0.91,
+          },
+        },
+        usage: { inputTokens: 42 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const vaultAccount = { providerId: 'google', alias: 'PRIMARY', token: 'vault-token-value-123' };
+  const res = await adapter.executeDecision({
+    request: {
+      operation: 'select',
+      objective: 'Pick the best brain',
+      candidates: [
+        { id: 'brain_a', label: 'ATAX 3.0', description: 'Indra & Techne' },
+        { id: 'brain_b', label: 'Hela', description: 'Health assistant' },
+      ],
+    },
+    account: vaultAccount,
+  });
+  assert.equal(res.decision.selectedOptionId, 'brain_a');
+  assert.equal(res.decision.confidence, 0.91);
+  assert.equal(res.decision.rankings[0].id, 'brain_a');
+});

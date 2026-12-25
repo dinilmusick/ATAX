@@ -16,6 +16,11 @@ function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function resolveAccountApiKey(account) {
+  if (!account || typeof account !== 'object') return '';
+  return trimString(account.apiKey || account.token);
+}
+
 function toNumberOr(value, fallback) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -99,7 +104,7 @@ export function classifyDecisionHttpFailure(statusCode, bodyText = '', providerI
  * A normal Gemini inference key is NOT assumed to grant Decisions API access.
  */
 export function inspectGeminiDecisionsEntitlement(account, env = {}) {
-  if (!account || !trimString(account.apiKey)) {
+  if (!account || !resolveAccountApiKey(account)) {
     return {
       entitled: false,
       verified: false,
@@ -231,10 +236,10 @@ export function createGeminiDecisionsProviderAdapter({
 
     async resolveAccounts({ env, principal, accountsOverride = null } = {}) {
       if (Array.isArray(accountsOverride)) {
-        return accountsOverride.filter((acct) => acct && trimString(acct.apiKey));
+        return accountsOverride.filter((acct) => acct && resolveAccountApiKey(acct));
       }
       const vaultAccounts = await configuredInferenceAccounts(env, accountProviderId, principal);
-      return Array.isArray(vaultAccounts) ? vaultAccounts : [];
+      return Array.isArray(vaultAccounts) ? vaultAccounts.filter((acct) => Boolean(resolveAccountApiKey(acct))) : [];
     },
 
     async checkAvailability({
@@ -305,7 +310,7 @@ export function createGeminiDecisionsProviderAdapter({
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-goog-api-key': candidateAccount.apiKey,
+              'x-goog-api-key': resolveAccountApiKey(candidateAccount),
             },
             body: JSON.stringify({
               operation: 'decide',
@@ -368,7 +373,7 @@ export function createGeminiDecisionsProviderAdapter({
       timeoutMs = DEFAULT_DECISION_TIMEOUT_MS,
       signal = null,
     }) {
-      if (!account || !trimString(account.apiKey)) {
+      if (!account || !resolveAccountApiKey(account)) {
         throw new IndraProviderError(
           `Missing ATAX Vault credentials for decision provider "${providerId}".`,
           { code: INDRA_ERROR_CODES.INVALID_CREDENTIALS, providerId, retryable: false },
@@ -421,7 +426,7 @@ export function createGeminiDecisionsProviderAdapter({
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-goog-api-key': account.apiKey,
+            'x-goog-api-key': resolveAccountApiKey(account),
           },
           body: JSON.stringify(payload),
           signal: controller.signal,
@@ -457,9 +462,45 @@ export function createGeminiDecisionsProviderAdapter({
         );
       }
 
-      const rawDecision = parsed?.decision && typeof parsed.decision === 'object'
-        ? parsed.decision
-        : parsed;
+      const rawDecision = (() => {
+        if (parsed?.decision && typeof parsed.decision === 'object') return parsed.decision;
+        if (parsed?.answers && typeof parsed.answers === 'object') {
+          const primary = parsed.answers.primary || Object.values(parsed.answers)[0] || null;
+          if (primary && typeof primary === 'object') {
+            const probs = primary.probabilities && typeof primary.probabilities === 'object' ? primary.probabilities : null;
+            const rankings = probs
+              ? Object.entries(probs)
+                  .map(([id, score]) => ({ id, optionId: id, score: Number(score) }))
+                  .filter((r) => Number.isFinite(r.score))
+                  .sort((a, b) => b.score - a.score)
+              : [];
+            let selectedOptionId = null;
+            if (typeof primary.choice === 'string' && primary.choice.trim()) {
+              selectedOptionId = primary.choice.trim();
+            } else if (typeof primary.noul === 'boolean') {
+              selectedOptionId = primary.noul ? 'yes' : 'no';
+            } else if (primary.score !== undefined && primary.score !== null) {
+              selectedOptionId = String(primary.score);
+            } else if (rankings[0]?.id) {
+              selectedOptionId = rankings[0].id;
+            }
+            const confidence = Number.isFinite(Number(primary.confidence))
+              ? Number(primary.confidence)
+              : (rankings[0]?.score ?? null);
+            return {
+              selectedOptionId,
+              scores: probs || {},
+              rankings,
+              confidence,
+              rationale: selectedOptionId
+                ? `Gemini Decisions API (${modelId}) selected "${selectedOptionId}"${confidence !== null ? ` (confidence ${Number(confidence).toFixed(3)})` : ''}.`
+                : `Gemini Decisions API (${modelId}) evaluated the decision request.`,
+              answers: parsed.answers,
+            };
+          }
+        }
+        return parsed;
+      })();
 
       const validation = validateStructuredDecisionOutput(rawDecision, {
         operation: request.operation,
