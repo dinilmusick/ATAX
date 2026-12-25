@@ -584,18 +584,48 @@ export function createSingleWorkflowTool({
       name: 'session.brain.options',
       category: 'session',
       scope: 'atax:read',
-      description: 'List available Working Brains and inspect the current MCP session Working Brain binding.',
+      description: 'List available Working Brains, inspect the current MCP session Working Brain binding, and optionally ask Indra to recommend a Working Brain for a stated intention.',
       inputSchema: schema({
         include_archived: { type: 'boolean' },
+        intention: textField('Optional natural-language intention for Indra-assisted Working Brain recommendation.', 2000),
+        assist: { type: 'boolean', description: 'Enable optional Indra-assisted Working Brain recommendation.' },
+        indra_assist: { type: 'boolean', description: 'Alias for assist.' },
+        indraAssist: { type: 'boolean', description: 'Alias for assist.' },
       }, [], true),
       handler: async (a, _db, p, ctx = {}) => {
-        const res = await invokeTool('atax_session_brain_options', a || {}, p, ctx.env, ctx.fetcher, {
+        const forwardArgs = a && typeof a === 'object' && a.include_archived !== undefined
+          ? { include_archived: Boolean(a.include_archived) }
+          : {};
+        const res = await invokeTool('atax_session_brain_options', forwardArgs, p, ctx.env, ctx.fetcher, {
           skipEnvelope: true,
           sessionId: ctx.sessionId,
           clientSessionId: ctx.clientSessionId,
           executionCtx: ctx.executionCtx,
         });
-        return unwrapInternalResult(res);
+        const base = unwrapInternalResult(res);
+        const intention = typeof a?.intention === 'string' ? a.intention.trim() : '';
+        const wantsAssist = Boolean(intention || a?.assist || a?.indra_assist || a?.indraAssist);
+        if (!wantsAssist) return base;
+        const indra = createIndraService({ env: ctx.env || {}, principal: p });
+        const workingBrains = Array.isArray(base?.working_brains)
+          ? base.working_brains
+          : Array.isArray(base?.available_working_brains)
+            ? base.available_working_brains
+            : Array.isArray(base?.options)
+              ? base.options
+              : listWorkingBrains();
+        const recommendation = await indra.assistBrainSelection({
+          intention: intention || 'Recommend the best Working Brain for the current session',
+          workingBrains,
+          persistentBrains: Array.isArray(base?.persistent_brains) ? base.persistent_brains : [],
+          allowDeterministicFallback: true,
+          env: ctx.env || {},
+          principal: p,
+        });
+        return {
+          ...(base && typeof base === 'object' ? base : { options: base }),
+          indraRecommendation: recommendation,
+        };
       },
     },
     {
