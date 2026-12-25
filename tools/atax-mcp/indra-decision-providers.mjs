@@ -295,7 +295,7 @@ export function createGeminiDecisionsProviderAdapter({
 
       const candidateAccount = (entitledEntries[0] || inspected[0]).account;
       if (verifyLive) {
-        const activeFetch = fetchFn || adapterFetch || fetchImpl || globalThis.fetch;
+        const activeFetch = fetchFn || fetchImpl || globalThis.fetch;
         if (typeof activeFetch !== 'function') {
           return {
             providerId,
@@ -395,7 +395,7 @@ export function createGeminiDecisionsProviderAdapter({
         });
       }
 
-      const activeFetch = fetchFn || adapterFetch || fetchImpl || globalThis.fetch;
+      const activeFetch = fetchFn || fetchImpl || globalThis.fetch;
       if (typeof activeFetch !== 'function') {
         throw new IndraProviderError('HTTP fetch implementation is unavailable.', {
           code: INDRA_ERROR_CODES.PROVIDER_UNAVAILABLE,
