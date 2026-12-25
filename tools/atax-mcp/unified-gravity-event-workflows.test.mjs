@@ -1154,9 +1154,9 @@ test('18. Non-repo CI adapter passes canonical capability/preferredCiProviders/f
     nowMs: NOW,
   });
 
-  assert.equal(drain.polled, 2); // workflow.admitted + dispatch.ready
+  assert.equal(drain.polled, 1); // only dispatch.ready matching targetClasses (workflow.admitted excluded)
   assert.equal(drain.processedCount, 1);
-  assert.equal(drain.skippedCount, 1);
+  assert.equal(drain.skippedCount, 0);
   assert.equal(drain.failedCount, 0);
   assert.equal(capturedCalls.length, 1);
   assert.equal(capturedCalls[0].capability, 'module-hydra');
@@ -1825,4 +1825,201 @@ test('enqueueOutboxEvent persists wave-2 outbox events to Supabase PostgREST whe
   assert.equal(requests[0].body.dispatch_id, 'disp-wave-2');
   assert.equal(requests[0].body.target_class, 'cloud_remote');
   assert.equal(requests[0].body.status, 'pending');
+});
+
+test('pollOutboxEvents excludes workflow.admitted rows when targetClasses is set, preventing head-of-line starvation', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  for (let i = 0; i < 10; i += 1) {
+    await dispatchStore.enqueueOutboxEvent(
+      null,
+      {
+        ownerId: 'owner-1',
+        eventType: 'workflow.admitted',
+        workflowId: `wf-remote-${i}`,
+        runId: `run-remote-${i}`,
+        dispatchId: null,
+        nodeId: null,
+        targetClass: null,
+        idempotencyKey: `workflow.admitted:run-remote-${i}`,
+      },
+      { nowMs: NOW + i * 100 }
+    );
+  }
+  await dispatchStore.enqueueOutboxEvent(
+    null,
+    {
+      ownerId: 'owner-1',
+      eventType: 'dispatch.ready',
+      workflowId: 'wf-cloud-1',
+      runId: 'run-cloud-1',
+      dispatchId: 'disp-cloud-1',
+      nodeId: 'n1',
+      targetClass: 'cloud_remote',
+      idempotencyKey: 'dispatch.ready:disp-cloud-1',
+    },
+    { nowMs: NOW + 5000 }
+  );
+
+  const polled = await dispatchStore.pollOutboxEvents(null, {
+    consumerId: 'consumer-1',
+    targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
+    limit: 5,
+    leaseSeconds: 60,
+    nowMs: NOW + 6000,
+  });
+
+  assert.equal(polled.length, 1);
+  assert.equal(polled[0].eventType, 'dispatch.ready');
+  assert.equal(polled[0].dispatchId, 'disp-cloud-1');
+});
+
+test('pollOutboxEvents dead-letters poison-pill events after 5 delivery attempts', async () => {
+  const dispatchStore = createWorkflowDispatchStore();
+  await dispatchStore.enqueueOutboxEvent(
+    null,
+    {
+      ownerId: 'owner-1',
+      eventType: 'dispatch.ready',
+      workflowId: 'wf-poison',
+      runId: 'run-poison',
+      dispatchId: 'disp-poison',
+      nodeId: 'n1',
+      targetClass: 'cloud_remote',
+      idempotencyKey: 'dispatch.ready:disp-poison',
+    },
+    { nowMs: NOW }
+  );
+
+  let ts = NOW + 1000;
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const polled = await dispatchStore.pollOutboxEvents(null, {
+      consumerId: 'consumer-poison',
+      targetClasses: ['cloud_remote'],
+      limit: 5,
+      leaseSeconds: 10,
+      nowMs: ts,
+    });
+    assert.equal(polled.length, 1, `Attempt ${attempt} should poll the event`);
+    assert.equal(polled[0].deliveryAttempts, attempt);
+    ts += 20_000; // expire lease without acking
+  }
+
+  // 6th poll must dead-letter the poison pill and return empty
+  const afterMax = await dispatchStore.pollOutboxEvents(null, {
+    consumerId: 'consumer-poison',
+    targetClasses: ['cloud_remote'],
+    limit: 5,
+    leaseSeconds: 10,
+    nowMs: ts,
+  });
+  assert.equal(afterMax.length, 0);
+  const runEvents = await dispatchStore.listOutboxEventsForRun(null, { ownerId: 'owner-1', runId: 'run-poison' });
+  assert.equal(runEvents.length, 1);
+  assert.equal(runEvents[0].status, 'dead_letter');
+});
+
+test('createHttpPushTargetAdapter detects case-insensitive and same-origin self targets without HTTP loopback, and completes failed HTTP pushes', async () => {
+  const { createHttpPushTargetAdapter } = await import('./distributed-workflow-dispatcher.mjs');
+  const dispatchStore = createWorkflowDispatchStore();
+  const fetchCalls = [];
+  let localExecCount = 0;
+
+  const adapter = createHttpPushTargetAdapter({
+    dispatchStore,
+    env: {
+      ATAX_DEPLOYMENT_ID: '9B776CD1-D4AC-47A6-A888-A540E2865261',
+      APP_URL: 'https://atax.dextro1n1laevo.workers.dev',
+      __workflowService: {
+        async executeWorkflow() {
+          localExecCount += 1;
+          return { ok: true, status: 'completed', finalOutput: { ranLocally: true }, steps: [] };
+        },
+      },
+    },
+    fetcher: async (url) => {
+      fetchCalls.push(url);
+      return new Response(JSON.stringify({ error: 'Service Unavailable' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  // Case 1: Different deployment ID on the SAME origin -> in-process self-execution, 0 HTTP loopback
+  const d1 = await dispatchStore.createDispatch(null, {
+    dispatchId: 'disp-same-origin',
+    idempotencyKey: 'idem-disp-same-origin',
+    workflowId: 'wf-so',
+    runId: 'run-so',
+    ownerId: 'owner-1',
+    nodeId: 'n1',
+    targetClass: 'cloud_remote',
+    targetWorkerId: 'ff4ad8c8-a811-4868-86c6-c8445b4a913b',
+    selectedProvider: 'cloudflare_workers',
+    envelope: {
+      protocol: 'atax.distributed.workflow.v1',
+      dispatchId: 'disp-same-origin',
+      workflowId: 'wf-so',
+      runId: 'run-so',
+      nodeId: 'n1',
+      ownerId: 'owner-1',
+      nodeSpec: { kind: 'transform', expression: '1 + 1' },
+      inputs: { mode: 'inline', value: {} },
+    },
+  }, { nowMs: NOW });
+
+  const r1 = await adapter.execute({
+    db: null,
+    target: {
+      workerId: 'ff4ad8c8-a811-4868-86c6-c8445b4a913b',
+      targetClass: 'cloud_remote',
+      appUrl: 'https://atax.dextro1n1laevo.workers.dev',
+    },
+    dispatch: d1,
+    envelope: d1.envelope,
+    nowProvider: () => NOW + 100,
+  });
+  assert.equal(fetchCalls.length, 0, 'Same-origin deployment must execute in-process with zero HTTP loopback');
+  assert.equal(localExecCount, 1);
+  assert.equal(r1.status, 'succeeded');
+
+  // Case 2: Distinct peer origin returning HTTP 503 -> persists failed receipt so dispatch is not orphaned in running
+  const d2 = await dispatchStore.createDispatch(null, {
+    dispatchId: 'disp-peer-503',
+    idempotencyKey: 'idem-disp-peer-503',
+    workflowId: 'wf-p503',
+    runId: 'run-p503',
+    ownerId: 'owner-1',
+    nodeId: 'n1',
+    targetClass: 'cloud_remote',
+    targetWorkerId: 'peer-worker-b',
+    selectedProvider: 'cloudflare_workers',
+    envelope: {
+      protocol: 'atax.distributed.workflow.v1',
+      dispatchId: 'disp-peer-503',
+      workflowId: 'wf-p503',
+      runId: 'run-p503',
+      nodeId: 'n1',
+      ownerId: 'owner-1',
+      nodeSpec: { kind: 'transform', expression: '1 + 1' },
+      inputs: { mode: 'inline', value: {} },
+    },
+  }, { nowMs: NOW });
+
+  const r2 = await adapter.execute({
+    db: null,
+    target: {
+      workerId: 'peer-worker-b',
+      targetClass: 'cloud_remote',
+      appUrl: 'https://peer-b.workers.dev',
+    },
+    dispatch: d2,
+    envelope: d2.envelope,
+    nowProvider: () => NOW + 200,
+  });
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(r2.status, 'failed');
+  assert.equal(r2.errorCode, 'HTTP_503');
+  const storedD2 = await dispatchStore.getDispatch(null, { dispatchId: 'disp-peer-503' });
+  assert.equal(storedD2.status, 'failed', 'Failed HTTP push must persist terminal status instead of staying running');
 });

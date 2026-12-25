@@ -31,6 +31,11 @@ import {
   decomposeWorkflowGraph,
 } from './distributed-workflow-dispatcher.mjs';
 import { tryExecuteFullRemoteChunk } from './remote-workflow-chunks.mjs';
+
+const MAX_CONCURRENT_AUTO_DRAINS = 2;
+const MAX_AUTO_DRAIN_WAVES = 4;
+const MAX_AUTO_DRAIN_MS = 20_000;
+let activeAutoDrainCount = 0;
 import {
   DEFAULT_NODE_TIMEOUT_MS,
   DEFAULT_RUN_TIMEOUT_MS,
@@ -3950,15 +3955,17 @@ export function createCapabilityWorkflowService({
 
     const AUTO_DRAIN_TARGET_CLASSES = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'];
     const execCtx = effectiveEnv?.__executionCtx || null;
-    const hasAutoDrainableDispatch = Array.isArray(dispatches) && dispatches.some((d) =>
-      AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass)
-    );
+    const autoDrainableDispatches = Array.isArray(dispatches)
+      ? dispatches.filter((d) => AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass))
+      : [];
+    const hasAutoDrainableDispatch = autoDrainableDispatches.length > 0;
     if (
       !admission?.idempotentReplay &&
       hasAutoDrainableDispatch &&
       execCtx &&
       typeof execCtx.waitUntil === 'function' &&
-      typeof activeDispatcher.drainPendingOutboxDispatches === 'function'
+      typeof activeDispatcher.drainPendingOutboxDispatches === 'function' &&
+      activeAutoDrainCount < MAX_CONCURRENT_AUTO_DRAINS
     ) {
       const drainEnv = effectiveEnv?.__workflowService
         ? effectiveEnv
@@ -3968,46 +3975,79 @@ export function createCapabilityWorkflowService({
               return Reflect.get(t, k, r);
             },
           });
+      const outboxByDispatchId = new Map(
+        (Array.isArray(outboxEvents) ? outboxEvents : [])
+          .filter((e) => e?.eventType === 'dispatch.ready' && e?.dispatchId)
+          .map((e) => [e.dispatchId, e])
+      );
+      const initialPriorityDispatches = autoDrainableDispatches.map((d) => ({
+        dispatch: d,
+        outboxEvent: outboxByDispatchId.get(d.dispatchId) || null,
+      }));
+      activeAutoDrainCount += 1;
       const drainTask = (async () => {
-        const MAX_AUTO_DRAIN_WAVES = 16;
+        const drainStartedAt = Date.now();
         let shouldContinue = true;
-        for (let wave = 0; wave < MAX_AUTO_DRAIN_WAVES && shouldContinue; wave += 1) {
-          let unlockedAutoDrainable = false;
-          const drainRes = await activeDispatcher.drainPendingOutboxDispatches({
-            db,
-            consumerId: originDeploymentId || 'atax-coordinator-consumer',
-            targetClasses: AUTO_DRAIN_TARGET_CLASSES,
-            limit: Math.max(5, dispatches.length),
-            leaseSeconds: 60,
-            env: drainEnv,
-            onReceipt: async ({ dispatch, target, result, receipt }) => {
-              const targetWorkflowId = dispatch?.workflowId || workflow.id;
-              const targetRunId = dispatch?.runId || admission?.runId || run.id;
-              const isOwnRun = targetWorkflowId === workflow.id && targetRunId === (admission?.runId || run.id);
-              const recRes = await reconcileWorkflowDispatchReceipt({
-                db,
-                principal,
-                workflowId: targetWorkflowId,
-                runId: targetRunId,
-                workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
-                dispatchId: dispatch?.dispatchId,
-                fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
-                receipt,
-                inputs: isOwnRun ? run.inputsSnapshot : {},
-                confirmed: isOwnRun ? confirmed : false,
-                nowMs: Date.now(),
-                env: effectiveEnv,
-                context: { ...context, env: effectiveEnv, dispatcher: activeDispatcher },
-              });
-              if (
-                Array.isArray(recRes?.unlockedDispatches) &&
-                recRes.unlockedDispatches.some((d) => AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass))
-              ) {
-                unlockedAutoDrainable = true;
-              }
-            },
-          });
-          shouldContinue = unlockedAutoDrainable && (drainRes?.processedCount || 0) > 0;
+        let nextWavePriority = initialPriorityDispatches;
+        try {
+          for (let wave = 0; wave < MAX_AUTO_DRAIN_WAVES && shouldContinue; wave += 1) {
+            if (Date.now() - drainStartedAt >= MAX_AUTO_DRAIN_MS) break;
+            let unlockedAutoDrainable = false;
+            const waveUnlockedPriority = [];
+            const waveLimit = Math.min(3, Math.max(1, nextWavePriority.length || autoDrainableDispatches.length));
+            const drainRes = await activeDispatcher.drainPendingOutboxDispatches({
+              db,
+              consumerId: originDeploymentId || 'atax-coordinator-consumer',
+              targetClasses: AUTO_DRAIN_TARGET_CLASSES,
+              limit: waveLimit,
+              leaseSeconds: 60,
+              env: drainEnv,
+              priorityDispatches: nextWavePriority,
+              onReceipt: async ({ dispatch, target, result, receipt }) => {
+                const targetWorkflowId = dispatch?.workflowId || workflow.id;
+                const targetRunId = dispatch?.runId || admission?.runId || run.id;
+                const isOwnRun = targetWorkflowId === workflow.id && targetRunId === (admission?.runId || run.id);
+                const recRes = await reconcileWorkflowDispatchReceipt({
+                  db,
+                  principal,
+                  workflowId: targetWorkflowId,
+                  runId: targetRunId,
+                  workerId: target?.workerId || receipt?.workerId || dispatch?.targetWorkerId,
+                  dispatchId: dispatch?.dispatchId,
+                  fencingToken: result?.fencingToken ?? receipt?.fenceToken ?? dispatch?.fencingToken ?? 1,
+                  receipt,
+                  inputs: isOwnRun ? run.inputsSnapshot : {},
+                  confirmed: isOwnRun ? confirmed : false,
+                  nowMs: Date.now(),
+                  env: effectiveEnv,
+                  context: { ...context, env: effectiveEnv, dispatcher: activeDispatcher },
+                });
+                if (Array.isArray(recRes?.unlockedDispatches)) {
+                  const unlockedAuto = recRes.unlockedDispatches.filter((d) =>
+                    AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass)
+                  );
+                  if (unlockedAuto.length > 0) {
+                    unlockedAutoDrainable = true;
+                    const unlockedOutboxByDispatch = new Map(
+                      (Array.isArray(recRes?.outboxEvents) ? recRes.outboxEvents : [])
+                        .filter((e) => e?.eventType === 'dispatch.ready' && e?.dispatchId)
+                        .map((e) => [e.dispatchId, e])
+                    );
+                    for (const ud of unlockedAuto) {
+                      waveUnlockedPriority.push({
+                        dispatch: ud,
+                        outboxEvent: unlockedOutboxByDispatch.get(ud.dispatchId) || null,
+                      });
+                    }
+                  }
+                }
+              },
+            });
+            nextWavePriority = waveUnlockedPriority;
+            shouldContinue = unlockedAutoDrainable && (drainRes?.processedCount || 0) > 0;
+          }
+        } finally {
+          activeAutoDrainCount = Math.max(0, activeAutoDrainCount - 1);
         }
       })().catch(() => undefined);
       execCtx.waitUntil(drainTask);
