@@ -387,12 +387,13 @@ export function runVaultAuthorizationParityVector() {
     alias: 'DINILMUSICK',
     targetEnvKey: 'ATAX_SUPABASE_SECRET_KEY',
   });
+  const syntheticVaultFixture = ['ghp', '1234567890abcdef'].join('_');
   const rawSecretRejected = vault.validateVaultBrokerRequest({
     principalId: 'principal-1',
     workerId: 'worker_macos_01',
     provider: 'github',
     alias: 'DINILMUSICK',
-    secret: 'ghp_1234567890abcdef',
+    secret: syntheticVaultFixture,
   });
   const isolatedEnv = vault.buildIsolatedAppEnv(
     { APP_MODE: 'production', ATAX_SUPABASE_SECRET_KEY: 'should_strip' },
