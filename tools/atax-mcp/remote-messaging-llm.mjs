@@ -1049,7 +1049,7 @@ function extractRpcToolResultText(rpcReply) {
 export function buildRichChatSystemPrompt(
   model,
   contextWindow,
-  { groupInfo = null, mentionedEntities = [], mcpTools = [] } = {}
+  { groupInfo = null, mentionedEntities = [], mcpTools = [], boardSummary = null } = {}
 ) {
   const lines = [
     `You are ${model.displayName} (${model.providerId}), an AI agent summoned via @mention inside an ATAX Messaging conversation.`,
@@ -1072,6 +1072,13 @@ export function buildRichChatSystemPrompt(
     }
     lines.push(
       'Resolve the referenced entities through the live ATAX MCP tools when their full graph or workspace content is needed. A mention summary is a pointer, not a substitute for reading the referenced entity.'
+    );
+  }
+  if (typeof boardSummary === 'string' && boardSummary.trim()) {
+    lines.push(
+      '',
+      'Current Collaborate Board Snapshot (read-only summary; emit ```atax-board-ops to modify or expand):',
+      boardSummary.trim().slice(0, 3500)
     );
   }
   if (Array.isArray(mcpTools) && mcpTools.length > 0) {
@@ -1104,6 +1111,11 @@ export function buildRichChatSystemPrompt(
     '```atax-questionnaire',
     '{"title":"Architecture Planning Check-In","description":"Quick structured input before we lock the plan.","questions":[{"id":"q_1","prompt":"Preferred deployment target?","type":"single_choice","required":true,"options":["Cloudflare Workers","Vercel","Local Worker"]},{"id":"q_2","prompt":"Priority areas","type":"multi_choice","options":["Latency","Cost","Offline Support"]},{"id":"q_3","prompt":"Confidence in current scope (1-5)","type":"rating","scaleMin":1,"scaleMax":5},{"id":"q_4","prompt":"Ready to ship this sprint?","type":"boolean"},{"id":"q_5","prompt":"Key risks or constraints","type":"text","placeholder":"Notes..."}]}',
     '```',
+    '- Collaborate Board Planning Surface: participants can drag elements (shapes, sticky notes, arrows, frames, browser nodes) from the Collaborate whiteboard into chat. They appear as `board_element` references with exact ids, positions, labels, URLs, and connections. To read, edit, connect, or generate complete flowcharts and maps directly on the board, emit a fenced ```atax-board-ops block with valid JSON:',
+    '```atax-board-ops',
+    '{"summary":"Plan flowchart","ops":[{"op":"create_flowchart","title":"Pipeline","direction":"LR","nodes":[{"id":"n1","label":"Source","shape":"round-rect"},{"id":"n2","label":"Check?","shape":"diamond"},{"id":"n3","label":"Ship","shape":"ellipse"}],"edges":[{"from":"n1","to":"n2"},{"from":"n2","to":"n3","label":"pass"}]}]}',
+    '```',
+    '- Supported ops inside `ops`: `create` (`element`: `{kind,shape,x,y,width,height,text,title,url,style}`), `update` (`id`, `patch`), `delete` (`id`), `connect` (`from`, `to`, `label`, `routing`), `create_flowchart` / `create_map` (`title`, `direction`: `"LR"|"TB"`, `nodes`, `edges`), `clear`.',
     '- Keep replies concise, helpful, and directly grounded in live ATAX MCP tool results and the conversation.'
   );
   return lines.join('\n');
@@ -1273,6 +1285,10 @@ export async function maybeInvokeMentionedModel({
     groupInfo: resolvedGroupInfo,
     mentionedEntities: resolvedEntities,
     mcpTools,
+    boardSummary:
+      typeof triggerMessage?.metadata?.boardSummary === 'string'
+        ? triggerMessage.metadata.boardSummary
+        : null,
   });
 
   const conversation = [{ role: 'user', content: userPromptParts.join('\n') }];

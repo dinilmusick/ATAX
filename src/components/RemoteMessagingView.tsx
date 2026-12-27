@@ -4,6 +4,7 @@ import {
   AtSign,
   BarChart3,
   Bot,
+  Box,
   Brain,
   Check,
   CheckSquare,
@@ -12,9 +13,12 @@ import {
   Eye,
   Globe,
   Hash,
+  LayoutGrid,
   Loader2,
   MessageSquare,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -28,6 +32,30 @@ import {
   X,
 } from 'lucide-react';
 import type { LocalComputeWorkerRecord } from '../types/substrate';
+import type {
+  AgoraBoardRecord,
+  AgoraWorkspaceViewMode,
+  BoardElement,
+  BoardElementReference,
+  BoardHistoryState,
+  BoardOpsPayload,
+  MiniChatWidgetState,
+} from '../types/agoraBoard';
+import {
+  applyBoardOps,
+  commitBoardHistory,
+  createBlankBoard,
+  createBoardHistory,
+  loadActiveBoardId,
+  loadChannelBoards,
+  loadMiniChatWidgetState,
+  redoBoardHistory,
+  saveActiveBoardId,
+  saveChannelBoards,
+  saveMiniChatWidgetState,
+  serializeBoardSummaryForAgent,
+  undoBoardHistory,
+} from '../utils/agoraBoard';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 import {
   AiModelBadge,
@@ -38,7 +66,8 @@ import {
   type ChatQuestionnaireQuestion,
   type MentionedEntityRef,
 } from './RichChatMessage';
-import { BrowserWorkspaceView } from './BrowserWorkspaceView';
+import { AgoraBoardCanvas } from './elements/agora/AgoraBoardCanvas';
+import { AgoraMiniChatWidget } from './elements/agora/AgoraMiniChatWidget';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
@@ -54,6 +83,8 @@ interface RemoteMessageMetadata {
   polls?: ChatPoll[];
   questionnaires?: ChatQuestionnaire[];
   mentionedEntities?: MentionedEntityRef[];
+  boardRefs?: BoardElementReference[];
+  boardSummary?: string;
   aiModel?: {
     handle?: string;
     modelId?: string;
@@ -358,17 +389,272 @@ export function RemoteMessagingView({
   const [editGroupTopic, setEditGroupTopic] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
 
-  // Integrated Browser Session Pane associated with the active conversation/worker
-  const [browserPaneOpen, setBrowserPaneOpen] = useState(Boolean(initialBrowserSessionId));
+  // Agora Workspace dual-mode state: Chat vs Collaborate (available for every 1:1 & group chat)
+  const [viewMode, setViewMode] = useState<AgoraWorkspaceViewMode>(() =>
+    initialBrowserSessionId ? 'collaborate' : 'chat'
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [browserSessionCounts, setBrowserSessionCounts] = useState<{
     total: number;
     matchingWorker: number;
   }>({ total: 0, matchingWorker: 0 });
+  const [boardsByChannel, setBoardsByChannel] = useState<Record<string, AgoraBoardRecord[]>>({});
+  const [activeBoardIdByChannel, setActiveBoardIdByChannel] = useState<Record<string, string>>({});
+  const [boardHistoryById, setBoardHistoryById] = useState<Record<string, BoardHistoryState>>({});
+  const [attachedBoardRefs, setAttachedBoardRefs] = useState<BoardElementReference[]>([]);
+  const [appliedOpsMessageIds, setAppliedOpsMessageIds] = useState<Set<string>>(() => new Set());
+  const [boardFocusRequest, setBoardFocusRequest] = useState<{ elementId: string; nonce: number } | null>(null);
+  const [spawnBrowserNonce, setSpawnBrowserNonce] = useState(() => (initialBrowserSessionId ? 1 : 0));
+  const [pointerDragOverChat, setPointerDragOverChat] = useState(false);
+  const [miniChatState, setMiniChatState] = useState<MiniChatWidgetState>(() => loadMiniChatWidgetState());
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const miniTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedChannelIdRef = useRef<string | null>(null);
   selectedChannelIdRef.current = selectedChannelId;
+
+  const effectiveChannelId = selectedChannelId || 'agora:workspace';
+
+  // Ensure every channel (1:1 worker DM, group chat, or fallback workspace) has at least one board
+  useEffect(() => {
+    setBoardsByChannel((prev) => {
+      if (prev[effectiveChannelId] && prev[effectiveChannelId].length > 0) return prev;
+      const stored = loadChannelBoards(effectiveChannelId);
+      const list = stored.length > 0 ? stored : [createBlankBoard(effectiveChannelId, 'Main Board')];
+      if (stored.length === 0) saveChannelBoards(effectiveChannelId, list);
+      return { ...prev, [effectiveChannelId]: list };
+    });
+    setActiveBoardIdByChannel((prev) => {
+      if (prev[effectiveChannelId]) return prev;
+      const storedId = loadActiveBoardId(effectiveChannelId);
+      return storedId ? { ...prev, [effectiveChannelId]: storedId } : prev;
+    });
+  }, [effectiveChannelId]);
+
+  const channelBoards = useMemo(() => {
+    const existing = boardsByChannel[effectiveChannelId];
+    if (existing && existing.length > 0) return existing;
+    return [createBlankBoard(effectiveChannelId, 'Main Board')];
+  }, [boardsByChannel, effectiveChannelId]);
+
+  const activeBoard = useMemo(() => {
+    const wantedId = activeBoardIdByChannel[effectiveChannelId];
+    return channelBoards.find((b) => b.id === wantedId) || channelBoards[0];
+  }, [channelBoards, activeBoardIdByChannel, effectiveChannelId]);
+
+  const activeHistory = boardHistoryById[activeBoard.id] || createBoardHistory(activeBoard.elements);
+
+  const persistBoardsForChannel = useCallback((channelId: string, updater: (curr: AgoraBoardRecord[]) => AgoraBoardRecord[]) => {
+    setBoardsByChannel((prev) => {
+      const current = prev[channelId] && prev[channelId].length > 0
+        ? prev[channelId]
+        : [createBlankBoard(channelId, 'Main Board')];
+      const nextBoards = updater(current);
+      return { ...prev, [channelId]: nextBoards };
+    });
+  }, []);
+
+  // Persist boards whenever the active channel's board list updates
+  useEffect(() => {
+    const list = boardsByChannel[effectiveChannelId];
+    if (list && list.length > 0) {
+      saveChannelBoards(effectiveChannelId, list);
+    }
+  }, [boardsByChannel, effectiveChannelId]);
+
+  const handleSelectBoard = useCallback((boardId: string) => {
+    setActiveBoardIdByChannel((prev) => ({ ...prev, [effectiveChannelId]: boardId }));
+    saveActiveBoardId(effectiveChannelId, boardId);
+  }, [effectiveChannelId]);
+
+  const handleCreateBoard = useCallback(() => {
+    const created = createBlankBoard(effectiveChannelId, `Board ${channelBoards.length + 1}`);
+    persistBoardsForChannel(effectiveChannelId, (curr) => [...curr, created]);
+    handleSelectBoard(created.id);
+  }, [channelBoards.length, effectiveChannelId, persistBoardsForChannel, handleSelectBoard]);
+
+  const handleRenameBoard = useCallback((boardId: string, name: string) => {
+    persistBoardsForChannel(effectiveChannelId, (curr) =>
+      curr.map((b) => (b.id === boardId ? { ...b, name, updatedAt: Date.now() } : b))
+    );
+  }, [effectiveChannelId, persistBoardsForChannel]);
+
+  const handleDuplicateBoard = useCallback((boardId: string) => {
+    const src = channelBoards.find((b) => b.id === boardId);
+    if (!src) return;
+    const copy: AgoraBoardRecord = {
+      ...src,
+      id: `brd_${Date.now().toString(36)}`,
+      name: `${src.name} Copy`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    persistBoardsForChannel(effectiveChannelId, (curr) => [...curr, copy]);
+    handleSelectBoard(copy.id);
+  }, [channelBoards, effectiveChannelId, persistBoardsForChannel, handleSelectBoard]);
+
+  const handleDeleteBoard = useCallback((boardId: string) => {
+    persistBoardsForChannel(effectiveChannelId, (curr) => {
+      if (curr.length <= 1) return curr;
+      const nextBoards = curr.filter((b) => b.id !== boardId);
+      if (activeBoard.id === boardId && nextBoards[0]) {
+        handleSelectBoard(nextBoards[0].id);
+      }
+      return nextBoards;
+    });
+  }, [effectiveChannelId, activeBoard.id, persistBoardsForChannel, handleSelectBoard]);
+
+  const handleCommitBoardElements = useCallback((nextElements: BoardElement[]) => {
+    setBoardHistoryById((prev) => {
+      const curr = prev[activeBoard.id] || createBoardHistory(activeBoard.elements);
+      return { ...prev, [activeBoard.id]: commitBoardHistory(curr, nextElements) };
+    });
+    persistBoardsForChannel(effectiveChannelId, (curr) =>
+      curr.map((b) =>
+        b.id === activeBoard.id ? { ...b, elements: nextElements, updatedAt: Date.now() } : b
+      )
+    );
+  }, [activeBoard.id, activeBoard.elements, effectiveChannelId, persistBoardsForChannel]);
+
+  const handlePreviewBoardElements = useCallback((nextElements: BoardElement[]) => {
+    setBoardsByChannel((prev) => ({
+      ...prev,
+      [effectiveChannelId]: (prev[effectiveChannelId] || channelBoards).map((b) =>
+        b.id === activeBoard.id ? { ...b, elements: nextElements } : b
+      ),
+    }));
+  }, [activeBoard.id, channelBoards, effectiveChannelId]);
+
+  const handleUpdateBoardMeta = useCallback(
+    (patch: Partial<Pick<AgoraBoardRecord, 'viewport' | 'gridVisible' | 'snapToGrid'>>) => {
+      persistBoardsForChannel(effectiveChannelId, (curr) =>
+        curr.map((b) =>
+          b.id === activeBoard.id ? { ...b, ...patch, updatedAt: Date.now() } : b
+        )
+      );
+    },
+    [activeBoard.id, effectiveChannelId, persistBoardsForChannel]
+  );
+
+  const handleUndoBoard = useCallback(() => {
+    setBoardHistoryById((prev) => {
+      const curr = prev[activeBoard.id];
+      if (!curr || curr.past.length === 0) return prev;
+      const undone = undoBoardHistory(curr);
+      persistBoardsForChannel(effectiveChannelId, (boards) =>
+        boards.map((b) =>
+          b.id === activeBoard.id ? { ...b, elements: undone.present, updatedAt: Date.now() } : b
+        )
+      );
+      return { ...prev, [activeBoard.id]: undone };
+    });
+  }, [activeBoard.id, effectiveChannelId, persistBoardsForChannel]);
+
+  const handleRedoBoard = useCallback(() => {
+    setBoardHistoryById((prev) => {
+      const curr = prev[activeBoard.id];
+      if (!curr || curr.future.length === 0) return prev;
+      const redone = redoBoardHistory(curr);
+      persistBoardsForChannel(effectiveChannelId, (boards) =>
+        boards.map((b) =>
+          b.id === activeBoard.id ? { ...b, elements: redone.present, updatedAt: Date.now() } : b
+        )
+      );
+      return { ...prev, [activeBoard.id]: redone };
+    });
+  }, [activeBoard.id, effectiveChannelId, persistBoardsForChannel]);
+
+  const handleImportBoardJson = useCallback((jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText) as Partial<AgoraBoardRecord>;
+      if (!Array.isArray(parsed.elements)) {
+        setChatError('Invalid board JSON file: missing elements array.');
+        return;
+      }
+      const imported: AgoraBoardRecord = {
+        ...createBlankBoard(effectiveChannelId, parsed.name || 'Imported Board'),
+        elements: parsed.elements as BoardElement[],
+        viewport: parsed.viewport || { x: 0, y: 0, zoom: 1 },
+      };
+      persistBoardsForChannel(effectiveChannelId, (curr) => [...curr, imported]);
+      handleSelectBoard(imported.id);
+    } catch {
+      setChatError('Could not parse imported board JSON file.');
+    }
+  }, [effectiveChannelId, persistBoardsForChannel, handleSelectBoard]);
+
+  const handleUpdateMiniChatState = useCallback((patch: Partial<MiniChatWidgetState>) => {
+    setMiniChatState((prev) => {
+      const next = { ...prev, ...patch };
+      saveMiniChatWidgetState(next);
+      return next;
+    });
+  }, []);
+
+  const handleAttachBoardRefs = useCallback((refs: BoardElementReference[]) => {
+    if (refs.length === 0) return;
+    setAttachedBoardRefs((prev) => {
+      const seen = new Set(prev.map((r) => r.id));
+      const added = refs.filter((r) => !seen.has(r.id));
+      return added.length > 0 ? [...prev, ...added] : prev;
+    });
+    if (miniChatState.size === 'minimized') {
+      handleUpdateMiniChatState({ size: 'compact' });
+    }
+    setTimeout(() => {
+      if (viewMode === 'collaborate') miniTextareaRef.current?.focus();
+      else textareaRef.current?.focus();
+    }, 30);
+  }, [miniChatState.size, handleUpdateMiniChatState, viewMode]);
+
+  const handleResolveDroppedIds = useCallback((ids: string[]): BoardElementReference[] => {
+    const out: BoardElementReference[] = [];
+    for (const id of ids) {
+      const el = activeBoard.elements.find((e) => e.id === id);
+      if (!el) continue;
+      out.push({
+        id: `${activeBoard.id}:${el.id}`,
+        boardId: activeBoard.id,
+        boardName: activeBoard.name,
+        elementId: el.id,
+        elementKind: el.kind,
+        ...(el.kind === 'shape' ? { shape: el.shape } : {}),
+        handle: `el:${el.id.slice(-6)}`,
+        title: el.kind === 'browser' ? el.title || el.url : el.kind === 'frame' ? el.title : 'text' in el ? (el.text || el.kind) : el.kind,
+        x: Math.round(el.x),
+        y: Math.round(el.y),
+        width: Math.round(el.width),
+        height: Math.round(el.height),
+        ...(el.kind === 'browser' ? { url: el.url } : {}),
+      });
+    }
+    return out;
+  }, [activeBoard]);
+
+  const handleFocusBoardElement = useCallback((elementId: string, boardId?: string) => {
+    if (boardId && boardId !== activeBoard.id && channelBoards.some((b) => b.id === boardId)) {
+      handleSelectBoard(boardId);
+    }
+    setViewMode('collaborate');
+    setBoardFocusRequest({ elementId, nonce: Date.now() });
+  }, [activeBoard.id, channelBoards, handleSelectBoard]);
+
+  const handleApplyBoardOps = useCallback((payload: BoardOpsPayload, messageId: string) => {
+    const res = applyBoardOps(activeBoard.elements, payload.ops);
+    if (res.appliedCount > 0) {
+      handleCommitBoardElements(res.elements);
+      setAppliedOpsMessageIds((prev) => new Set(prev).add(messageId));
+      setViewMode('collaborate');
+    } else {
+      setChatError('No valid board operations could be applied from that message.');
+    }
+  }, [activeBoard.elements, handleCommitBoardElements]);
+
+  const handleOpenBrowserOnBoard = useCallback(() => {
+    setViewMode('collaborate');
+    setSpawnBrowserNonce((n) => n + 1);
+  }, []);
 
   const loadMentionsCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -998,8 +1284,17 @@ export function RemoteMessagingView({
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetId = selectedChannelId;
-    const text = draft.trim();
-    if (!targetId || !text || sending) return;
+    const rawDraft = draft.trim();
+    const text =
+      rawDraft ||
+      (attachedBoardRefs.length > 0
+        ? `Please inspect ${attachedBoardRefs.map((r) => `[${r.title}]`).join(', ')}.`
+        : '');
+    if (!text || sending) return;
+    if (!targetId) {
+      setChatError('Select or create a worker or group chat to send messages.');
+      return;
+    }
 
     const inlineModelMention = /(?:^|\s)@(?!brain:|vision:|goal:|task:)([A-Za-z0-9._:/-]{2,128})/i.exec(text);
     const activeModel =
@@ -1011,6 +1306,38 @@ export function RemoteMessagingView({
               m.modelId.toLowerCase() === inlineModelMention[1].toLowerCase()
           ) || null
         : null);
+
+    const boardEntityMentions = attachedBoardRefs.map((ref) => ({
+      id: ref.id,
+      kind: 'board_element',
+      handle: ref.handle,
+      title: ref.title,
+      boardId: ref.boardId,
+      elementId: ref.elementId,
+      description: [
+        `Board "${ref.boardName}" · ${ref.elementKind}${ref.shape ? `:${ref.shape}` : ''}`,
+        `id=${ref.elementId}`,
+        `pos=(${ref.x},${ref.y}) ${ref.width}x${ref.height}`,
+        ref.url ? `url=${ref.url}` : null,
+        ref.text ? `text="${ref.text.slice(0, 180)}"` : null,
+        ref.connectedFrom?.length ? `from=[${ref.connectedFrom.join(', ')}]` : null,
+        ref.connectedTo?.length ? `to=[${ref.connectedTo.join(', ')}]` : null,
+      ]
+        .filter(Boolean)
+        .join(' | '),
+    }));
+    const mergedEntities = [
+      ...selectedEntities.map((ent) => ({
+        id: ent.id,
+        kind: ent.kind,
+        handle: ent.handle,
+        title: ent.title,
+        status: ent.status,
+        nodeKey: ent.nodeKey,
+        description: ent.description,
+      })),
+      ...boardEntityMentions,
+    ];
 
     setSending(true);
     setChatError(null);
@@ -1036,17 +1363,13 @@ export function RemoteMessagingView({
                 mentionProviderId: selectedModel.providerId,
               }
             : {}),
-          ...(selectedEntities.length > 0
+          ...(mergedEntities.length > 0 ? { mentionedEntities: mergedEntities } : {}),
+          ...(attachedBoardRefs.length > 0 || (viewMode === 'collaborate' && activeBoard)
             ? {
-                mentionedEntities: selectedEntities.map((ent) => ({
-                  id: ent.id,
-                  kind: ent.kind,
-                  handle: ent.handle,
-                  title: ent.title,
-                  status: ent.status,
-                  nodeKey: ent.nodeKey,
-                  description: ent.description,
-                })),
+                metadata: {
+                  ...(attachedBoardRefs.length > 0 ? { boardRefs: attachedBoardRefs } : {}),
+                  boardSummary: serializeBoardSummaryForAgent(activeBoard),
+                },
               }
             : {}),
           ...(replyAnchor
@@ -1066,6 +1389,7 @@ export function RemoteMessagingView({
       setComposerPreviewOpen(false);
       setSelectedModel(null);
       setSelectedEntities([]);
+      setAttachedBoardRefs([]);
       setReplyAnchor(null);
 
       if (payload?.aiError) {
@@ -1147,11 +1471,15 @@ export function RemoteMessagingView({
   return (
     <div data-testid="remote-messaging-root" className="h-full min-h-0 w-full flex flex-col bg-transparent text-white/90 overflow-hidden">
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Sidebar: Group Channels + Direct Messages */}
+        {/* Left Sidebar: Group Channels + Direct Messages (collapsible for wide Collaborate canvas) */}
         <aside
           className={`${
-            mobileShowChat ? 'hidden md:flex' : 'flex'
-          } w-full md:w-80 lg:w-96 shrink-0 min-h-0 overflow-hidden flex-col bg-transparent`}
+            sidebarCollapsed
+              ? 'hidden'
+              : mobileShowChat
+                ? 'hidden md:flex'
+                : 'flex'
+          } w-full md:w-72 lg:w-80 shrink-0 min-h-0 overflow-hidden flex-col border-r border-white/[0.07] bg-[#060a14]/45`}
         >
           {/* Sidebar Header */}
           <div className="p-3.5 shrink-0 space-y-2.5">
@@ -1159,7 +1487,7 @@ export function RemoteMessagingView({
               <div className="flex items-center gap-2 min-w-0">
                 <MessageSquare className="w-4 h-4 text-white/75 shrink-0" />
                 <h1 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/95 truncate">
-                  ATAX Messaging
+                  Agora Workspace
                 </h1>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1380,25 +1708,54 @@ export function RemoteMessagingView({
             mobileShowChat ? 'flex' : 'hidden md:flex'
           } flex-1 min-w-0 min-h-0 h-full overflow-hidden flex-col bg-transparent relative`}
         >
-          {!selectedGroup && !selectedWorker ? (
+          {!selectedGroup && !selectedWorker && viewMode === 'chat' ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
               <div className="w-12 h-12 rounded-full bg-white/[0.05] flex items-center justify-center mb-3 text-white/75">
                 <MessageSquare className="w-5 h-5" />
               </div>
               <h2 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/90">
-                Select a Channel or Remote
+                Select a Channel or Open Collaborate
               </h2>
-              <p className="text-xs text-white/55 mt-1 max-w-md">
-                Create a group channel with your ATAX Remotes or pick a direct thread. Type{' '}
-                <span className="font-sans text-indigo-300">@</span> to summon AI models or Brains, and{' '}
-                <span className="font-sans text-sky-300">#</span> to reference Visions, Goals, and Tasks.
+              <p className="text-xs text-white/55 mt-1.5 max-w-md leading-relaxed">
+                Every 1:1 and group chat now includes both a <span className="text-white/85">Chat</span> thread and a <span className="text-sky-300">Collaborate</span> infinite board with an embedded browser and movable chat widget.
               </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
+                    setCreateGroupOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.07] hover:bg-white/[0.12] px-4 py-2 text-xs font-medium text-white transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Group Workspace
+                </button>
+                <button
+                  type="button"
+                  data-testid="agora-empty-open-collaborate"
+                  onClick={() => setViewMode('collaborate')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 hover:bg-sky-400/25 px-4 py-2 text-xs font-medium text-sky-100 transition-colors cursor-pointer"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Open Collaborate Board
+                </button>
+              </div>
             </div>
           ) : (
             <>
-              {/* Chat Header */}
-              <div className="px-4 py-3 bg-transparent flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
+              {/* Unified Agora Workspace Header with Chat | Collaborate Switcher */}
+              <div className="px-3.5 py-2.5 border-b border-white/[0.07] bg-[#060a14]/55 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed((v) => !v)}
+                    title={sidebarCollapsed ? 'Show channels sidebar' : 'Hide channels sidebar'}
+                    aria-label={sidebarCollapsed ? 'Show channels sidebar' : 'Hide channels sidebar'}
+                    className="hidden md:inline-flex p-1.5 rounded-sm text-white/55 hover:text-white hover:bg-white/[0.06] cursor-pointer transition-colors"
+                  >
+                    {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setMobileShowChat(false)}
@@ -1460,7 +1817,50 @@ export function RemoteMessagingView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Segmented Chat | Collaborate Workspace Toggle */}
+                  <div
+                    role="tablist"
+                    aria-label="Agora workspace view mode"
+                    className="flex items-center gap-0.5 rounded-lg border border-white/[0.10] bg-white/[0.04] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'chat'}
+                      data-testid="agora-view-mode-chat"
+                      onClick={() => setViewMode('chat')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        viewMode === 'chat'
+                          ? 'bg-white/[0.14] text-white'
+                          : 'text-white/55 hover:text-white/90'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'collaborate'}
+                      data-testid="agora-view-mode-collaborate"
+                      onClick={() => setViewMode('collaborate')}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        viewMode === 'collaborate'
+                          ? 'bg-sky-400/20 text-sky-100 ring-1 ring-sky-400/40'
+                          : 'text-white/55 hover:text-white/90'
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>Collaborate</span>
+                      {activeBoard.elements.length > 0 && (
+                        <span className="text-[10px] tabular-nums opacity-70">
+                          {activeBoard.elements.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+
                   {selectedGroup && (
                     <button
                       type="button"
@@ -1469,31 +1869,27 @@ export function RemoteMessagingView({
                         setEditGroupMembers([...selectedGroup.memberWorkerIds]);
                         setManageGroupOpen((prev) => !prev);
                       }}
-                      className="px-2.5 py-1.5 rounded-sm text-xs font-sans text-white/75 hover:text-white hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition cursor-pointer"
+                      className="hidden sm:inline-flex px-2.5 py-1.5 rounded-sm text-xs font-sans text-white/75 hover:text-white hover:bg-white/[0.06] items-center gap-1.5 transition cursor-pointer"
                     >
                       <Users className="w-3.5 h-3.5" />
-                      Members
+                      <span>Members</span>
                     </button>
                   )}
                   <button
                     type="button"
                     data-testid="remote-messaging-browser-toggle"
-                    onClick={() => setBrowserPaneOpen((prev) => !prev)}
-                    title={browserPaneOpen ? 'Hide browser session pane' : 'Open browser session pane in this conversation'}
-                    className={`px-2.5 py-1.5 rounded-sm text-xs font-sans inline-flex items-center gap-1.5 transition cursor-pointer ${
-                      browserPaneOpen
-                        ? 'bg-white/[0.12] text-white'
-                        : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
-                    }`}
+                    onClick={handleOpenBrowserOnBoard}
+                    title="Open live browser frame on Collaborate board"
+                    className="px-2.5 py-1.5 rounded-sm text-xs font-sans inline-flex items-center gap-1.5 text-sky-200/85 hover:bg-sky-400/12 hover:text-sky-100 transition cursor-pointer"
                   >
                     <Globe className="w-3.5 h-3.5" />
-                    <span>Browser</span>
+                    <span className="hidden sm:inline">Browser</span>
                     {browserSessionCounts.matchingWorker > 0 ? (
-                      <span className="px-1 py-0.2 rounded-sm bg-emerald-400/15 text-emerald-200 text-[10px]">
+                      <span className="px-1 py-0.2 rounded-sm bg-emerald-400/15 text-emerald-200 text-[10px] tabular-nums">
                         {browserSessionCounts.matchingWorker}
                       </span>
                     ) : browserSessionCounts.total > 0 ? (
-                      <span className="px-1 py-0.2 rounded-sm bg-white/10 text-white/70 text-[10px]">
+                      <span className="px-1 py-0.2 rounded-sm bg-white/10 text-white/70 text-[10px] tabular-nums">
                         {browserSessionCounts.total}
                       </span>
                     ) : null}
@@ -1585,7 +1981,135 @@ export function RemoteMessagingView({
                 </form>
               )}
 
-              {/* Active Conversation Body + Optional Split Browser Session Pane */}
+              {/* Workspace Body: Full Chat View OR Collaborate Infinite Board + Movable Mini Chat Widget */}
+              {viewMode === 'collaborate' ? (
+                <div className="relative flex-1 min-h-0 overflow-hidden">
+                  <AgoraBoardCanvas
+                    boards={channelBoards}
+                    activeBoard={activeBoard}
+                    canUndo={activeHistory.past.length > 0}
+                    canRedo={activeHistory.future.length > 0}
+                    refreshTick={refreshTick}
+                    scopedWorkerId={selectedWorker ? getWorkerId(selectedWorker) : null}
+                    scopedChannelTitle={activeHeaderTitle || 'Workspace'}
+                    initialBrowserSessionId={initialBrowserSessionId}
+                    initialBrowserAutoLive={initialBrowserAutoLive}
+                    initialBrowserProviderSessionId={initialBrowserProviderSessionId}
+                    initialBrowserStartUrl={initialBrowserStartUrl}
+                    focusRequest={boardFocusRequest}
+                    spawnBrowserNonce={spawnBrowserNonce}
+                    onSelectBoard={handleSelectBoard}
+                    onCreateBoard={handleCreateBoard}
+                    onRenameBoard={handleRenameBoard}
+                    onDuplicateBoard={handleDuplicateBoard}
+                    onDeleteBoard={handleDeleteBoard}
+                    onCommitElements={handleCommitBoardElements}
+                    onPreviewElements={handlePreviewBoardElements}
+                    onUpdateBoardMeta={handleUpdateBoardMeta}
+                    onUndo={handleUndoBoard}
+                    onRedo={handleRedoBoard}
+                    onImportBoardJson={handleImportBoardJson}
+                    onReferenceElementsInChat={handleAttachBoardRefs}
+                    onPointerDragOverChatChange={setPointerDragOverChat}
+                    onSessionCountChange={setBrowserSessionCounts}
+                  />
+
+                  <AgoraMiniChatWidget
+                    channelTitle={activeHeaderTitle || 'Workspace'}
+                    isGroup={Boolean(selectedGroup)}
+                    messages={activeMessages}
+                    loading={chatLoading}
+                    sending={sending}
+                    thinkingModelLabel={thinkingModelLabel}
+                    chatError={chatError}
+                    onDismissError={() => setChatError(null)}
+                    draft={draft}
+                    onDraftChange={(val, caret) => {
+                      setDraft(val);
+                      const detected = detectActiveMentionQuery(val, caret);
+                      setMentionTrigger(detected);
+                      if (detected) {
+                        if (detected.trigger === '#' && mentionTab === 'model') setMentionTab('all');
+                        setMentionPickerOpen(true);
+                      } else {
+                        setMentionPickerOpen(false);
+                      }
+                    }}
+                    onKeyDown={handleKeyDown}
+                    onSend={(e) => void handleSend(e)}
+                    widgetState={miniChatState}
+                    onUpdateWidgetState={handleUpdateMiniChatState}
+                    onExpandToFullChat={() => setViewMode('chat')}
+                    attachedBoardRefs={attachedBoardRefs}
+                    onRemoveBoardRef={(refId) =>
+                      setAttachedBoardRefs((prev) => prev.filter((r) => r.id !== refId))
+                    }
+                    onDropBoardRefs={handleAttachBoardRefs}
+                    onFocusBoardElement={handleFocusBoardElement}
+                    onResolveDroppedIds={handleResolveDroppedIds}
+                    isPointerDragOverComposer={pointerDragOverChat}
+                    selectedModelLabel={selectedModel ? `@${selectedModel.handle}` : null}
+                    onClearModel={() => setSelectedModel(null)}
+                    onOpenModelPicker={() => {
+                      setMentionTab('model');
+                      setMentionPickerOpen((prev) => !prev || mentionTab !== 'model');
+                      setMentionTrigger(null);
+                      miniTextareaRef.current?.focus();
+                    }}
+                    onOpenEntityPicker={() => {
+                      setMentionTab('all');
+                      setMentionPickerOpen((prev) => !prev || mentionTab === 'model');
+                      setMentionTrigger(null);
+                      miniTextareaRef.current?.focus();
+                    }}
+                    selectedEntitiesCount={selectedEntities.length}
+                    replyAnchor={replyAnchor}
+                    onClearReplyAnchor={() => setReplyAnchor(null)}
+                    onAnchorMessage={(m) => {
+                      setReplyAnchor(m as RemoteWorkerMessageItem);
+                      miniTextareaRef.current?.focus();
+                    }}
+                    votingPollKey={votingPollKey}
+                    submittingQuestionnaireKey={submittingQuestionnaireKey}
+                    onVotePoll={(mId, pId, oId) => void handleVotePoll(mId, pId, oId)}
+                    onSubmitQuestionnaire={(mId, qId, ans) => void handleSubmitQuestionnaire(mId, qId, ans)}
+                    onSelectEntityMention={handleSelectEntityFromMessage}
+                    onApplyBoardOps={handleApplyBoardOps}
+                    appliedOpsMessageIds={appliedOpsMessageIds}
+                    textareaRef={miniTextareaRef}
+                    mentionOverlay={
+                      mentionPickerOpen ? (
+                        <div className="absolute bottom-full left-0 right-0 mb-1.5 max-h-60 overflow-y-auto rounded-lg border border-indigo-400/40 bg-slate-950/95 backdrop-blur-md shadow-2xl z-40 divide-y divide-slate-800/70">
+                          {filteredSuggestions.length === 0 ? (
+                            <div className="px-3 py-3 text-[11px] text-slate-400 text-center">No matching models or entities.</div>
+                          ) : (
+                            filteredSuggestions.slice(0, 12).map((item, idx) => (
+                              <button
+                                key={item.key}
+                                type="button"
+                                onMouseDown={(ev) => {
+                                  ev.preventDefault();
+                                  applySuggestion(item);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 text-[11px] flex items-center justify-between gap-2 cursor-pointer ${
+                                  idx === mentionHighlightIdx ? 'bg-indigo-500/20 text-white' : 'text-slate-200 hover:bg-slate-900'
+                                }`}
+                              >
+                                <span className="truncate font-medium">
+                                  {item.type === 'model' ? item.model.displayName : item.entity.title}
+                                </span>
+                                <span className="font-mono text-[10px] text-indigo-300 shrink-0">
+                                  {item.type === 'model' ? `@${item.model.handle}` : item.entity.kind}
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      ) : null
+                    }
+                  />
+                </div>
+              ) : (
               <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
                 <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
               {/* Message Thread */}
@@ -1716,6 +2240,9 @@ export function RemoteMessagingView({
                               onVotePoll={(mId, pId, oId) => void handleVotePoll(mId, pId, oId)}
                               onSubmitQuestionnaire={(mId, qId, ans) => void handleSubmitQuestionnaire(mId, qId, ans)}
                               onSelectEntityMention={handleSelectEntityFromMessage}
+                              onFocusBoardElement={handleFocusBoardElement}
+                              onApplyBoardOps={(payload) => handleApplyBoardOps(payload, msg.id)}
+                              boardOpsApplied={appliedOpsMessageIds.has(msg.id)}
                               isOwnBubble={false}
                             />
                           </div>
@@ -1876,9 +2403,36 @@ export function RemoteMessagingView({
                   </div>
                 )}
 
-                {/* Active Chips: Selected Model, Attached Entities, Reply Anchor */}
-                {(replyAnchor || selectedModel || selectedEntities.length > 0) && (
+                {/* Active Chips: Selected Model, Attached Entities, Board Element Refs, Reply Anchor */}
+                {(replyAnchor || selectedModel || selectedEntities.length > 0 || attachedBoardRefs.length > 0) && (
                   <div className="px-3 pt-2.5 flex flex-wrap items-center gap-1.5">
+                    {attachedBoardRefs.map((ref) => (
+                      <span
+                        key={ref.id}
+                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] bg-sky-500/18 text-sky-100 border border-sky-400/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleFocusBoardElement(ref.elementId, ref.boardId)}
+                          className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          {ref.elementKind === 'browser' ? (
+                            <Globe className="w-3 h-3" />
+                          ) : (
+                            <Box className="w-3 h-3" />
+                          )}
+                          <span className="truncate max-w-[160px]">{ref.title}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAttachedBoardRefs((prev) => prev.filter((r) => r.id !== ref.id))}
+                          className="hover:text-white cursor-pointer"
+                          aria-label={`Remove board reference ${ref.title}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
                     {selectedModel && (
                       <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] bg-indigo-500/20 text-indigo-200 border border-indigo-400/35">
                         <Sparkles className="w-3 h-3 text-indigo-300" />
@@ -2047,7 +2601,7 @@ export function RemoteMessagingView({
                   </div>
                   <button
                     type="submit"
-                    disabled={sending || !draft.trim()}
+                    disabled={sending || (!draft.trim() && attachedBoardRefs.length === 0)}
                     data-testid="remote-messaging-send"
                     className="px-4 py-2 rounded-sm bg-white/90 hover:bg-white text-[#0b1020] font-sans text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0 transition"
                   >
@@ -2057,27 +2611,8 @@ export function RemoteMessagingView({
                 </form>
               </div>
                 </div>
-
-                {browserPaneOpen && (
-                  <aside
-                    data-testid="remote-messaging-browser-pane"
-                    className="w-full lg:w-[46%] lg:min-w-[400px] lg:max-w-[640px] h-[48vh] lg:h-full bg-transparent flex flex-col min-h-0 overflow-hidden shrink-0"
-                  >
-                    <BrowserWorkspaceView
-                      embedded
-                      refreshTick={refreshTick}
-                      scopedWorkerId={selectedWorker ? getWorkerId(selectedWorker) : null}
-                      scopedChannelTitle={activeHeaderTitle}
-                      initialSessionId={initialBrowserSessionId}
-                      initialAutoLive={initialBrowserAutoLive}
-                      initialProviderSessionId={initialBrowserProviderSessionId}
-                      initialStartUrl={initialBrowserStartUrl}
-                      onClosePane={() => setBrowserPaneOpen(false)}
-                      onSessionCountChange={setBrowserSessionCounts}
-                    />
-                  </aside>
-                )}
               </div>
+              )}
             </>
           )}
         </section>

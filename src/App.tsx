@@ -362,7 +362,7 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
         className={
           isFullScreenConstellationTab
             ? 'fixed inset-0 z-0 h-dvh w-screen overflow-hidden'
-            : `relative z-10 ${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 py-5'} max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col bg-transparent`
+            : `relative z-10 ${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden w-full px-0' : 'flex-1 py-5 max-w-[1440px] w-full mx-auto px-4 sm:px-6'} flex flex-col bg-transparent`
         }
       >
         {activeTab === 'master' && (

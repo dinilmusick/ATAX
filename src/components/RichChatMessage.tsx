@@ -1,22 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
+  Box,
   Brain,
   Check,
   CheckSquare,
   ClipboardList,
   Copy,
   Eye,
+  LayoutGrid,
   Loader2,
+  Play,
   Sparkles,
   Square,
   Target,
   Users,
 } from 'lucide-react';
+import type { BoardOpsPayload } from '../types/agoraBoard';
+import { parseBoardOpsFromText } from '../utils/agoraBoard';
 
 export interface MentionedEntityRef {
   id: string;
-  kind: 'agent' | 'atax' | 'brain' | 'vision' | 'goal' | 'storage_volume' | 'capability_workflow' | string;
+  kind: 'agent' | 'atax' | 'brain' | 'vision' | 'goal' | 'storage_volume' | 'capability_workflow' | 'board_element' | string;
   subkind?: string | null;
   handle: string;
   title: string;
@@ -24,6 +29,8 @@ export interface MentionedEntityRef {
   nodeKey?: string | null;
   description?: string;
   tags?: string[];
+  boardId?: string;
+  elementId?: string;
 }
 
 export interface ChatPollVote {
@@ -89,6 +96,10 @@ export interface RichChatMessageProps {
     answers: Record<string, string | string[] | number | boolean>
   ) => void;
   onSelectEntityMention?: (entity: MentionedEntityRef) => void;
+  onFocusBoardElement?: (elementId: string, boardId?: string) => void;
+  onApplyBoardOps?: (payload: BoardOpsPayload) => void;
+  boardOpsApplied?: boolean;
+  compact?: boolean;
   isOwnBubble?: boolean;
 }
 
@@ -969,42 +980,106 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
   onVotePoll,
   onSubmitQuestionnaire,
   onSelectEntityMention,
+  onFocusBoardElement,
+  onApplyBoardOps,
+  boardOpsApplied = false,
+  compact = false,
   isOwnBubble = false,
 }) => {
+  const parsedBoardOps = useMemo(() => parseBoardOpsFromText(body), [body]);
+  const displayBody = parsedBoardOps.payloads.length > 0 ? parsedBoardOps.cleanedText : body;
+
   const effectiveFormat = useMemo(() => {
-    if (contentFormat === 'html' || looksLikeHtmlFragment(body)) return 'html';
+    if (contentFormat === 'html' || looksLikeHtmlFragment(displayBody)) return 'html';
     return 'markdown';
-  }, [body, contentFormat]);
+  }, [displayBody, contentFormat]);
 
   const sanitizedHtml = useMemo(() => {
     if (effectiveFormat !== 'html') return '';
-    return sanitizeHtmlFragment(body);
-  }, [body, effectiveFormat]);
+    return sanitizeHtmlFragment(displayBody);
+  }, [displayBody, effectiveFormat]);
 
   const markdownNodes = useMemo(() => {
     if (effectiveFormat === 'html') return null;
-    return renderMarkdownBlocks(body, isOwnBubble);
-  }, [body, effectiveFormat, isOwnBubble]);
+    return renderMarkdownBlocks(displayBody, isOwnBubble);
+  }, [displayBody, effectiveFormat, isOwnBubble]);
 
   return (
-    <div className="space-y-2.5 text-sm leading-relaxed">
-      {effectiveFormat === 'html' ? (
-        <div
-          className={`${HTML_RENDER_CLASSES} ${
-            isOwnBubble ? 'text-slate-950' : 'text-slate-100'
-          }`}
-          dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
-        />
-      ) : (
-        <div className="space-y-1">{markdownNodes}</div>
+    <div className={compact ? 'space-y-1.5 text-xs leading-relaxed' : 'space-y-2.5 text-sm leading-relaxed'}>
+      {displayBody.trim().length > 0 &&
+        (effectiveFormat === 'html' ? (
+          <div
+            className={`${HTML_RENDER_CLASSES} ${
+              isOwnBubble ? 'text-slate-950' : 'text-slate-100'
+            }`}
+            dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+          />
+        ) : (
+          <div className="space-y-1">{markdownNodes}</div>
+        ))}
+
+      {parsedBoardOps.payloads.length > 0 && (
+        <div className="space-y-2 pt-1">
+          {parsedBoardOps.payloads.map((payload, idx) => (
+            <div
+              key={`${messageId}-ops-${idx}`}
+              className="rounded-lg border border-sky-400/35 bg-sky-500/10 p-2.5 text-xs text-sky-50"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <LayoutGrid className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span className="font-semibold truncate">
+                    {payload.summary || `Board Plan (${payload.ops.length} op${payload.ops.length === 1 ? '' : 's'})`}
+                  </span>
+                </div>
+                {onApplyBoardOps && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyBoardOps(payload)}
+                    className={`shrink-0 inline-flex items-center gap-1 rounded px-2 py-1 text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                      boardOpsApplied
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 hover:bg-emerald-500/30'
+                        : 'bg-sky-400 text-[#07111e] hover:bg-sky-300'
+                    }`}
+                  >
+                    {boardOpsApplied ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        Re-apply
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3" />
+                        Apply
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1 text-[10px] text-sky-200/80">
+                {payload.ops.slice(0, 6).map((op, i) => (
+                  <span key={i} className="rounded bg-black/25 px-1.5 py-0.5 font-mono">
+                    {op.op}
+                    {op.title ? `: ${op.title}` : ''}
+                  </span>
+                ))}
+                {payload.ops.length > 6 && (
+                  <span className="opacity-70">+{payload.ops.length - 6} more</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {Array.isArray(mentionedEntities) && mentionedEntities.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-1">
           {mentionedEntities.map((ent) => {
             const kind = String(ent.kind || '').toLowerCase();
-            const Icon =
-              kind === 'brain'
+            const isBoardEl = kind === 'board_element';
+            const Icon = isBoardEl
+              ? Box
+              : kind === 'brain'
                 ? Brain
                 : kind === 'vision'
                   ? Eye
@@ -1013,30 +1088,40 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
                     : CheckSquare;
             const tone = isOwnBubble
               ? 'bg-slate-950/15 border-slate-900/25 text-slate-950 hover:bg-slate-950/25'
-              : kind === 'brain'
-                ? 'bg-violet-500/15 border-violet-400/35 text-violet-100 hover:bg-violet-500/25'
-                : kind === 'vision'
-                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25'
-                  : kind === 'goal'
-                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100 hover:bg-emerald-500/25'
-                    : 'bg-sky-500/15 border-sky-400/35 text-sky-100 hover:bg-sky-500/25';
+              : isBoardEl
+                ? 'bg-sky-500/18 border-sky-400/40 text-sky-100 hover:bg-sky-500/28'
+                : kind === 'brain'
+                  ? 'bg-violet-500/15 border-violet-400/35 text-violet-100 hover:bg-violet-500/25'
+                  : kind === 'vision'
+                    ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25'
+                    : kind === 'goal'
+                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100 hover:bg-emerald-500/25'
+                      : 'bg-sky-500/15 border-sky-400/35 text-sky-100 hover:bg-sky-500/25';
             return (
               <button
                 key={`${ent.kind}:${ent.id}`}
                 type="button"
-                onClick={() => onSelectEntityMention?.(ent)}
+                onClick={() => {
+                  if (isBoardEl && ent.elementId && onFocusBoardElement) {
+                    onFocusBoardElement(ent.elementId, ent.boardId);
+                  } else {
+                    onSelectEntityMention?.(ent);
+                  }
+                }}
                 title={
-                  ent.description
-                    ? `${ent.title} — ${ent.description} (click to reference in composer)`
-                    : `${ent.kind}: ${ent.title} (click to reference in composer)`
+                  isBoardEl
+                    ? `Focus "${ent.title}" on Collaborate board`
+                    : ent.description
+                      ? `${ent.title} — ${ent.description} (click to reference in composer)`
+                      : `${ent.kind}: ${ent.title} (click to reference in composer)`
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] max-w-full transition cursor-pointer ${tone}`}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[10.5px] max-w-full transition cursor-pointer ${tone}`}
               >
                 <Icon className="w-3 h-3 shrink-0 opacity-85" />
                 <span className="uppercase tracking-wider text-[9px] font-bold opacity-75 shrink-0">
-                  {kind}
+                  {isBoardEl ? 'board' : kind}
                 </span>
-                <span className="font-medium truncate max-w-[200px]">{ent.title}</span>
+                <span className="font-medium truncate max-w-[180px]">{ent.title}</span>
                 {ent.status && (
                   <span className="text-[9px] px-1 py-0.2 rounded bg-black/20 opacity-80 shrink-0">
                     {ent.status}
