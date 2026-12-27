@@ -30,6 +30,14 @@ import {
   isPublicGatewaySubpathAllowed,
   normalizeMessageContentFormat,
 } from '../../shared/atax-remote-contracts.mjs';
+import {
+  buildSharedCoreManifest,
+  evaluateSharedCoreCompatibility,
+  SHARED_CORE_CONTRACT_DIGEST,
+  SHARED_CORE_CONTRACT_VERSION,
+  SHARED_CORE_HEADERS,
+  SHARED_CORE_VERSION,
+} from '../../shared/core/index.mjs';
 
 const encoder = new TextEncoder();
 const MAX_BODY_BYTES = 256 * 1024;
@@ -39,6 +47,9 @@ const safeHeaders = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
+  [SHARED_CORE_HEADERS.VERSION]: SHARED_CORE_VERSION,
+  [SHARED_CORE_HEADERS.CONTRACT]: SHARED_CORE_CONTRACT_VERSION,
+  [SHARED_CORE_HEADERS.CONTRACT_DIGEST]: SHARED_CORE_CONTRACT_DIGEST,
 };
 
 function json(body, status = 200) {
@@ -419,6 +430,25 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
+    // Canonical @atax/shared-core discovery & compatibility endpoints (/api/remote/core/*)
+    // Contains zero secrets; allows Remotes to verify version/digest compatibility before and after pairing.
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/core/manifest') {
+      return json(buildSharedCoreManifest({
+        controlPlaneOrigin: selfOrigin || null,
+      }));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/core/compatibility') {
+      const body = await readJson(req);
+      const result = evaluateSharedCoreCompatibility({
+        clientVersion: body?.clientVersion ?? req.headers.get(SHARED_CORE_HEADERS.CLIENT_VERSION) ?? req.headers.get(SHARED_CORE_HEADERS.VERSION) ?? '',
+        clientContractVersion: body?.clientContractVersion ?? req.headers.get(SHARED_CORE_HEADERS.CONTRACT) ?? undefined,
+        platform: body?.platform ?? req.headers.get(SHARED_CORE_HEADERS.PLATFORM) ?? '',
+      });
+      const status = result.compatible ? 200 : (result.errorEnvelope?.error?.httpStatus || 426);
+      return json(result, status);
+    }
+
     // Public ATAX Remote client download catalog (desktop/CLI on dinilsdesktopapps/apps; mobile APKs/IPAs on dinilsmobileapps/apps)
     if (req.method === 'GET' && url.pathname === '/api/local-workers/downloads') {
       const hasCustomReleasesRepo = Boolean(String(env?.ATAX_REMOTE_RELEASES_REPO || '').trim());
