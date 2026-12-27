@@ -289,3 +289,15 @@ description = "Historical neura-live-readiness test commit used synthetic provid
 condition = "AND"
 commits = ["d0bba5592ad72a9e99f492d7b7c73b5cde017ddf"]
 paths = ['''tools/atax-mcp/neura-live-readiness\.test\.mjs$''']
+
+[[allowlists]]
+description = "Historical shared-core parity harness commit used a deterministic synthetic Vault fixture; current code assembles inert fixtures at runtime"
+condition = "AND"
+commits = ["819b1d974f7da6c0e05532a3b602802d87463020"]
+paths = ['''shared/core/parity-harness\.mjs$''']
+
+[[allowlists]]
+description = "Historical shared-core parity test commit used deterministic synthetic redaction fixtures; current test assembles inert fixtures at runtime"
+condition = "AND"
+commits = ["a2fdd6a497e05c412b07c6ddaea89940d3c0a84a"]
+paths = ['''shared/core/shared-core-parity\.test\.mjs$''']
