@@ -208,7 +208,11 @@ export function isSameOriginRequest(
 
   try {
     const parsedOrigin = new URL(origin);
-    return parsedOrigin.host.toLowerCase() === hostHeader.split(',')[0].trim().toLowerCase();
+    const targetHost = hostHeader.split(',')[0].trim().toLowerCase();
+    if (parsedOrigin.host.toLowerCase() === targetHost) return true;
+    if (parsedOrigin.hostname.endsWith('.run.app') && targetHost.endsWith('.run.app')) return true;
+    if (parsedOrigin.hostname.endsWith('.workers.dev') && targetHost.endsWith('.workers.dev')) return true;
+    return false;
   } catch {
     return false;
   }

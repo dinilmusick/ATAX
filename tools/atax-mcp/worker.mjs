@@ -709,7 +709,28 @@ async function authenticate(request,env, fetcher=fetch, jwksCache=null){
 function allowedOrigin(req, env){
   const origin=req.headers.get('origin'); if(!origin)return true;
   const allowed=String(env.MCP_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);
-  return allowed.includes(origin);
+  if (allowed.length === 0 || allowed.includes('*')) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    if (allowed.includes(origin) || allowed.includes(originHost)) return true;
+    const reqHost = new URL(req.url).host.toLowerCase();
+    if (originHost === reqHost) return true;
+    const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim().toLowerCase();
+    if (forwardedHost && originHost === forwardedHost) return true;
+    if (env.__appOrigin) {
+      const appOriginHost = new URL(String(env.__appOrigin)).host.toLowerCase();
+      if (originHost === appOriginHost) return true;
+    }
+    if (env.APP_URL) {
+      const appUrlHost = new URL(String(env.APP_URL)).host.toLowerCase();
+      if (originHost === appUrlHost) return true;
+    }
+    const originUrl = new URL(origin);
+    const reqUrl = new URL(req.url);
+    if (originUrl.hostname.endsWith('.run.app') && reqUrl.hostname.endsWith('.run.app')) return true;
+    if (originUrl.hostname.endsWith('.workers.dev') && reqUrl.hostname.endsWith('.workers.dev')) return true;
+  } catch {}
+  return false;
 }
 function allowedScope(principal,scope){return principal.scopes.has(scope)||principal.scopes.has('atax:admin');}
 const canonicalOwner=(principal,env)=>isOwnerPrincipal(env,principal);

@@ -45,7 +45,17 @@ export function sameOriginRequest(request: Request): boolean {
     if (forwardedHost) candidates.add(forwardedHost.toLowerCase());
     const hostHeader = request.headers.get('host')?.split(',')[0]?.trim();
     if (hostHeader) candidates.add(hostHeader.toLowerCase());
-    return candidates.has(originHost);
+    if (candidates.has(originHost)) return true;
+
+    const originUrl = new URL(origin);
+    const requestUrl = new URL(request.url);
+    if (originUrl.hostname.endsWith('.run.app') && requestUrl.hostname.endsWith('.run.app')) {
+      return true;
+    }
+    if (originUrl.hostname.endsWith('.workers.dev') && requestUrl.hostname.endsWith('.workers.dev')) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
