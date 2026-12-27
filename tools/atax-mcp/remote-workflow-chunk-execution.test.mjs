@@ -8,7 +8,7 @@ import {
   coalesceRemoteWorkflowChunks,
   classifyNodeComputeDestination,
 } from './distributed-workflow-dispatcher.mjs';
-import { tryExecuteFullRemoteChunk } from './remote-workflow-chunks.mjs';
+import { tryExecuteFullRemoteChunk, mapEndpointToRemoteOp, normalizeRemoteDispatchInputs } from './remote-workflow-chunks.mjs';
 import { createExecutionReceipt } from '../../shared/distributed-workflow-contract.mjs';
 
 const WORKER = 'Monking-MacMini-1-darwin-x64';
@@ -282,4 +282,24 @@ test('coalesces Android and iOS remote worker workflows into typed workflow_chun
     iosDisp.envelope.inputs.value.nodes.map((n) => n.operation),
     ['ios.run_shortcut', 'ios.notify'],
   );
+});
+
+
+test('native desktop app launch endpoint is translated into a remote native_app.launch operation', () => {
+  const node = {
+    id: 'launch_firefox',
+    kind: 'capability_endpoint',
+    capabilityId: 'atax-platform',
+    endpointId: 'atax_compute_remote_native_app_launch',
+    input: {
+      workerId: 'linux-debianhunter',
+      appId: 'firefox-esr',
+      args: ['--kiosk', 'https://www.youtube.com/watch?v=tF1XM_RmHCI'],
+    },
+  };
+  assert.equal(mapEndpointToRemoteOp(node), 'native_app.launch');
+  assert.deepEqual(normalizeRemoteDispatchInputs(node, node.input), {
+    ...node.input,
+    operation: 'native_app.launch',
+  });
 });
