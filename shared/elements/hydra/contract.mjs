@@ -26,7 +26,7 @@ import {
   routeStoragePlacement,
   planStorageDistribution,
   routeStorageOperation,
-} from '../../../tools/atax-mcp/gravity-router.mjs';
+} from '../../gravity-storage-router.mjs';
 
 export {
   GRAVITY_STORAGE_PROFILE_ID,

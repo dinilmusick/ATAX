@@ -1,0 +1,41 @@
+{
+  "name": "@atax/shared-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Canonical shared-core architecture for Main ATAX and all ATAX Remote applications (Android, iOS, macOS, Linux).",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./version": "./version.mjs",
+    "./errors": "./errors.mjs",
+    "./receipts": "./receipts.mjs",
+    "./compatibility": "./compatibility.mjs",
+    "./api-contracts": "./api-contracts.mjs",
+    "./local-mcp": "./local-mcp-contract.mjs",
+    "./parity": "./parity-harness.mjs",
+    "./gravity": "../gravity/index.mjs",
+    "./gravity-policy": "../gravity-policy.mjs",
+    "./gravity-storage": "../gravity-storage-router.mjs",
+    "./indra": "../neura/indra-contract.mjs",
+    "./intelligence-routing": "../neura/intelligence-routing.mjs",
+    "./christos": "../brain-definition.mjs",
+    "./working-brain": "../working-brain-session-contract.mjs",
+    "./neura": "../neura/contract.mjs",
+    "./techne": "../techne-workflow-contract.mjs",
+    "./capabilities": "../stock-capabilities.mjs",
+    "./hydra": "../elements/hydra/contract.mjs",
+    "./terra": "../elements/terra/contract.mjs",
+    "./ferna": "../elements/ferna/contract.mjs",
+    "./agora": "../elements/agora/contract.mjs",
+    "./remote-contracts": "../atax-remote-contracts.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "sideEffects": false
+}
