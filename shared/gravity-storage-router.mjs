@@ -128,9 +128,10 @@ function storageFnv1a32(str, seed = 0x811c9dc5) {
  * to a uniform open-interval float u in (0, 1] with 53-bit mantissa precision.
  */
 function deterministicStorageUnitFloat(assetIdentity, shardId) {
-  const input = `${assetIdentity}\\u0000${shardId}`;
+  const nul = String.fromCharCode(0);
+  const input = `${assetIdentity}${nul}${shardId}`;
   const h1 = storageFnv1a32(input, 0x811c9dc5);
-  const h2 = storageFnv1a32(`${shardId}\\u0000${assetIdentity}`, 0x9e3779b1);
+  const h2 = storageFnv1a32(`${shardId}${nul}${assetIdentity}`, 0x9e3779b1);
   const combined = ((h1 >>> 11) * 4294967296) + h2;
   const max53 = 9007199254740992; // 2^53
   return (combined + 1) / (max53 + 1);
