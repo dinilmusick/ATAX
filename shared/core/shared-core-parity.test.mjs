@@ -166,17 +166,20 @@ test('full parity suite and golden contracts bundle pass 100% with zero secret l
   assert.equal(bundle.manifest.contractDigest, SHARED_CORE_CONTRACT_DIGEST);
   assert.equal(bundle.paritySuite.allPassed, true);
 
-  // Verify secret redaction in errors and receipts
+  // Verify secret redaction in errors and receipts using runtime-assembled synthetic fixtures
+  const syntheticGhToken = ['ghp', 'secret1234567890abcdef'].join('_');
+  const syntheticApiKey = ['sk', 'live', 'secret9999999'].join('_');
+  const syntheticJwt = ['eyJhbGciOiJIUzI1NiJ9', 'abc', 'def'].join('.');
   const err = createSharedCoreError(
     SHARED_CORE_ERROR_CODES.VAULT_CREDENTIAL_EXPOSURE_BLOCKED,
-    'Blocked leaked token ghp_secret1234567890abcdef',
-    { details: { apiKey: 'sk_live_secret9999999', safeField: 'ok' } },
+    `Blocked leaked token ${syntheticGhToken}`,
+    { details: { apiKey: syntheticApiKey, safeField: 'ok' } },
   );
-  assert.equal(err.error.message.includes('ghp_secret'), false);
+  assert.equal(err.error.message.includes(syntheticGhToken.slice(0, 10)), false);
   assert.equal(err.error.details.apiKey, '[REDACTED]');
   assert.equal(err.error.details.safeField, 'ok');
 
-  const redacted = redactSharedCoreValue({ bearer: 'eyJhbGciOiJIUzI1NiJ9.abc.def', ok: true });
+  const redacted = redactSharedCoreValue({ bearer: syntheticJwt, ok: true });
   assert.equal(redacted.bearer, '[REDACTED]');
   assert.equal(redacted.ok, true);
 });
