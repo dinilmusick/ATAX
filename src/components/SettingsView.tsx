@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  CloudSun,
   Download,
   Laptop,
   Moon,
@@ -29,6 +30,16 @@ import { useATAXTheme } from '../theme/ATAXTheme';
 import { Button } from './ui/Button';
 import { IconButton } from './IconButton';
 import { SelectInput, TextInput } from './ui/Surface';
+import {
+  POPULAR_CITIES,
+  loadSelectedCity,
+  saveSelectedCity,
+  loadSavedWeatherUnit,
+  saveWeatherUnit,
+  resolveUserLocation,
+  type LocationCoordinates,
+  type WeatherUnit,
+} from '../utils/weatherService';
 
 interface SettingsViewProps {
   refreshTick?: number;
@@ -130,6 +141,55 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Watch Face & Weather settings
+  const [selectedCity, setSelectedCity] = useState<LocationCoordinates | null>(() => loadSelectedCity());
+  const [weatherUnit, setWeatherUnitState] = useState<WeatherUnit>(() => loadSavedWeatherUnit());
+  const [customCityDraft, setCustomCityDraft] = useState('');
+  const [isCustomCity, setIsCustomCity] = useState(false);
+  const [weatherNotice, setWeatherNotice] = useState<string | null>(null);
+
+  const detectedLocation = useMemo(() => resolveUserLocation(), []);
+
+  const handleCitySelect = (val: string) => {
+    if (val === 'auto') {
+      setIsCustomCity(false);
+      setSelectedCity(null);
+      saveSelectedCity(null);
+      setWeatherNotice(`City set to automatic (${detectedLocation.city}). Watch face refreshed.`);
+      return;
+    }
+    if (val === 'custom') {
+      setIsCustomCity(true);
+      return;
+    }
+    setIsCustomCity(false);
+    const found = POPULAR_CITIES.find((c) => c.city === val);
+    if (found) {
+      setSelectedCity(found);
+      saveSelectedCity(found);
+      setWeatherNotice(`City updated to ${found.city}. Watch face refreshed.`);
+    }
+  };
+
+  const handleApplyCustomCity = () => {
+    const trimmed = customCityDraft.trim();
+    if (!trimmed) return;
+    const loc: LocationCoordinates = {
+      city: trimmed,
+      lat: detectedLocation.lat,
+      lon: detectedLocation.lon,
+    };
+    setSelectedCity(loc);
+    saveSelectedCity(loc);
+    setWeatherNotice(`City updated to ${trimmed}. Watch face refreshed.`);
+  };
+
+  const handleUnitChange = (nextUnit: WeatherUnit) => {
+    setWeatherUnitState(nextUnit);
+    saveWeatherUnit(nextUnit);
+    setWeatherNotice(`Temperature unit set to °${nextUnit}.`);
+  };
 
   const loadStatus = useCallback(async (): Promise<SettingsStatusResponse | null> => {
     setLoadingStatus(true);
@@ -912,6 +972,118 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
 
             <div className="atax-text-mono text-[var(--atax-theme-text-muted)]">
               {availableThemes.length} theme pack(s) available · mode: {mode} · fonts: {theme.fontPack.label}
+            </div>
+          </section>
+
+          <section
+            data-theme-surface="section"
+            data-testid="settings-watchface-weather-section"
+            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+                  <CloudSun className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                  Watch Face &amp; Weather
+                </div>
+                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">City Location &amp; Units</h2>
+                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
+                  Configure the city displayed on the main screensaver watch face and live weather forecast, or let ATAX automatically resolve it from your timezone.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1.5">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Watch Face City</span>
+                <SelectInput
+                  aria-label="Watch face city location"
+                  data-testid="settings-weather-city-select"
+                  value={isCustomCity ? 'custom' : (selectedCity?.city || 'auto')}
+                  onChange={(event) => handleCitySelect(event.target.value)}
+                  className="w-full h-9 atax-text-body"
+                >
+                  <option value="auto">Auto-detect from Timezone ({detectedLocation.city})</option>
+                  <optgroup label="Popular Global Cities">
+                    {POPULAR_CITIES.map((c) => (
+                      <option key={c.city} value={c.city}>
+                        {c.city}{c.country ? ` (${c.country})` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <option value="custom">Custom city…</option>
+                </SelectInput>
+              </label>
+
+              <div className="space-y-1.5">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Temperature Unit</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="tab"
+                    size="md"
+                    active={weatherUnit === 'F'}
+                    aria-pressed={weatherUnit === 'F'}
+                    onClick={() => handleUnitChange('F')}
+                    className={`h-9 atax-text-small ${weatherUnit === 'F' ? '' : 'opacity-80 hover:opacity-100'}`}
+                  >
+                    <span>Fahrenheit (°F)</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="tab"
+                    size="md"
+                    active={weatherUnit === 'C'}
+                    aria-pressed={weatherUnit === 'C'}
+                    onClick={() => handleUnitChange('C')}
+                    className={`h-9 atax-text-small ${weatherUnit === 'C' ? '' : 'opacity-80 hover:opacity-100'}`}
+                  >
+                    <span>Celsius (°C)</span>
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {isCustomCity && (
+              <div className="flex items-center gap-2 pt-1">
+                <TextInput
+                  type="text"
+                  placeholder="Enter city name (e.g. Kyoto, Boston, Zurich)…"
+                  aria-label="Custom city name"
+                  value={customCityDraft}
+                  onChange={(e) => setCustomCityDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleApplyCustomCity();
+                    }
+                  }}
+                  className="flex-1 h-9 atax-text-body"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={handleApplyCustomCity}
+                  disabled={!customCityDraft.trim()}
+                  className="h-9 whitespace-nowrap"
+                >
+                  Save City
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--atax-theme-text-muted)] pt-1">
+              <div className="flex items-center gap-2">
+                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+                <span>Active location: <strong className="text-[var(--atax-theme-node-text)]">{selectedCity ? `${selectedCity.city}${selectedCity.country ? ` (${selectedCity.country})` : ''}` : `Automatic: ${detectedLocation.city} (${detectedLocation.country || 'Local'})`}</strong></span>
+              </div>
+              {weatherNotice && (
+                <span className="text-xs text-emerald-400 flex items-center gap-1 font-sans">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  {weatherNotice}
+                </span>
+              )}
             </div>
           </section>
 

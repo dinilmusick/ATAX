@@ -229,39 +229,42 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
         onReorder={setTileOrder}
         emptyText="No models match the active readiness filter."
         headerActions={
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(['all','ready','unavailable'] as const).map(tab=>(
-              <Button
-                key={tab}
-                variant="tab"
-                size="sm"
-                active={readinessFilter===tab}
-                onClick={()=>setReadinessFilter(tab)}
-                className="backdrop-blur-md bg-[#070d1d]/55"
-              >
-                {tab === 'all' ? `All (${models.length})` : tab === 'ready' ? `Ready (${readyCount})` : `Unavailable (${unavailableCount})`}
-              </Button>
-            ))}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={()=>void runReadinessTest()}
+          <div className="flex flex-wrap items-center gap-3">
+            {(['all','ready','unavailable'] as const).map(tab => {
+              const active = readinessFilter === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setReadinessFilter(tab)}
+                  className={`bg-transparent border-0 border-b px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'border-white/80 text-white font-medium'
+                      : 'border-transparent text-white/55 hover:text-white/90'
+                  }`}
+                >
+                  {tab === 'all' ? `All (${models.length})` : tab === 'ready' ? `Ready (${readyCount})` : `Unavailable (${unavailableCount})`}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => void runReadinessTest()}
               disabled={testingReadiness || refreshing}
-              className="backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] text-white/65 hover:text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <Check className={`w-3.5 h-3.5 ${testingReadiness ? 'animate-pulse' : ''}`} />
               {testingReadiness ? 'Testing…' : 'Test readiness'}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={()=>void refreshCatalog()}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshCatalog()}
               disabled={refreshing || testingReadiness}
-              className="backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] text-white/65 hover:text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               {refreshing ? 'Probing…' : 'Probe'}
-            </Button>
+            </button>
           </div>
         }
         groups={(() => {

@@ -223,31 +223,36 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
   ];
 
   const headerOverlayControls = (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {filterChips.map((chip) => (
-        <Button
-          key={chip.key}
-          variant="tab"
-          size="sm"
-          role="tab"
-          active={catalogFilter === chip.key}
-          aria-selected={catalogFilter === chip.key}
-          onClick={() => setCatalogFilter(chip.key)}
-          className="gap-1 atax-text-mono backdrop-blur-md bg-[#070d1d]/55"
-        >
-          <span>{chip.label}</span>
-          <span className="text-[10px] opacity-80">({chip.count})</span>
-        </Button>
-      ))}
+    <div className="flex flex-wrap items-center gap-3">
+      {filterChips.map((chip) => {
+        const active = catalogFilter === chip.key;
+        return (
+          <button
+            key={chip.key}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setCatalogFilter(chip.key)}
+            className={`inline-flex items-center gap-1 bg-transparent border-0 border-b px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] transition-colors whitespace-nowrap cursor-pointer ${
+              active
+                ? 'border-white/80 text-white font-medium'
+                : 'border-transparent text-white/55 hover:text-white/90'
+            }`}
+          >
+            <span>{chip.label}</span>
+            <span className="text-[10px] opacity-75">({chip.count})</span>
+          </button>
+        );
+      })}
       <div className="relative">
-        <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <TextInput
+        <Search className="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search capabilities..."
           aria-label="Search capabilities"
-          className="h-7 w-48 sm:w-56 bg-[#070d1d]/60 backdrop-blur-md text-xs pl-8 pr-7 border-white/15"
+          className="h-7 w-48 sm:w-56 rounded-sm bg-white/[0.04] border border-white/[0.12] text-xs font-sans text-white/90 placeholder:text-white/40 pl-8 pr-7 backdrop-blur-[3px] focus:outline-none focus:border-white/30"
         />
         {query && (
           <div className="absolute right-0.5 top-1/2 -translate-y-1/2">

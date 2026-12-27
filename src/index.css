@@ -920,5 +920,52 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   }
 }
 
+/* Unified Constellation Shell: consistent theme body font & transparent borderless surfaces */
+[data-atax-ambient-shell="true"] {
+  font-family: var(--atax-theme-font-body);
+}
 
+[data-atax-ambient-shell="true"] h1,
+[data-atax-ambient-shell="true"] h2,
+[data-atax-ambient-shell="true"] h3,
+[data-atax-ambient-shell="true"] h4,
+[data-atax-ambient-shell="true"] .font-display,
+[data-atax-ambient-shell="true"] .atax-text-h1,
+[data-atax-ambient-shell="true"] .atax-text-h2,
+[data-atax-ambient-shell="true"] .atax-text-h3,
+[data-atax-ambient-shell="true"] .atax-text-label,
+[data-atax-ambient-shell="true"] .atax-text-node-title {
+  font-family: var(--atax-theme-font-body);
+}
 
+[data-atax-ambient-shell="true"] header {
+  background: transparent !important;
+  background-image: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Flatten opaque outer panel/section boxes across module views so the starry backdrop flows through */
+[data-atax-ambient-shell="true"] main :is(section, aside, article, .rounded-sm, .rounded-md, .rounded-lg, .rounded-xl):not([role="dialog"]):not([data-node-shape]):not([data-master-note]):not(input):not(textarea):not(select):not(button) {
+  box-shadow: none;
+}
+
+[data-atax-ambient-shell="true"] main :is(
+  [class*="bg-[var(--atax-theme-canvas)]"],
+  [class*="bg-[var(--atax-theme-canvas-panel)]"],
+  [class*="bg-[var(--atax-theme-canvas-panel-strong)]"],
+  [class*="bg-[#140D0B]"],
+  [class*="bg-[#1A110E]"],
+  [class*="bg-[#241814]"],
+  [class*="bg-[#16121E]"],
+  [class*="bg-[#0D0A12]"],
+  [class*="bg-[#0B0D14]"]
+):not([role="dialog"]):not([data-node-shape]):not(input):not(textarea):not(select):not(button):not([role="tooltip"]) {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+[data-atax-ambient-shell="true"] main :is(section, aside, article, div):not([role="dialog"]):not([data-node-shape]):not([data-master-note]):not(.react-flow__node):not(input):not(textarea):not(select):not(button):not([role="tooltip"])[class*="border-[var(--atax-theme-node-border)]"],
+[data-atax-ambient-shell="true"] main :is(section, aside, article, div):not([role="dialog"]):not([data-node-shape]):not([data-master-note]):not(.react-flow__node):not(input):not(textarea):not(select):not(button):not([role="tooltip"])[class*="border-white/"] {
+  border-color: transparent !important;
+}

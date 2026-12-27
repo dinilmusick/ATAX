@@ -774,46 +774,42 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
         headerActions={
           <div
             data-testid="working-brains-collection"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex flex-wrap items-center gap-3"
           >
-            <Button
-              variant="secondary"
-              size="sm"
+            <button
+              type="button"
               disabled={workingBrainsLoading || wbBusy}
               onClick={() => void loadBrains()}
-              className="gap-1.5 font-mono text-[11px] uppercase whitespace-nowrap backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] text-white/65 hover:text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${workingBrainsLoading ? 'animate-spin' : ''}`} />
               {workingBrainsLoading ? 'Refreshing…' : 'Refresh'}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
+            </button>
+            <button
+              type="button"
               onClick={() => setShowHistory((v) => !v)}
-              className="gap-1.5 font-mono text-[11px] uppercase whitespace-nowrap backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] text-white/65 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               <History className="w-3.5 h-3.5" />
               30d History ({history.length})
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setIsCreatingWorking((v) => !v);
                 setError(null);
               }}
-              className="gap-1.5 font-mono text-[11px] uppercase whitespace-nowrap backdrop-blur-md bg-[#070d1d]/55 border-white/15"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] uppercase tracking-[0.08em] text-white/65 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               New Working Brain
-            </Button>
-            <Button
-              variant="accent"
-              size="sm"
+            </button>
+            <button
+              type="button"
               onClick={() => setIsCreating((v) => !v)}
-              className="gap-1.5 font-mono text-[11px] uppercase whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 bg-transparent border-0 px-1 py-1 font-sans text-[11px] font-medium uppercase tracking-[0.08em] text-white/90 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               New Brain
-            </Button>
+            </button>
           </div>
         }
         onReorder={(reorderedIds) => {

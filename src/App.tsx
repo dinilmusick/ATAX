@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Brain,
   Droplets,
@@ -30,6 +30,8 @@ import { AppAuthGate } from './components/AppAuthGate';
 import { HydraView } from './components/elements/hydra/HydraView';
 import { FernaView } from './components/elements/ferna/FernaView';
 import { TerraView } from './components/elements/terra/TerraView';
+import { MasterServiceView } from './components/MasterServiceView';
+import { StarrySkyBackdrop } from './components/StarrySkyBackdrop';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const MODULE_ICONS: Record<AtaxModuleId, React.ComponentType<{ className?: string }>> = {
@@ -61,6 +63,7 @@ function HayateCrest() {
 }
 
 const VALID_TABS: readonly ActiveTab[] = [
+  'master',
   'brains',
   'hydra',
   'ferna',
@@ -76,7 +79,7 @@ const VALID_TABS: readonly ActiveTab[] = [
 function readInitialUrlDeepLink() {
   if (typeof window === 'undefined') {
     return {
-      tab: 'brains' as ActiveTab | 'local',
+      tab: 'master' as ActiveTab | 'local',
       session: null,
       autolive: null as 'view' | 'interact' | null,
       providerSessionId: null,
@@ -107,7 +110,7 @@ function readInitialUrlDeepLink() {
         ? 'messages'
         : isRemote
           ? 'messages'
-          : 'brains';
+          : 'master';
   return {
     tab,
     session: session || null,
@@ -126,6 +129,7 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
   const [activeTab, setActiveTab] = useState<ActiveTab | 'local'>(deepLink.tab);
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [showMasterNav, setShowMasterNav] = useState(false);
 
   const activeModule = useMemo(() => getAtaxModuleForTab(activeTab), [activeTab]);
 
@@ -138,57 +142,94 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
     setIsRefreshing(loading);
   }, []);
 
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    height: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const isFullScreenConstellationTab =
-    activeTab === 'brains' || activeTab === 'intelligence' || activeTab === 'skills';
+    activeTab === 'master' ||
+    activeTab === 'brains' ||
+    activeTab === 'intelligence' ||
+    activeTab === 'skills';
   const hasModuleSubNav = Boolean(activeModule && activeModule.subViews.length > 1);
   const overlayTopOffsetPx = hasModuleSubNav ? 114 : 74;
+  const navToolbarVisible = activeTab !== 'master' || showMasterNav;
 
   return (
     <div
+      data-atax-ambient-shell="true"
       className={`${
         activeTab === 'messages' || isFullScreenConstellationTab
           ? 'h-dvh min-h-0 overflow-hidden'
           : 'min-h-screen'
-      } bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col`}
+      } relative bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col font-sans`}
     >
-      {/* Top Bar: Wordmark — 6 Canonical ATAX 3.0 Modules — Actions */}
+      {/* Shared seamless constellations backdrop for all non-constellation tabs */}
+      {!isFullScreenConstellationTab && (
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+          <StarrySkyBackdrop
+            width={viewportSize.width}
+            height={viewportSize.height}
+            dimOpacity={0.22}
+            seedId="app-ambient-sky"
+          />
+        </div>
+      )}
+
+      {/* Top Bar: Floating transparent Wordmark — Modules — Actions */}
       <header
         data-constellation-overlay={isFullScreenConstellationTab ? 'true' : undefined}
         className={
           isFullScreenConstellationTab
-            ? 'fixed inset-x-0 top-0 z-40 shrink-0 pointer-events-none bg-gradient-to-b from-[#040712]/80 via-[#040712]/36 to-transparent border-b border-transparent'
-            : 'shrink-0 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] sticky top-0 z-40'
+            ? 'fixed inset-x-0 top-0 z-40 shrink-0 pointer-events-none border-b border-transparent bg-transparent transition-opacity duration-300'
+            : 'sticky top-0 z-40 shrink-0 border-b border-transparent bg-transparent'
         }
-        style={isFullScreenConstellationTab ? { backgroundImage: 'none' } : undefined}
+        style={{ backgroundImage: 'none' }}
       >
         <div
           className={`${
             isFullScreenConstellationTab ? 'w-full' : 'max-w-[1440px] mx-auto'
           } px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6`}
         >
-          <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 shrink-0">
+          <button
+            type="button"
+            data-testid="module-nav-master"
+            aria-label={activeTab === 'master' ? 'Toggle navigation toolbar' : 'Return to clock screen'}
+            aria-expanded={activeTab === 'master' ? showMasterNav : undefined}
+            title={activeTab === 'master' ? (showMasterNav ? 'Hide navigation tabs' : 'Show navigation tabs') : 'Return to clock face'}
+            onClick={() => {
+              if (activeTab === 'master') {
+                setShowMasterNav((v) => !v);
+              } else {
+                setActiveTab('master');
+                setShowMasterNav(false);
+              }
+            }}
+            className="pointer-events-auto flex items-center gap-2 sm:gap-3 shrink-0 px-1.5 py-1 transition-opacity cursor-pointer hover:opacity-100 opacity-85"
+          >
             <HayateCrest />
             <span
-              className="font-display text-base sm:text-lg font-bold tracking-[0.14em] uppercase text-[var(--atax-theme-node-text)] whitespace-nowrap hidden sm:inline"
-              style={
-                isFullScreenConstellationTab
-                  ? { textShadow: '0 2px 12px rgba(0,0,0,0.85)' }
-                  : undefined
-              }
+              className="font-sans text-sm sm:text-base font-semibold tracking-[0.18em] uppercase text-[var(--atax-theme-node-text)] whitespace-nowrap hidden sm:inline"
             >
               ATAX
             </span>
-          </div>
+          </button>
 
-          <nav
-            aria-label="ATAX 3.0 Modules"
-            data-testid="atax-module-nav"
-            className={`pointer-events-auto flex items-center gap-1 sm:gap-1.5 overflow-x-auto ${
-              isFullScreenConstellationTab
-                ? 'rounded-md border border-white/15 bg-[#070d1d]/55 px-1.5 py-1 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.38)]'
-                : ''
-            }`}
-          >
+          {navToolbarVisible && (
+            <nav
+              aria-label="ATAX 3.0 Modules"
+              data-testid="atax-module-nav"
+              className="pointer-events-auto flex items-center gap-1 sm:gap-2.5 overflow-x-auto bg-transparent"
+            >
             {ATAX_FRONTEND_MODULES.map((mod) => {
               const Icon = MODULE_ICONS[mod.id];
               const isSelected = activeModule?.id === mod.id;
@@ -200,89 +241,84 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
                   aria-current={isSelected ? 'page' : undefined}
                   title={`${mod.name} — ${mod.tagline}`}
                   onClick={() => setActiveTab(mod.defaultTab)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xs border text-xs font-mono uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 border-b text-[11px] font-sans uppercase tracking-[0.09em] transition-colors cursor-pointer shrink-0 bg-transparent ${
                     isSelected
-                      ? 'bg-[var(--atax-theme-accent)]/20 border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] font-semibold'
-                      : isFullScreenConstellationTab
-                        ? 'border-transparent text-slate-200/80 hover:text-white hover:bg-white/10'
-                        : 'border-transparent text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:border-[var(--atax-theme-node-border)]'
+                      ? 'border-[var(--atax-theme-accent)] text-white font-semibold'
+                      : 'border-transparent text-white/60 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
                   <span className="hidden md:inline">{mod.name}</span>
                 </button>
               );
             })}
             {(deepLink.isRemote || deepLink.localUiUrl) && (
-              <IconButton
+              <button
                 key="local"
-                label={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
-                active={activeTab === 'local'}
-                variant="accent"
+                type="button"
+                aria-label={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
+                title={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
                 onClick={() => setActiveTab('local')}
+                className={`inline-flex h-7 w-7 items-center justify-center bg-transparent transition-colors cursor-pointer shrink-0 ${
+                  activeTab === 'local' ? 'text-[var(--atax-theme-accent)]' : 'text-white/60 hover:text-white'
+                }`}
               >
                 <Monitor className="w-4 h-4" />
-              </IconButton>
+              </button>
             )}
-            <IconButton
+            <button
               key="settings"
-              label="Settings & Accounts"
-              active={activeTab === 'settings'}
-              variant="accent"
+              type="button"
+              aria-label="Settings & Accounts"
+              title="Settings & Accounts"
               onClick={() => setActiveTab('settings')}
+              className={`inline-flex h-7 w-7 items-center justify-center bg-transparent transition-colors cursor-pointer shrink-0 ${
+                activeTab === 'settings' ? 'text-[var(--atax-theme-accent)]' : 'text-white/60 hover:text-white'
+              }`}
             >
               <Settings className="w-4 h-4" />
-            </IconButton>
-          </nav>
+            </button>
+            </nav>
+          )}
 
-          <div
-            className={`pointer-events-auto flex items-center gap-2 shrink-0 ${
-              isFullScreenConstellationTab
-                ? 'rounded-md border border-white/15 bg-[#070d1d]/50 p-1 backdrop-blur-md'
-                : ''
-            }`}
-          >
-            <IconButton
-              label="Refresh Substrate"
-              tooltipSide="left"
-              onClick={handleRefresh}
-            >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[var(--atax-theme-accent)]' : ''}`} />
-            </IconButton>
-            <IconButton
-              label="Sign Out"
-              tooltipSide="left"
-              onClick={() => void onLogout()}
-            >
-              <LogOut className="w-4 h-4" />
-            </IconButton>
-          </div>
+          {navToolbarVisible && (
+            <div className="pointer-events-auto flex items-center gap-1 shrink-0 bg-transparent">
+              <IconButton
+                label="Refresh Substrate"
+                tooltipSide="left"
+                themeSurface={false}
+                className="bg-transparent border-transparent text-white/60 hover:text-white hover:bg-transparent shadow-none"
+                onClick={handleRefresh}
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[var(--atax-theme-accent)]' : ''}`} />
+              </IconButton>
+              <IconButton
+                label="Sign Out"
+                tooltipSide="left"
+                themeSurface={false}
+                className="bg-transparent border-transparent text-white/60 hover:text-white hover:bg-transparent shadow-none"
+                onClick={() => void onLogout()}
+              >
+                <LogOut className="w-4 h-4" />
+              </IconButton>
+            </div>
+          )}
         </div>
 
-        {/* Module Sub-View Switcher (shown when a module owns multiple views, e.g. Techne, Neura, Terra) */}
+        {/* Module Sub-View Switcher (floating transparent text) */}
         {activeModule && activeModule.subViews.length > 1 && (
           <div
             data-testid={`module-subnav-${activeModule.id}`}
-            className={
-              isFullScreenConstellationTab
-                ? 'pointer-events-none bg-transparent'
-                : 'border-t border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas)]/70'
-            }
+            className="pointer-events-none bg-transparent"
           >
             <div
               className={`${
                 isFullScreenConstellationTab ? 'w-full' : 'max-w-[1440px] mx-auto'
               } px-3 sm:px-6 h-10 flex items-center justify-between gap-4`}
             >
-              <div
-                className={`pointer-events-auto flex items-center gap-2 text-[11px] font-mono ${
-                  isFullScreenConstellationTab
-                    ? 'rounded-md border border-white/12 bg-[#070d1d]/48 px-2.5 py-1 text-slate-200/85 backdrop-blur-md'
-                    : 'text-[var(--atax-theme-text-muted)]'
-                }`}
-              >
+              <div className="pointer-events-auto flex items-center gap-2 text-[11px] font-sans text-white/60">
                 <span
-                  className="font-semibold uppercase tracking-wider"
+                  className="font-semibold uppercase tracking-[0.09em]"
                   style={{ color: activeModule.accentColor }}
                 >
                   {activeModule.name}
@@ -290,11 +326,7 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
                 <span className="hidden sm:inline">· {activeModule.tagline}</span>
               </div>
               <div
-                className={`pointer-events-auto flex items-center gap-1 ${
-                  isFullScreenConstellationTab
-                    ? 'rounded-md border border-white/12 bg-[#070d1d]/48 p-1 backdrop-blur-md'
-                    : ''
-                }`}
+                className="pointer-events-auto flex items-center gap-2 bg-transparent"
                 role="tablist"
                 aria-label={`${activeModule.name} views`}
               >
@@ -309,12 +341,10 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
                       data-testid={`subnav-${sv.tab}`}
                       title={sv.description}
                       onClick={() => setActiveTab(sv.tab)}
-                      className={`px-2.5 py-1 rounded-xs text-[11px] font-mono uppercase tracking-wider transition-colors cursor-pointer ${
+                      className={`px-2 py-1 text-[11px] font-sans uppercase tracking-[0.08em] border-b bg-transparent transition-colors cursor-pointer ${
                         isSubActive
-                          ? 'bg-[var(--atax-theme-canvas-panel-strong)]/90 text-[var(--atax-theme-node-text)] border border-[var(--atax-theme-accent)]'
-                          : isFullScreenConstellationTab
-                            ? 'text-slate-200/80 hover:text-white border border-transparent hover:bg-white/10'
-                            : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] border border-transparent'
+                          ? 'text-white font-semibold border-[var(--atax-theme-accent)]'
+                          : 'text-white/55 hover:text-white border-transparent'
                       }`}
                     >
                       {sv.label}
@@ -332,9 +362,16 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
         className={
           isFullScreenConstellationTab
             ? 'fixed inset-0 z-0 h-dvh w-screen overflow-hidden'
-            : `${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 py-5'} max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col`
+            : `relative z-10 ${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 py-5'} max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col bg-transparent`
         }
       >
+        {activeTab === 'master' && (
+          <MasterServiceView
+            refreshTick={refreshTick}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+            onNavigateTab={setActiveTab}
+          />
+        )}
         {activeTab === 'brains' && (
           <BrainsView
             refreshTick={refreshTick}

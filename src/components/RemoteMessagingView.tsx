@@ -1145,25 +1145,25 @@ export function RemoteMessagingView({
       : '';
 
   return (
-    <div data-testid="remote-messaging-root" className="h-full min-h-0 w-full flex flex-col bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] overflow-hidden">
+    <div data-testid="remote-messaging-root" className="h-full min-h-0 w-full flex flex-col bg-transparent text-white/90 overflow-hidden">
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Slack-Style Sidebar: Group Channels + Direct Messages */}
+        {/* Left Sidebar: Group Channels + Direct Messages */}
         <aside
           className={`${
             mobileShowChat ? 'hidden md:flex' : 'flex'
-          } w-full md:w-80 lg:w-96 shrink-0 min-h-0 overflow-hidden flex-col border-r border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]`}
+          } w-full md:w-80 lg:w-96 shrink-0 min-h-0 overflow-hidden flex-col bg-transparent`}
         >
           {/* Sidebar Header */}
-          <div className="p-3.5 shrink-0 border-b border-[var(--atax-theme-node-border)] space-y-2.5">
+          <div className="p-3.5 shrink-0 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <MessageSquare className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
-                <h1 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] truncate">
+                <MessageSquare className="w-4 h-4 text-white/75 shrink-0" />
+                <h1 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/95 truncate">
                   ATAX Messaging
                 </h1>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]/75">
+                <span className="text-[11px] font-sans px-1.5 py-0.5 text-white/55">
                   {onlineCount}/{workers.length} online
                 </span>
                 <button
@@ -1174,7 +1174,7 @@ export function RemoteMessagingView({
                     void loadMentionsCatalog();
                   }}
                   title="Refresh channels, remotes & mentions catalog"
-                  className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer"
+                  className="p-1.5 rounded-sm text-white/60 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${workersLoading || groupsLoading ? 'animate-spin' : ''}`} />
                 </button>
@@ -1183,23 +1183,23 @@ export function RemoteMessagingView({
 
             {/* Search Input */}
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text)]/50 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search channels or remotes…"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-xs text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-white/[0.04] border border-white/[0.10] rounded-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:border-white/30 backdrop-blur-[3px]"
               />
             </div>
 
             {/* Readiness Strip */}
-            <div className="flex items-center justify-between text-[10px] font-mono text-[var(--atax-theme-text)]/65">
+            <div className="flex items-center justify-between text-[11px] font-sans text-white/55">
               <span className="inline-flex items-center gap-1 truncate">
-                <Sparkles className="w-3 h-3 text-indigo-400 shrink-0" />
+                <Sparkles className="w-3 h-3 text-indigo-300/80 shrink-0" />
                 <span>
-                  <span className="text-indigo-300">@model</span> · <span className="text-violet-300">@brain</span> ·{' '}
-                  <span className="text-amber-300">#vision</span>
+                  <span className="text-indigo-300/90">@model</span> · <span className="text-violet-300/90">@brain</span> ·{' '}
+                  <span className="text-sky-300/90">#vision</span>
                 </span>
               </span>
               <span className="shrink-0">
@@ -1212,7 +1212,7 @@ export function RemoteMessagingView({
           <div data-testid="remote-messaging-contact-list" className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
             {/* Group Chats Section */}
             <div className="px-3.5 pt-3 pb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text)]/60 font-semibold flex items-center gap-1.5">
+              <span className="text-[10px] font-sans uppercase tracking-wider text-white/50 font-semibold flex items-center gap-1.5">
                 <Users className="w-3 h-3" />
                 Group Channels ({filteredGroups.length})
               </span>
@@ -1223,7 +1223,7 @@ export function RemoteMessagingView({
                   setCreateGroupOpen(true);
                 }}
                 data-testid="remote-messaging-new-group-btn"
-                className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-accent)]/15 transition cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-sans px-2 py-0.5 rounded-sm text-white/70 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
                 New Group
@@ -1231,11 +1231,11 @@ export function RemoteMessagingView({
             </div>
 
             {filteredGroups.length === 0 ? (
-              <div className="px-3.5 pb-3 text-[11px] text-[var(--atax-theme-text)]/50">
+              <div className="px-3.5 pb-3 text-[11px] text-white/45">
                 Create a group channel to add multiple ATAX Remotes, MCP agents, and AI models in one room.
               </div>
             ) : (
-              <div className="divide-y divide-[var(--atax-theme-node-border)]/40 border-b border-[var(--atax-theme-node-border)]/60">
+              <div className="space-y-0.5 px-1.5">
                 {filteredGroups.map((group) => {
                   const isSelected = group.groupId === selectedChannelId;
                   const msgs = messagesByChannel[group.groupId] || [];
@@ -1251,31 +1251,31 @@ export function RemoteMessagingView({
                       type="button"
                       onClick={() => handleSelectChannel(group.groupId)}
                       data-testid={`remote-chat-group-${group.groupId}`}
-                      className={`w-full text-left px-3.5 py-2.5 flex items-center gap-3 transition-colors cursor-pointer ${
+                      className={`w-full text-left px-2.5 py-2 rounded-md flex items-center gap-3 transition-colors cursor-pointer ${
                         isSelected
-                          ? 'bg-[var(--atax-theme-accent)]/15 border-l-2 border-l-[var(--atax-theme-accent)]'
-                          : 'hover:bg-[var(--atax-theme-canvas)]/60 border-l-2 border-l-transparent'
+                          ? 'bg-white/[0.09] text-white'
+                          : 'hover:bg-white/[0.04] text-white/80'
                       }`}
                     >
-                      <div className="w-9 h-9 rounded-lg bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-indigo-300 shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-indigo-400/[0.12] flex items-center justify-center text-indigo-200 shrink-0">
                         <Hash className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+                          <span className="text-xs font-medium text-white/95 truncate">
                             {group.name}
                           </span>
-                          <span className="text-[10px] font-mono text-[var(--atax-theme-text)]/55 shrink-0">
+                          <span className="text-[10px] font-sans text-white/45 shrink-0">
                             {formatSidebarTime(lastMsg?.createdAt || group.updatedAt)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <p className="text-[11px] text-[var(--atax-theme-text)]/70 truncate">{preview}</p>
+                          <p className="text-[11px] text-white/55 truncate">{preview}</p>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[9.5px] font-mono px-1.5 py-0.2 rounded bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]/65">
+                            <span className="text-[10px] font-sans text-white/50">
                               {group.memberWorkerIds.length}
                             </span>
-                            {hasUnread && <span className="w-2 h-2 rounded-full bg-[var(--atax-theme-accent)]" />}
+                            {hasUnread && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
                           </div>
                         </div>
                       </div>
@@ -1287,13 +1287,13 @@ export function RemoteMessagingView({
 
             {/* Direct Messages Section */}
             <div className="px-3.5 pt-3 pb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text)]/60 font-semibold">
+              <span className="text-[10px] font-sans uppercase tracking-wider text-white/50 font-semibold">
                 Direct Messages ({sortedFilteredWorkers.length})
               </span>
             </div>
 
             {workersError && (
-              <div className="p-3 m-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs">
+              <div className="p-2.5 m-3 text-xs font-sans text-rose-200/90 bg-rose-500/[0.08] rounded-sm">
                 {workersError}
               </div>
             )}
@@ -1316,7 +1316,7 @@ export function RemoteMessagingView({
               </div>
             )}
 
-            <div className="divide-y divide-[var(--atax-theme-node-border)]/40">
+            <div className="space-y-0.5 px-1.5 pb-4">
               {sortedFilteredWorkers.map((worker) => {
                 const id = getWorkerId(worker);
                 const isSelected = id === selectedChannelId;
@@ -1336,35 +1336,35 @@ export function RemoteMessagingView({
                     type="button"
                     onClick={() => handleSelectChannel(id)}
                     data-testid={`remote-chat-worker-${id}`}
-                    className={`w-full text-left px-3.5 py-2.5 flex items-center gap-3 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-2.5 py-2 rounded-md flex items-center gap-3 transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[var(--atax-theme-accent)]/15 border-l-2 border-l-[var(--atax-theme-accent)]'
-                        : 'hover:bg-[var(--atax-theme-canvas)]/60 border-l-2 border-l-transparent'
+                        ? 'bg-white/[0.09] text-white'
+                        : 'hover:bg-white/[0.04] text-white/80'
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] flex items-center justify-center text-[var(--atax-theme-node-text)]">
+                      <div className="w-9 h-9 rounded-full bg-white/[0.05] flex items-center justify-center text-white/85">
                         <WorkerPlatformIcon platform={worker.platform} className="w-4 h-4" />
                       </div>
                       <span
-                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--atax-theme-canvas-panel)] ${
-                          worker.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#0b1020] ${
+                          worker.online ? 'bg-emerald-400' : 'bg-white/30'
                         }`}
                       />
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+                        <span className="text-xs font-medium text-white/95 truncate">
                           {displayName}
                         </span>
-                        <span className="text-[10px] font-mono text-[var(--atax-theme-text)]/55 shrink-0">
+                        <span className="text-[10px] font-sans text-white/45 shrink-0">
                           {formatSidebarTime(lastMsg?.createdAt)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p className="text-[11px] text-[var(--atax-theme-text)]/70 truncate">{preview}</p>
-                        {hasUnread && <span className="w-2 h-2 rounded-full bg-[var(--atax-theme-accent)] shrink-0" />}
+                        <p className="text-[11px] text-white/55 truncate">{preview}</p>
+                        {hasUnread && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />}
                       </div>
                     </div>
                   </button>
@@ -1378,48 +1378,48 @@ export function RemoteMessagingView({
         <section
           className={`${
             mobileShowChat ? 'flex' : 'hidden md:flex'
-          } flex-1 min-w-0 min-h-0 h-full overflow-hidden flex-col bg-[var(--atax-theme-canvas)] relative`}
+          } flex-1 min-w-0 min-h-0 h-full overflow-hidden flex-col bg-transparent relative`}
         >
           {!selectedGroup && !selectedWorker ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="w-12 h-12 rounded-full border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] flex items-center justify-center mb-3 text-[var(--atax-theme-accent)]">
+              <div className="w-12 h-12 rounded-full bg-white/[0.05] flex items-center justify-center mb-3 text-white/75">
                 <MessageSquare className="w-5 h-5" />
               </div>
-              <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
+              <h2 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/90">
                 Select a Channel or Remote
               </h2>
-              <p className="text-xs text-[var(--atax-theme-text)]/65 mt-1 max-w-md">
-                Create a Slack-style group channel with your ATAX Remotes or pick a direct thread. Type{' '}
-                <span className="font-mono text-indigo-300">@</span> to summon AI models or Brains, and{' '}
-                <span className="font-mono text-amber-300">#</span> to reference Visions, Goals, and Tasks.
+              <p className="text-xs text-white/55 mt-1 max-w-md">
+                Create a group channel with your ATAX Remotes or pick a direct thread. Type{' '}
+                <span className="font-sans text-indigo-300">@</span> to summon AI models or Brains, and{' '}
+                <span className="font-sans text-sky-300">#</span> to reference Visions, Goals, and Tasks.
               </p>
             </div>
           ) : (
             <>
               {/* Chat Header */}
-              <div className="px-4 py-3 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] flex items-center justify-between gap-3 shrink-0">
+              <div className="px-4 py-3 bg-transparent flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
                     onClick={() => setMobileShowChat(false)}
-                    className="md:hidden p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] cursor-pointer"
+                    className="md:hidden p-1.5 rounded-sm text-white/70 hover:text-white hover:bg-white/[0.06] cursor-pointer"
                     aria-label="Back to channels list"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
 
                   {selectedGroup ? (
-                    <div className="w-9 h-9 rounded-lg bg-indigo-500/15 border border-indigo-400/35 flex items-center justify-center text-indigo-300 shrink-0">
+                    <div className="w-9 h-9 rounded-full bg-indigo-400/[0.12] flex items-center justify-center text-indigo-200 shrink-0">
                       <Hash className="w-4 h-4" />
                     </div>
                   ) : (
                     <div className="relative shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] flex items-center justify-center text-[var(--atax-theme-node-text)]">
+                      <div className="w-9 h-9 rounded-full bg-white/[0.05] flex items-center justify-center text-white/85">
                         <WorkerPlatformIcon platform={selectedWorker?.platform} className="w-4 h-4" />
                       </div>
                       <span
-                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--atax-theme-canvas-panel)] ${
-                          selectedWorker?.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#0b1020] ${
+                          selectedWorker?.online ? 'bg-emerald-400' : 'bg-white/30'
                         }`}
                       />
                     </div>
@@ -1427,11 +1427,11 @@ export function RemoteMessagingView({
 
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-sm font-semibold text-[var(--atax-theme-node-text)] truncate">
+                      <h2 className="text-sm font-semibold text-white/95 truncate">
                         {activeHeaderTitle}
                       </h2>
                       {selectedGroup ? (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-xs border border-indigo-400/35 bg-indigo-500/10 text-indigo-300">
+                        <span className="text-[10px] font-sans px-1.5 py-0.5 rounded-sm bg-indigo-400/[0.12] text-indigo-200">
                           {selectedGroup.memberWorkerIds.length} remote{selectedGroup.memberWorkerIds.length === 1 ? '' : 's'}
                         </span>
                       ) : selectedWorker ? (() => {
@@ -1444,14 +1444,14 @@ export function RemoteMessagingView({
                         return (
                           <span
                             data-testid="remote-worker-lifecycle-badge"
-                            className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border ${uiState.badgeClass}`}
+                            className={`text-[10px] font-sans uppercase px-1.5 py-0.5 rounded-sm ${uiState.badgeClass}`}
                           >
                             {uiState.label}
                           </span>
                         );
                       })() : null}
                     </div>
-                    <p className="text-[11px] font-mono text-[var(--atax-theme-text)]/60 truncate">
+                    <p className="text-[11px] font-sans text-white/50 truncate">
                       {selectedGroup
                         ? selectedGroup.topic ||
                           `Members: ${selectedGroup.memberWorkerIds.map((id) => workerNameById.get(id) || id).join(', ') || 'None'}`
@@ -1469,7 +1469,7 @@ export function RemoteMessagingView({
                         setEditGroupMembers([...selectedGroup.memberWorkerIds]);
                         setManageGroupOpen((prev) => !prev);
                       }}
-                      className="px-2.5 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-xs font-mono text-[var(--atax-theme-text)] hover:border-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-sm text-xs font-sans text-white/75 hover:text-white hover:bg-white/[0.06] inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <Users className="w-3.5 h-3.5" />
                       Members
@@ -1480,20 +1480,20 @@ export function RemoteMessagingView({
                     data-testid="remote-messaging-browser-toggle"
                     onClick={() => setBrowserPaneOpen((prev) => !prev)}
                     title={browserPaneOpen ? 'Hide browser session pane' : 'Open browser session pane in this conversation'}
-                    className={`px-2.5 py-1.5 rounded-xs border text-xs font-mono inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-sm text-xs font-sans inline-flex items-center gap-1.5 transition cursor-pointer ${
                       browserPaneOpen
-                        ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]'
-                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-accent)]'
+                        ? 'bg-white/[0.12] text-white'
+                        : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <Globe className="w-3.5 h-3.5" />
                     <span>Browser</span>
                     {browserSessionCounts.matchingWorker > 0 ? (
-                      <span className="px-1 py-0.2 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]">
+                      <span className="px-1 py-0.2 rounded-sm bg-emerald-400/15 text-emerald-200 text-[10px]">
                         {browserSessionCounts.matchingWorker}
                       </span>
                     ) : browserSessionCounts.total > 0 ? (
-                      <span className="px-1 py-0.2 rounded-xs bg-slate-500/20 border border-slate-400/40 text-slate-300 text-[10px]">
+                      <span className="px-1 py-0.2 rounded-sm bg-white/10 text-white/70 text-[10px]">
                         {browserSessionCounts.total}
                       </span>
                     ) : null}
@@ -1502,7 +1502,7 @@ export function RemoteMessagingView({
                     type="button"
                     onClick={() => selectedChannelId && void fetchMessagesForChannel(selectedChannelId)}
                     title="Refresh conversation"
-                    className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer"
+                    className="p-1.5 rounded-sm text-white/60 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${chatLoading ? 'animate-spin' : ''}`} />
                   </button>
@@ -1591,12 +1591,12 @@ export function RemoteMessagingView({
               {/* Message Thread */}
               <div data-testid="remote-messaging-thread" className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3">
                 {chatError && (
-                  <div className="p-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs flex items-center justify-between gap-2">
+                  <div className="p-2.5 text-xs font-sans text-rose-200/85 bg-rose-500/[0.08] rounded-sm flex items-center justify-between gap-2">
                     <span>{chatError}</span>
                     <button
                       type="button"
                       onClick={() => setChatError(null)}
-                      className="text-rose-200 hover:text-white cursor-pointer"
+                      className="text-rose-200/75 hover:text-white cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1604,21 +1604,21 @@ export function RemoteMessagingView({
                 )}
 
                 {chatLoading && activeMessages.length === 0 ? (
-                  <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--atax-theme-text)]/65">
-                    <Loader2 className="w-4 h-4 animate-spin text-[var(--atax-theme-accent)]" />
+                  <div className="h-full flex items-center justify-center gap-2 text-xs text-white/60">
+                    <Loader2 className="w-4 h-4 animate-spin text-white/75" />
                     Loading conversation…
                   </div>
                 ) : activeMessages.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center py-12">
-                    <p className="text-xs font-mono text-[var(--atax-theme-text)]/60">
+                    <p className="text-xs font-sans text-white/60">
                       No messages yet in {activeHeaderTitle}.
                     </p>
-                    <p className="text-[11px] text-[var(--atax-theme-text)]/45 mt-1">
-                      Start chatting, mention <span className="font-mono text-indigo-300">@model</span> to collaborate with an LLM, or reference{' '}
-                      <span className="font-mono text-violet-300">@brain</span> /{' '}
-                      <span className="font-mono text-amber-300">#vision</span> /{' '}
-                      <span className="font-mono text-emerald-300">#goal</span> /{' '}
-                      <span className="font-mono text-sky-300">#task</span>.
+                    <p className="text-[11px] text-white/45 mt-1">
+                      Start chatting, mention <span className="text-indigo-300/90">@model</span> to collaborate with an LLM, or reference{' '}
+                      <span className="text-violet-300/90">@brain</span> /{' '}
+                      <span className="text-sky-300/90">#vision</span> /{' '}
+                      <span className="text-emerald-300/90">#goal</span> /{' '}
+                      <span className="text-cyan-300/90">#task</span>.
                     </p>
                   </div>
                 ) : (
@@ -1653,21 +1653,21 @@ export function RemoteMessagingView({
                       <React.Fragment key={msg.id}>
                         {showDateDivider && (
                           <div className="flex items-center justify-center my-2">
-                            <span className="px-2.5 py-0.5 text-[10px] font-mono uppercase tracking-wider rounded-full bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]/65">
+                            <span className="px-2.5 py-0.5 text-[10px] font-sans uppercase tracking-wider rounded-full bg-white/[0.05] text-white/55">
                               {currDay}
                             </span>
                           </div>
                         )}
                         <div className={`group flex ${isOutgoing ? 'justify-end' : 'justify-start'}`}>
                           <div
-                            className={`max-w-[88%] sm:max-w-[78%] rounded-xl px-3.5 py-2.5 border shadow-xs transition ${
-                              isAnchorTarget ? 'ring-2 ring-indigo-400/70' : ''
+                            className={`max-w-[88%] sm:max-w-[78%] rounded-xl px-3.5 py-2.5 border backdrop-blur-[3px] transition ${
+                              isAnchorTarget ? 'ring-2 ring-indigo-400/60' : ''
                             } ${
                               isOwner
-                                ? 'bg-[var(--atax-theme-accent)]/15 border-[var(--atax-theme-accent)]/40 text-[var(--atax-theme-node-text)] rounded-br-xs'
+                                ? 'bg-white/[0.09] border-white/[0.15] text-white/95 rounded-br-xs'
                                 : isMcpAgent
-                                  ? 'bg-indigo-950/35 border-indigo-400/35 text-[var(--atax-theme-node-text)] rounded-bl-xs'
-                                  : 'bg-[var(--atax-theme-canvas-panel)] border-[var(--atax-theme-node-border)] text-[var(--atax-theme-node-text)] rounded-bl-xs'
+                                  ? 'bg-indigo-500/[0.12] border-indigo-400/25 text-white/95 rounded-bl-xs'
+                                  : 'bg-white/[0.04] border-white/[0.10] text-white/90 rounded-bl-xs'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
@@ -1740,7 +1740,7 @@ export function RemoteMessagingView({
               </div>
 
               {/* Message Composer + Unified @ / # Autosuggestions */}
-              <div data-testid="remote-messaging-composer-dock" className="relative border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] shrink-0">
+              <div data-testid="remote-messaging-composer-dock" className="relative bg-transparent shrink-0">
                 {mentionPickerOpen && (
                   <div
                     data-testid="remote-messaging-model-suggestions"
@@ -1970,10 +1970,10 @@ export function RemoteMessagingView({
                     }}
                     title="Mention a registered @model"
                     data-testid="remote-messaging-model-picker-btn"
-                    className={`p-2 rounded-sm border transition cursor-pointer shrink-0 ${
+                    className={`p-2 rounded-sm transition cursor-pointer shrink-0 ${
                       (mentionPickerOpen && mentionTab === 'model') || selectedModel
-                        ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
-                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-indigo-400 hover:text-indigo-300'
+                        ? 'bg-white/[0.12] text-indigo-200'
+                        : 'bg-transparent text-white/60 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <AtSign className="w-4 h-4" />
@@ -1988,10 +1988,10 @@ export function RemoteMessagingView({
                     }}
                     title="Reference a Brain, Vision, Goal, or Task"
                     data-testid="remote-messaging-entity-picker-btn"
-                    className={`p-2 rounded-sm border transition cursor-pointer shrink-0 ${
+                    className={`p-2 rounded-sm transition cursor-pointer shrink-0 ${
                       (mentionPickerOpen && mentionTab !== 'model') || selectedEntities.length > 0
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-amber-400 hover:text-amber-300'
+                        ? 'bg-white/[0.12] text-sky-200'
+                        : 'bg-transparent text-white/60 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <Hash className="w-4 h-4" />
@@ -2001,7 +2001,7 @@ export function RemoteMessagingView({
                     onClick={() => setPollBuilderOpen(true)}
                     title="Create a planning poll"
                     data-testid="remote-messaging-poll-btn"
-                    className="p-2 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-indigo-400 hover:text-indigo-300 transition cursor-pointer shrink-0"
+                    className="p-2 rounded-sm bg-transparent text-white/60 hover:bg-white/[0.06] hover:text-white transition cursor-pointer shrink-0"
                   >
                     <BarChart3 className="w-4 h-4" />
                   </button>
@@ -2010,7 +2010,7 @@ export function RemoteMessagingView({
                     onClick={() => setQnrBuilderOpen(true)}
                     title="Create a planning questionnaire"
                     data-testid="remote-messaging-questionnaire-btn"
-                    className="p-2 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-cyan-400 hover:text-cyan-300 transition cursor-pointer shrink-0"
+                    className="p-2 rounded-sm bg-transparent text-white/60 hover:bg-white/[0.06] hover:text-white transition cursor-pointer shrink-0"
                   >
                     <ClipboardList className="w-4 h-4" />
                   </button>
@@ -2019,10 +2019,10 @@ export function RemoteMessagingView({
                     onClick={() => setComposerPreviewOpen((p) => !p)}
                     title="Preview pasted Markdown or HTML"
                     data-testid="remote-messaging-preview-btn"
-                    className={`p-2 rounded-sm border transition cursor-pointer shrink-0 ${
+                    className={`p-2 rounded-sm transition cursor-pointer shrink-0 ${
                       composerPreviewOpen
-                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-cyan-400 hover:text-cyan-300'
+                        ? 'bg-white/[0.12] text-cyan-200'
+                        : 'bg-transparent text-white/60 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <Eye className="w-4 h-4" />
@@ -2034,13 +2034,13 @@ export function RemoteMessagingView({
                       value={draft}
                       onChange={handleDraftChange}
                       onKeyDown={handleKeyDown}
-                      placeholder={`Message ${activeHeaderTitle} · paste Markdown/HTML, @model, or #vision/#goal/#task…`}
+                      placeholder={`Message ${activeHeaderTitle}… (@model, #task)`}
                       disabled={sending}
                       data-testid="remote-messaging-composer"
-                      className="w-full resize-none max-h-36 px-3.5 py-2 pr-14 text-xs sm:text-sm bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-sm text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                      className="w-full resize-none max-h-36 px-3.5 py-2 pr-14 text-xs sm:text-sm leading-normal bg-white/[0.04] border border-white/[0.12] rounded-sm text-white/90 placeholder:text-white/40 backdrop-blur-[3px] focus:outline-none focus:border-white/30"
                     />
                     {draft.trim().length > 0 && looksLikeHtmlFragment(draft) && (
-                      <span className="absolute right-2 bottom-2.5 px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono text-cyan-200 pointer-events-none">
+                      <span className="absolute right-2 bottom-2.5 px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-sans text-cyan-200 pointer-events-none">
                         HTML
                       </span>
                     )}
@@ -2049,7 +2049,7 @@ export function RemoteMessagingView({
                     type="submit"
                     disabled={sending || !draft.trim()}
                     data-testid="remote-messaging-send"
-                    className="px-4 py-2 rounded-sm bg-[var(--atax-theme-accent)] text-[#140D0B] font-mono text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                    className="px-4 py-2 rounded-sm bg-white/90 hover:bg-white text-[#0b1020] font-sans text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0 transition"
                   >
                     {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                     Send
@@ -2061,7 +2061,7 @@ export function RemoteMessagingView({
                 {browserPaneOpen && (
                   <aside
                     data-testid="remote-messaging-browser-pane"
-                    className="w-full lg:w-[46%] lg:min-w-[400px] lg:max-w-[640px] h-[48vh] lg:h-full border-t lg:border-t-0 lg:border-l border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] flex flex-col min-h-0 overflow-hidden shrink-0"
+                    className="w-full lg:w-[46%] lg:min-w-[400px] lg:max-w-[640px] h-[48vh] lg:h-full bg-transparent flex flex-col min-h-0 overflow-hidden shrink-0"
                   >
                     <BrowserWorkspaceView
                       embedded

@@ -3,11 +3,7 @@ import {
   Brain,
   ChevronLeft,
   ChevronRight,
-  Minus,
   Pencil,
-  Plus,
-  Sparkles,
-  Trees,
 } from 'lucide-react';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import {
@@ -19,10 +15,6 @@ import {
 import {
   CAMERA_LAYER_DEPTHS,
   DEFAULT_CAMERA_ZOOM,
-  MAX_CAMERA_ZOOM,
-  MIN_CAMERA_ZOOM,
-  accumulateScrollPan,
-  clampZoom,
   computeBackdropOverscan,
   computeNavigationState,
   computePaginatedConstellationLayout,
@@ -32,7 +24,6 @@ import {
   type CameraPointerOffset,
 } from '../utils/constellationCamera';
 import {
-  CONSTELLATION_THEME_OPTIONS,
   resolveConstellationThemeSkin,
   type ConstellationTonePalette,
 } from '../utils/constellationThemes';
@@ -264,20 +255,13 @@ function extractTrailingAddAction(trailingSlot: React.ReactNode): {
   return { onAdd: onClick, label, dataAttrs };
 }
 
-function ThemeModeBadgeIcon({ skinId }: { skinId: string }) {
-  if (skinId === 'forest') return <Trees className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
-  return <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
-}
-
-const PAN_COOLDOWN_MS = 460;
-
 /**
  * The single canonical paginated Constellation Menu surface used across ATAX.
  *
- * Each constellation group occupies its own full-frame card page accessed by scrolling
- * the mouse wheel, swiping/dragging horizontally, clicking the left/right arrows, or
- * using keyboard arrows. Scrollbars are completely disabled so scroll input drives the
- * camera pan directly with multi-plane 2D-platformer parallax depth on both pan and zoom.
+ * Each constellation group occupies its own full-frame card page accessed by clicking
+ * the visible left/right arrows, swiping/dragging horizontally, or using keyboard arrows.
+ * Mouse scroll / trackpad vertical scroll zooms the constellation camera in and out
+ * with multi-plane 2D-platformer parallax depth.
  */
 export function ConstellationTileGrid<T extends { id: string } = { id: string }>({
   groups: explicitGroups,
@@ -294,7 +278,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   selectedItemId = null,
   constellationForItem,
   defaultMotif = 'cluster',
-  showThemeSwitcher = true,
+  showThemeSwitcher: _showThemeSwitcher = false,
   compact = false,
   emptyText = 'No items in this constellation yet.',
   hoverHint = 'Double-click to open & edit',
@@ -306,7 +290,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   fullScreen = false,
   overlayTopOffsetPx,
 }: ConstellationTileGridProps<T>) {
-  const { themeId, mode, setThemeId } = useATAXTheme();
+  const { themeId, mode } = useATAXTheme();
   const skin = useMemo(
     () => resolveConstellationThemeSkin(themeId, mode),
     [themeId, mode],
@@ -330,8 +314,6 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const wheelAccumRef = useRef<number>(0);
-  const lastPanAtRef = useRef<number>(0);
   const titleTimerRef = useRef<number | null>(null);
   const dragStartRef = useRef<{ pointerId: number; startX: number } | null>(null);
   const latestNavRef = useRef<{ activeIndex: number; totalPages: number }>({
@@ -548,57 +530,22 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   }, []);
 
   // Non-passive wheel handler locks scrolling inside the menu so scrollbars never appear
-  // and wheel motion strictly drives horizontal camera panning (Ctrl/Meta+wheel zooms).
+  // and mouse wheel / trackpad vertical scroll zooms the constellation camera in and out.
   useEffect(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
 
     const onWheel = (event: WheelEvent) => {
-      // Pinch-to-zoom or Ctrl/Meta + mousewheel zooms in/out with parallax.
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        const dir: 1 | -1 = event.deltaY < 0 ? 1 : -1;
-        setCameraZoom((prev) => stepZoom(prev, dir, 0.12));
-        return;
-      }
-
-      // Standard mouse wheel / trackpad scroll always swipes between constellation pages.
-      if (latestNavRef.current.totalPages > 1) {
-        event.preventDefault();
-        event.stopPropagation();
-      } else {
-        // Still suppress scrollbars/accidental outer bounce inside the stage when single page.
-        event.preventDefault();
-        return;
-      }
-
-      const now = performance.now();
-      if (now - lastPanAtRef.current < PAN_COOLDOWN_MS) {
-        wheelAccumRef.current = 0;
-        return;
-      }
-
-      const { step, remainder } = accumulateScrollPan(
-        wheelAccumRef.current,
-        event.deltaX,
-        event.deltaY,
-        42,
-      );
-      wheelAccumRef.current = remainder;
-
-      if (step !== 0) {
-        const nextIdx = latestNavRef.current.activeIndex + step;
-        if (nextIdx >= 0 && nextIdx < latestNavRef.current.totalPages) {
-          lastPanAtRef.current = now;
-          goToPage(nextIdx);
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (Math.abs(event.deltaY) < 0.5) return;
+      const dir: 1 | -1 = event.deltaY < 0 ? 1 : -1;
+      setCameraZoom((prev) => stepZoom(prev, dir, 0.12));
     };
 
     stageEl.addEventListener('wheel', onWheel, { passive: false });
     return () => stageEl.removeEventListener('wheel', onWheel);
-  }, [goToPage]);
+  }, []);
 
   const handleReorderDrop = useCallback(
     (sourceId: string, targetId: string) => {
@@ -719,7 +666,6 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       })()
     : null;
 
-  const zoomPercent = Math.round(cameraZoom * 100);
   const transitionClass = isPointerDragging ? 'atax-camera-pan atax-camera-pan--dragging' : 'atax-camera-pan';
 
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -770,12 +716,6 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
 
   const activePalette = activePage ? getTonePalette(skin, activePage.tone) : skin.primary;
   const activeGroupMeta = activePage ? groupMetaById.get(activePage.id) : undefined;
-  const starAnimClass = (variant: 'soft' | 'sparkle' | 'pulse') =>
-    variant === 'sparkle'
-      ? 'atax-star-twinkle-sparkle'
-      : variant === 'pulse'
-        ? 'atax-star-twinkle-pulse'
-        : 'atax-star-twinkle-soft';
 
   return (
     <div
@@ -889,84 +829,11 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             )}
           </div>
 
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 shrink-0">
-            {headerActions}
-
-            {/* Camera Zoom Controls */}
-            <div
-              className="inline-flex items-center rounded-md border backdrop-blur-md"
-              role="group"
-              aria-label="Constellation zoom controls"
-              style={{
-                borderColor: skin.frameBorder,
-                backgroundColor: skin.primary.cardBg,
-                color: skin.primary.headerText,
-              }}
-            >
-              <button
-                type="button"
-                aria-label="Zoom out constellation"
-                data-testid="constellation-zoom-out"
-                disabled={cameraZoom <= MIN_CAMERA_ZOOM + 0.001}
-                onClick={() => setCameraZoom((prev) => stepZoom(prev, -1))}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-l-md transition-opacity hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                aria-label={`Reset constellation zoom (${zoomPercent}%)`}
-                data-testid="constellation-zoom-reset"
-                title="Click to reset zoom to 100%"
-                onClick={() => setCameraZoom(DEFAULT_CAMERA_ZOOM)}
-                className="min-w-[46px] cursor-pointer px-1.5 font-mono text-[11px] tabular-nums transition-opacity hover:bg-white/10"
-              >
-                {zoomPercent}%
-              </button>
-              <button
-                type="button"
-                aria-label="Zoom in constellation"
-                data-testid="constellation-zoom-in"
-                disabled={cameraZoom >= MAX_CAMERA_ZOOM - 0.001}
-                onClick={() => setCameraZoom((prev) => stepZoom(prev, 1))}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-r-md transition-opacity hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+          {headerActions && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2 shrink-0">
+              {headerActions}
             </div>
-
-            {showThemeSwitcher && (
-              <label
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-mono backdrop-blur-md transition-colors"
-                style={{
-                  borderColor: skin.frameBorder,
-                  backgroundColor: skin.primary.cardBg,
-                  color: skin.primary.headerText,
-                }}
-              >
-                <ThemeModeBadgeIcon skinId={skin.skinId} />
-                <span className="sr-only">Constellation menu theme</span>
-                <select
-                  aria-label="Constellation menu theme"
-                  data-testid="constellation-theme-select"
-                  value={CONSTELLATION_THEME_OPTIONS.some((o) => o.themeId === themeId) ? themeId : 'aurelkeep'}
-                  onChange={(e) => setThemeId(e.target.value)}
-                  className="bg-transparent text-[11px] font-mono focus:outline-none cursor-pointer pr-1"
-                  style={{ color: skin.primary.headerText }}
-                >
-                  {CONSTELLATION_THEME_OPTIONS.map((option) => (
-                    <option
-                      key={option.themeId}
-                      value={option.themeId}
-                      className="bg-[#0d1424] text-[#eef6ff]"
-                    >
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
+          )}
         </div>
 
         {/* DEPTH LAYER 0: Continuous Shared Panoramic Parallax Backdrop */}
@@ -1022,13 +889,13 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           style={{ transform: farStarsTransform.cssTransform }}
         >
           {paginatedLayout.farStars.map((star) => {
-            const size = Math.max(2, Math.round(star.r * 2.2 * 10) / 10);
+            const size = Math.min(2.4, Math.max(1.2, Math.round(star.r * 1.45 * 10) / 10));
             return (
               <span
                 key={star.id}
                 data-star-layer="far"
-                data-star-variant={star.animVariant}
-                className={`${starAnimClass(star.animVariant)} absolute rounded-full`}
+                data-star-variant="soft"
+                className="atax-star-twinkle-soft absolute rounded-full"
                 style={
                   {
                     left: `${star.x}px`,
@@ -1038,14 +905,11 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                     marginLeft: `${-size / 2}px`,
                     marginTop: `${-size / 2}px`,
                     backgroundColor: skin.ambientStarColor,
-                    boxShadow:
-                      star.tier === 'bright'
-                        ? `0 0 ${size * 2.6}px ${skin.ambientStarColor}`
-                        : `0 0 ${size * 1.4}px ${skin.ambientStarColor}aa`,
+                    boxShadow: `0 0 ${size * 1.5}px ${skin.ambientStarColor}55`,
                     '--star-dur': `${star.twinkleDurationSec}s`,
                     '--star-delay': `${star.twinkleDelaySec}s`,
                     '--star-min-opacity': '0.08',
-                    '--star-max-opacity': `${Math.min(1, Math.max(0.75, star.brightness * 1.25))}`,
+                    '--star-max-opacity': `${Math.min(0.5, Math.max(0.2, star.brightness * 0.6))}`,
                   } as React.CSSProperties
                 }
               />
@@ -1085,7 +949,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           })}
         </div>
 
-        {/* DEPTH LAYER 3: Individual Mid Starfield with Luminous Halos & 4-Point Cross-Flares */}
+        {/* DEPTH LAYER 3: Subtle Soft Mid Starfield (no harsh cross-flares) */}
         <div
           aria-hidden="true"
           data-parallax-layer="mid-stars"
@@ -1093,15 +957,14 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           style={{ transform: midStarsTransform.cssTransform }}
         >
           {paginatedLayout.midStars.map((star) => {
-            const size = Math.max(2.5, Math.round(star.r * 2.4 * 10) / 10);
+            const size = Math.min(3, Math.max(1.5, Math.round(star.r * 1.55 * 10) / 10));
             const isForest = skin.skinId === 'forest';
-            const flareLen = Math.round(size * 4.4);
             return (
               <span
                 key={star.id}
                 data-star-layer="mid"
-                data-star-variant={star.animVariant}
-                className={`${isForest ? 'atax-spore-drift' : starAnimClass(star.animVariant)} absolute flex items-center justify-center rounded-full`}
+                data-star-variant="soft"
+                className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
                 style={
                   {
                     left: `${star.x}px`,
@@ -1110,46 +973,23 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                     height: `${size}px`,
                     marginLeft: `${-size / 2}px`,
                     marginTop: `${-size / 2}px`,
-                    backgroundColor: '#ffffff',
-                    boxShadow: isForest
-                      ? `0 0 ${size * 3.2}px ${skin.ambientStarColor}`
-                      : `0 0 ${size * 2.8}px ${skin.ambientStarColor}, 0 0 ${size * 5}px ${skin.ambientStarColor}88`,
+                    backgroundColor: '#f1f5f9',
+                    boxShadow: `0 0 ${size * 1.7}px ${skin.ambientStarColor}55`,
                     '--star-dur': `${star.twinkleDurationSec}s`,
                     '--star-delay': `${star.twinkleDelaySec}s`,
                     '--drift-dur': `${star.driftDurationSec}s`,
                     '--drift-delay': `${star.driftDelaySec}s`,
                     '--drift-x': `${star.driftAmpPx}px`,
-                    '--star-min-opacity': isForest ? '0.14' : '0.08',
-                    '--star-max-opacity': '1',
+                    '--star-min-opacity': isForest ? '0.12' : '0.10',
+                    '--star-max-opacity': '0.52',
                   } as React.CSSProperties
                 }
-              >
-                {!isForest && star.tier === 'bright' && (
-                  <>
-                    <span
-                      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                      style={{
-                        width: '1px',
-                        height: `${flareLen}px`,
-                        background: `linear-gradient(180deg, transparent 0%, ${skin.ambientStarColor} 50%, transparent 100%)`,
-                      }}
-                    />
-                    <span
-                      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                      style={{
-                        width: `${flareLen}px`,
-                        height: '1px',
-                        background: `linear-gradient(90deg, transparent 0%, ${skin.ambientStarColor} 50%, transparent 100%)`,
-                      }}
-                    />
-                  </>
-                )}
-              </span>
+              />
             );
           })}
         </div>
 
-        {/* DEPTH LAYER 4: Near Foreground Glint Stars / Drifting Spores */}
+        {/* DEPTH LAYER 4: Subtle Foreground Stars / Drifting Spores (no X/Y spikes) */}
         <div
           aria-hidden="true"
           data-parallax-layer="near-stars"
@@ -1157,15 +997,14 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           style={{ transform: nearStarsTransform.cssTransform }}
         >
           {paginatedLayout.nearStars.map((star) => {
-            const size = Math.max(3.5, Math.round(star.r * 2.5 * 10) / 10);
+            const size = Math.min(3.5, Math.max(1.8, Math.round(star.r * 1.65 * 10) / 10));
             const isForest = skin.skinId === 'forest';
-            const flareLen = Math.round(size * 5.2);
             return (
               <span
                 key={star.id}
                 data-star-layer="near"
-                data-star-variant={star.animVariant}
-                className={`${isForest ? 'atax-spore-drift' : starAnimClass(star.animVariant)} absolute flex items-center justify-center rounded-full`}
+                data-star-variant="soft"
+                className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
                 style={
                   {
                     left: `${star.x}px`,
@@ -1174,67 +1013,21 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                     height: `${size}px`,
                     marginLeft: `${-size / 2}px`,
                     marginTop: `${-size / 2}px`,
-                    backgroundColor: '#ffffff',
-                    boxShadow: `0 0 ${size * 3.4}px ${skin.ambientStarColor}, 0 0 ${size * 6.5}px ${skin.ambientStarColor}99`,
+                    backgroundColor: '#f8fafc',
+                    boxShadow: `0 0 ${size * 2}px ${skin.ambientStarColor}66`,
                     '--star-dur': `${star.twinkleDurationSec}s`,
                     '--star-delay': `${star.twinkleDelaySec}s`,
                     '--drift-dur': `${star.driftDurationSec}s`,
                     '--drift-delay': `${star.driftDelaySec}s`,
                     '--drift-x': `${star.driftAmpPx}px`,
-                    '--star-min-opacity': '0.1',
-                    '--star-max-opacity': '1',
-                  } as React.CSSProperties
-                }
-              >
-                {!isForest && (
-                  <>
-                    <span
-                      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                      style={{
-                        width: '1.2px',
-                        height: `${flareLen}px`,
-                        background: `linear-gradient(180deg, transparent 0%, #ffffff 50%, transparent 100%)`,
-                      }}
-                    />
-                    <span
-                      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                      style={{
-                        width: `${flareLen}px`,
-                        height: '1.2px',
-                        background: `linear-gradient(90deg, transparent 0%, #ffffff 50%, transparent 100%)`,
-                      }}
-                    />
-                  </>
-                )}
-              </span>
-            );
-          })}
-        </div>
-
-        {/* Shooting Stars streaking across the sky (night-sky skins) */}
-        {skin.skinId !== 'forest' && (
-          <div className="pointer-events-none absolute inset-0 z-[6] overflow-hidden" aria-hidden="true">
-            {paginatedLayout.shootingStars.map((shoot) => (
-              <div
-                key={shoot.id}
-                className="atax-shooting-star absolute h-[1.5px] rounded-full"
-                style={
-                  {
-                    left: `${shoot.startX}px`,
-                    top: `${Math.min(effectiveHeight * 0.48, shoot.startY)}px`,
-                    width: `${shoot.length}px`,
-                    transformOrigin: 'right center',
-                    background: `linear-gradient(90deg, rgba(255,255,255,0) 0%, ${skin.ambientStarColor} 78%, #ffffff 100%)`,
-                    boxShadow: `0 0 10px ${skin.ambientStarColor}`,
-                    '--shoot-angle': `${shoot.angleDeg}deg`,
-                    '--shoot-dur': `${shoot.durationSec}s`,
-                    '--shoot-delay': `${shoot.delaySec}s`,
+                    '--star-min-opacity': '0.12',
+                    '--star-max-opacity': '0.56',
                   } as React.CSSProperties
                 }
               />
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </div>
 
         {/* DEPTH LAYER 5: Paginated Constellation Card Track (one group strictly per frame) */}
         <div

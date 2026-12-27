@@ -134,7 +134,7 @@ export const ATAX_MODULE_BY_ID: Record<AtaxModuleId, AtaxModuleDefinition> =
   );
 
 export function getAtaxModuleForTab(tab: ActiveTab | 'local'): AtaxModuleDefinition | null {
-  if (tab === 'settings' || tab === 'local') return null;
+  if (tab === 'master' || tab === 'settings' || tab === 'local') return null;
   return (
     ATAX_FRONTEND_MODULES.find((mod) => mod.subViews.some((sv) => sv.tab === tab)) ?? null
   );
@@ -143,6 +143,7 @@ export function getAtaxModuleForTab(tab: ActiveTab | 'local'): AtaxModuleDefinit
 export function resolveModuleTabParam(rawParam: string | null): ActiveTab | 'local' | null {
   if (!rawParam) return null;
   const normalized = rawParam.trim().toLowerCase();
+  if (normalized === 'master' || normalized === 'home' || normalized === 'screensaver') return 'master';
   if (normalized === 'techne') return 'workflows';
   if (normalized === 'neura' || normalized === 'visions') return 'brains';
   if (normalized === 'agora' || normalized === 'browser') return 'messages';

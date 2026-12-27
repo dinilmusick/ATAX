@@ -1,4 +1,5 @@
 export type ActiveTab =
+  | 'master'
   | 'brains'
   | 'hydra'
   | 'ferna'
