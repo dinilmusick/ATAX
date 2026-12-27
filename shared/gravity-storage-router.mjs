@@ -498,4 +498,478 @@ export function routeStoragePlacement(input = {}) {
   const primaryList = [...uniquePrimaryShards, ...(primaryShard ? [primaryShard] : [])].filter(Boolean);
   const primaryCloudFamilies = new Set();
   const primaryWorkerIds = new Set();
-// __ATAX_TAIL_PLACEHOLDER__
+  for (const p of primaryList) {
+    if (p.category === 'physical') {
+      if (p.workerId) primaryWorkerIds.add(String(p.workerId).trim().toLowerCase());
+    } else {
+      const fam = p.providerFamily || resolveStorageProviderFamily(p.provider);
+      if (fam) primaryCloudFamilies.add(fam);
+    }
+  }
+
+  const eligibleScored = [];
+  const ineligibleShards = [];
+  const categoryMirrors = uniqueMirrorShards.filter((s) => s && s.role === 'mirror' && (!category || s.category === category));
+
+  for (const shard of categoryMirrors) {
+    const check = evaluateStorageCandidateEligibility(shard, {
+      role: 'mirror',
+      category: category || shard.category,
+      assetSizeBytes,
+      sensitivity: sensitivity ?? asset?.sensitivity ?? null,
+      localOnly: localOnly || asset?.localOnly === true,
+      operation: 'write',
+      requireWritable: true,
+      requireHealthy: true,
+      requireVerifiedCapacity,
+      currentShardId: currentMirrorShardId || null,
+      projectedUsageByShard,
+      primaryCloudFamilies,
+      primaryWorkerIds,
+      excludedShardIds: excludedSet,
+      gitSizeLimitBytes,
+    });
+
+    if (!check.eligible) {
+      ineligibleShards.push({ ...check.diag, reason: check.reason });
+      continue;
+    }
+
+    const u = deterministicStorageUnitFloat(assetIdentity || 'default', shard.shardId);
+    // Weighted Rendezvous Hashing: score = -weight / ln(u) (since u in (0,1), ln(u) < 0, score > 0)
+    const hrwScore = u >= 1 ? check.weight * 1e9 : -check.weight / Math.log(u);
+
+    eligibleScored.push({
+      shard,
+      tier: check.tier,
+      weight: check.weight,
+      hrwScore,
+      capacityVerified: check.capacityVerified,
+      effectiveAvailableBytes: check.effectiveAvailableBytes,
+      priority: Number(shard.priority ?? 100),
+    });
+  }
+
+  eligibleScored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (Math.abs(b.hrwScore - a.hrwScore) > 1e-12) return b.hrwScore - a.hrwScore;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return String(a.shard.shardId).localeCompare(String(b.shard.shardId));
+  });
+
+  ineligibleShards.sort((a, b) => String(a.shardId).localeCompare(String(b.shardId)));
+
+  const rankedCandidates = eligibleScored.map((entry) => entry.shard);
+  const selected = eligibleScored.length > 0 ? eligibleScored[0] : null;
+
+  return {
+    engine: 'gravity',
+    profileId: GRAVITY_STORAGE_PROFILE_ID,
+    algorithm: GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+    role: 'mirror',
+    assetIdentity,
+    category,
+    selectedShard: selected ? selected.shard : null,
+    selectedCapacityVerified: selected ? selected.capacityVerified : false,
+    selectedScore: selected ? Number(selected.hrwScore.toFixed(6)) : null,
+    rankedCandidates,
+    ineligibleShards,
+    failureDomainDiversity: evaluateStorageFailureDomainDiversity(categoryMirrors),
+  };
+}
+
+/**
+ * Deterministic batch mirror distribution through Gravity's storage-routing profile.
+ * Assets are processed in canonical sorted order (logicalPath asc, assetId asc)
+ * so batch capacity reservation is 100% deterministic and order-independent.
+ */
+export function planStorageDistribution(input = {}) {
+  const {
+    assets = [],
+    primaryShards = [],
+    mirrorShards = [],
+    requireVerifiedCapacity = false,
+    gitSizeLimitBytes = GRAVITY_STORAGE_DEFAULT_GIT_SIZE_LIMIT_BYTES,
+    excludeShardIds = [],
+  } = input;
+
+  const activeAssets = (assets || [])
+    .filter((a) => a && a.protectionStatus !== 'tombstoned' && a.protectionStatus !== 'deleted')
+    .sort((a, b) => {
+      const pathCmp = String(a.logicalPath || '').localeCompare(String(b.logicalPath || ''));
+      if (pathCmp !== 0) return pathCmp;
+      return String(a.assetId || '').localeCompare(String(b.assetId || ''));
+    });
+
+  const primaryById = new Map((primaryShards || []).filter(Boolean).map((s) => [s.shardId, s]));
+  const projectedUsageByShard = {};
+  const placements = [];
+  const distributionByShard = {};
+  let migrationsNeeded = 0;
+  let alignedCount = 0;
+  let unprotectedCount = 0;
+
+  for (const asset of activeAssets) {
+    const primaryShard = primaryById.get(asset.primaryShardId) || null;
+    const decision = routeStoragePlacement({
+      role: 'mirror',
+      asset,
+      category: asset.classificationCategory,
+      primaryShard,
+      primaryShards,
+      mirrorShards,
+      currentMirrorShardId: asset.mirrorShardId || null,
+      projectedUsageByShard,
+      requireVerifiedCapacity,
+      gitSizeLimitBytes,
+      excludeShardIds,
+    });
+
+    const desiredMirrorShardId = decision.selectedShard ? decision.selectedShard.shardId : null;
+    const observedMirrorShardId = asset.mirrorShardId || null;
+    const needsMigration = Boolean(desiredMirrorShardId && desiredMirrorShardId !== observedMirrorShardId);
+    const isUnprotected = !desiredMirrorShardId;
+
+    if (desiredMirrorShardId) {
+      distributionByShard[desiredMirrorShardId] = (distributionByShard[desiredMirrorShardId] || 0) + 1;
+      if (desiredMirrorShardId !== observedMirrorShardId) {
+        projectedUsageByShard[desiredMirrorShardId] =
+          (projectedUsageByShard[desiredMirrorShardId] || 0) + Math.max(0, Number(asset.sizeBytes || 0));
+      }
+    }
+
+    if (isUnprotected) unprotectedCount += 1;
+    else if (needsMigration) migrationsNeeded += 1;
+    else alignedCount += 1;
+
+    placements.push({
+      assetId: asset.assetId,
+      logicalPath: asset.logicalPath,
+      category: asset.classificationCategory,
+      sizeBytes: Number(asset.sizeBytes || 0),
+      observedMirrorShardId,
+      desiredMirrorShardId,
+      needsMigration,
+      isUnprotected,
+      rankedCandidateShardIds: decision.rankedCandidates.map((s) => s.shardId),
+      ineligibleShards: decision.ineligibleShards,
+      capacityVerified: decision.selectedCapacityVerified,
+      score: decision.selectedScore,
+    });
+  }
+
+  const failureDomainByCategory = {};
+  for (const cat of GRAVITY_STORAGE_CATEGORIES) {
+    const catMirrors = (mirrorShards || []).filter((s) => s && s.role === 'mirror' && s.category === cat);
+    failureDomainByCategory[cat] = evaluateStorageFailureDomainDiversity(catMirrors);
+  }
+
+  return {
+    engine: 'gravity',
+    profileId: GRAVITY_STORAGE_PROFILE_ID,
+    algorithm: GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+    totalActiveAssets: activeAssets.length,
+    alignedCount,
+    migrationsNeeded,
+    unprotectedCount,
+    distributionByShard,
+    failureDomainByCategory,
+    placements,
+  };
+}
+
+/**
+ * Route eligible Hydra storage provider operations through Gravity's
+ * storage-routing profile (`hydra_storage_v1`).
+ */
+export function routeStorageOperation(input = {}) {
+  const operation = String(input?.operation || '').trim().toLowerCase();
+  const baseMeta = {
+    engine: 'gravity',
+    profileId: GRAVITY_STORAGE_PROFILE_ID,
+    algorithm: GRAVITY_STORAGE_PLACEMENT_ALGORITHM,
+    operation,
+    requiresSha256Verification: true,
+    evaluatedAt: new Date(input?.nowMs ?? Date.now()).toISOString(),
+  };
+
+  if (!GRAVITY_STORAGE_OPERATIONS.includes(operation)) {
+    return {
+      ...baseMeta,
+      allowed: false,
+      blockedReason: `UNSUPPORTED_STORAGE_OPERATION:${operation || 'empty'}`,
+    };
+  }
+
+  const shards = input.shards || [];
+  const primaryShards = input.primaryShards || shards.filter((s) => s && s.role === 'primary');
+  const mirrorShards = input.mirrorShards || shards.filter((s) => s && s.role === 'mirror');
+  const shardById = new Map([...shards, ...primaryShards, ...mirrorShards].filter(Boolean).map((s) => [s.shardId, s]));
+  const excludedSet = new Set((input.excludeShardIds || []).filter(Boolean));
+
+  if (operation === 'write') {
+    const primaryDecision = routeStoragePlacement({
+      ...input,
+      role: 'primary',
+      primaryShards,
+      mirrorShards,
+      preferredShardId: input.preferredPrimaryShardId || input.asset?.primaryShardId || null,
+    });
+    const chosenPrimary = primaryDecision.selectedShard;
+    const mirrorDecision = routeStoragePlacement({
+      ...input,
+      role: 'mirror',
+      primaryShard: chosenPrimary,
+      primaryShards,
+      mirrorShards,
+      currentMirrorShardId: input.currentMirrorShardId || input.asset?.mirrorShardId || null,
+    });
+
+    const allowed = Boolean(chosenPrimary);
+    return {
+      ...baseMeta,
+      allowed,
+      blockedReason: allowed ? null : 'NO_ELIGIBLE_PRIMARY_SHARD',
+      primary: primaryDecision,
+      mirror: mirrorDecision,
+      primaryShard: chosenPrimary,
+      mirrorShard: mirrorDecision.selectedShard,
+      mirrorFallbackChain: mirrorDecision.rankedCandidates,
+      mandatoryPrimaryHydrive: true,
+    };
+  }
+
+  if (operation === 'replicate' || operation === 'sync') {
+    const primaryShard =
+      input.primaryShard ||
+      (input.asset?.primaryShardId ? shardById.get(input.asset.primaryShardId) || null : null);
+    const mirrorDecision = routeStoragePlacement({
+      ...input,
+      role: 'mirror',
+      primaryShard,
+      primaryShards,
+      mirrorShards,
+      currentMirrorShardId: input.currentMirrorShardId || input.asset?.mirrorShardId || null,
+    });
+    return {
+      ...baseMeta,
+      allowed: Boolean(mirrorDecision.selectedShard),
+      blockedReason: mirrorDecision.selectedShard ? null : 'NO_ELIGIBLE_MIRROR_SHARD',
+      primaryShard,
+      mirror: mirrorDecision,
+      mirrorShard: mirrorDecision.selectedShard,
+      mirrorFallbackChain: mirrorDecision.rankedCandidates,
+    };
+  }
+
+  if (operation === 'read' || operation === 'verify' || operation === 'heal' || operation === 'restore') {
+    const asset = input.asset || {};
+    const preferMirror = operation === 'restore' || input.preferMirror === true;
+    const rawCandidates = [];
+    const seenKeys = new Set();
+
+    const pushReplica = (role, shardId, objectKey, verifiedAt = null) => {
+      if (!shardId || !objectKey) return;
+      const dedupeKey = `${shardId}::${objectKey}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+      const shard = shardById.get(shardId) || null;
+      rawCandidates.push({
+        role,
+        shardId,
+        objectKey,
+        shard,
+        verifiedAt: verifiedAt || null,
+      });
+    };
+
+    if (preferMirror) {
+      pushReplica('mirror', asset.mirrorShardId, asset.mirrorObjectKey, asset.mirrorVerifiedAt);
+      for (const replica of input.replicas || asset.replicas || []) {
+        if (replica?.role === 'mirror') {
+          pushReplica('mirror', replica.shardId, replica.objectKey, replica.verifiedAt);
+        }
+      }
+      pushReplica('primary', asset.primaryShardId, asset.primaryObjectKey, asset.primaryVerifiedAt);
+    } else {
+      pushReplica('primary', asset.primaryShardId, asset.primaryObjectKey, asset.primaryVerifiedAt);
+      pushReplica('mirror', asset.mirrorShardId, asset.mirrorObjectKey, asset.mirrorVerifiedAt);
+    }
+
+    for (const replica of input.replicas || asset.replicas || []) {
+      pushReplica(replica?.role || 'mirror', replica?.shardId, replica?.objectKey, replica?.verifiedAt);
+    }
+
+    const orderedSources = [];
+    const ineligibleSources = [];
+
+    for (const entry of rawCandidates) {
+      if (!entry.shard) {
+        ineligibleSources.push({
+          shardId: entry.shardId,
+          role: entry.role,
+          objectKey: entry.objectKey,
+          reason: 'SHARD_NOT_FOUND',
+        });
+        continue;
+      }
+      const check = evaluateStorageCandidateEligibility(entry.shard, {
+        role: entry.shard.role,
+        category: entry.shard.category,
+        sensitivity: input.sensitivity ?? asset?.sensitivity ?? null,
+        localOnly: input.localOnly === true || asset?.localOnly === true,
+        operation: 'read',
+        requireWritable: false,
+        requireHealthy: false,
+        excludedShardIds: excludedSet,
+      });
+      if (!check.eligible) {
+        ineligibleSources.push({
+          shardId: entry.shardId,
+          role: entry.role,
+          objectKey: entry.objectKey,
+          provider: entry.shard.provider,
+          reason: check.reason,
+        });
+        continue;
+      }
+      const roleRank = preferMirror
+        ? entry.role === 'mirror'
+          ? 0
+          : entry.role === 'primary'
+            ? 1
+            : 2
+        : entry.role === 'primary'
+          ? 0
+          : entry.role === 'mirror'
+            ? 1
+            : 2;
+      orderedSources.push({
+        ...entry,
+        roleRank,
+        healthRank: check.tier,
+        verifiedRank: entry.verifiedAt ? 0 : 1,
+        priority: Number(entry.shard.priority ?? 100),
+      });
+    }
+
+    orderedSources.sort((a, b) => {
+      if (a.roleRank !== b.roleRank) return a.roleRank - b.roleRank;
+      if (a.healthRank !== b.healthRank) return a.healthRank - b.healthRank;
+      if (a.verifiedRank !== b.verifiedRank) return a.verifiedRank - b.verifiedRank;
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return String(a.shardId).localeCompare(String(b.shardId));
+    });
+
+    let targetPrimary = null;
+    let targetMirror = null;
+    if (operation === 'restore' || operation === 'heal') {
+      targetPrimary = routeStoragePlacement({
+        ...input,
+        role: 'primary',
+        primaryShards,
+        mirrorShards,
+        preferredShardId: asset.primaryShardId || null,
+      });
+      targetMirror = routeStoragePlacement({
+        ...input,
+        role: 'mirror',
+        primaryShard: targetPrimary.selectedShard,
+        primaryShards,
+        mirrorShards,
+        currentMirrorShardId: asset.mirrorShardId || null,
+      });
+    }
+
+    return {
+      ...baseMeta,
+      allowed: orderedSources.length > 0,
+      blockedReason: orderedSources.length > 0 ? null : 'NO_ELIGIBLE_REPLICA_SOURCE',
+      orderedSources,
+      selectedSource: orderedSources.length > 0 ? orderedSources[0] : null,
+      ineligibleSources,
+      ...(targetPrimary ? { targetPrimary } : {}),
+      ...(targetMirror ? { targetMirror } : {}),
+    };
+  }
+
+  if (operation === 'delete') {
+    const retainMirrorOnDelete = input.retainMirrorOnDelete !== false;
+    return {
+      ...baseMeta,
+      allowed: true,
+      blockedReason: null,
+      tombstoneRequired: true,
+      mirrorDeleteStatus: retainMirrorOnDelete ? 'retained' : 'pending_purge',
+      lastVerifiedBackupProtected: retainMirrorOnDelete,
+    };
+  }
+
+  if (operation === 'retire_mirror') {
+    const oldMirrorShardId = input.oldMirrorShardId || null;
+    const replacementShardId = input.replacementShardId || null;
+    const replacementVerified = input.replacementVerified === true;
+    const replacementExists = input.replacementExists !== false;
+    const replacementChecksumMatches = input.replacementChecksumMatches !== false;
+    const replacementSizeMatches = input.replacementSizeMatches !== false;
+
+    if (!oldMirrorShardId) {
+      return {
+        ...baseMeta,
+        allowed: false,
+        blockedReason: 'MISSING_OLD_MIRROR_SHARD',
+        lastVerifiedBackupProtected: true,
+      };
+    }
+    if (replacementShardId && replacementShardId === oldMirrorShardId) {
+      return {
+        ...baseMeta,
+        allowed: false,
+        blockedReason: 'NO_OP_SAME_MIRROR_SHARD',
+        lastVerifiedBackupProtected: true,
+      };
+    }
+    if (
+      !replacementShardId ||
+      !replacementVerified ||
+      !replacementExists ||
+      !replacementChecksumMatches ||
+      !replacementSizeMatches
+    ) {
+      return {
+        ...baseMeta,
+        allowed: false,
+        blockedReason: 'LAST_VERIFIED_BACKUP_PROTECTED',
+        lastVerifiedBackupProtected: true,
+        detail:
+          'Refusing to retire old mirror copy before a replacement mirror copy is independently verified (exists, size, and SHA-256 checksum).',
+      };
+    }
+    return {
+      ...baseMeta,
+      allowed: true,
+      blockedReason: null,
+      lastVerifiedBackupProtected: true,
+      oldMirrorShardId,
+      replacementShardId,
+    };
+  }
+
+  if (operation === 'redistribute') {
+    const plan = planStorageDistribution(input);
+    return {
+      ...baseMeta,
+      allowed: true,
+      blockedReason: null,
+      copyAndVerifyBeforeRetire: true,
+      lastVerifiedBackupProtected: true,
+      plan,
+    };
+  }
+
+  return {
+    ...baseMeta,
+    allowed: false,
+    blockedReason: `UNSUPPORTED_STORAGE_OPERATION:${operation}`,
+  };
+}
