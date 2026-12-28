@@ -864,11 +864,17 @@ export function computeHoverCardPlacement(
   cardWidth = 340,
   cardHeight = 128,
 ): HoverCardPlacement {
-  const half = cardWidth / 2;
-  const leftPx = Math.max(20, Math.min(canvasWidth - cardWidth - 20, nodeX - half));
+  const margin = canvasWidth < 520 ? 12 : 20;
+  const effectiveCardWidth = Math.max(
+    200,
+    Math.min(cardWidth, Math.max(200, canvasWidth - margin * 2)),
+  );
+  const half = effectiveCardWidth / 2;
+  const maxLeft = Math.max(margin, canvasWidth - effectiveCardWidth - margin);
+  const leftPx = Math.max(margin, Math.min(maxLeft, nodeX - half));
   const preferBelow = nodeY < canvasHeight - cardHeight - 78;
   const topPx = preferBelow
-    ? Math.min(canvasHeight - cardHeight - 16, nodeY + 56)
+    ? Math.min(Math.max(16, canvasHeight - cardHeight - 16), nodeY + 56)
     : Math.max(16, nodeY - cardHeight - 46);
   return {
     leftPx: Math.round(leftPx),
