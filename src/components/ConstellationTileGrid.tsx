@@ -404,16 +404,23 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   useEffect(() => {
     const el = stageRef.current || containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    let prevIsMobile = (typeof window !== 'undefined' ? window.innerWidth : 1280) < 640;
     const measure = () => {
-      const nextW = Math.max(760, Math.round(el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280)));
-      const nextH = Math.max(
-        480,
-        Math.round(
-          fullScreen
-            ? (typeof window !== 'undefined' ? window.innerHeight : el.clientHeight || 760)
-            : (el.clientHeight || 700),
-        ),
-      );
+      const visualH =
+        typeof window !== 'undefined' && window.visualViewport
+          ? window.visualViewport.height
+          : undefined;
+      const rawW = el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+      const rawH = fullScreen
+        ? (visualH ?? (typeof window !== 'undefined' ? window.innerHeight : el.clientHeight || 760))
+        : (el.clientHeight || 700);
+      const nextW = Math.max(280, Math.round(rawW));
+      const nextH = Math.max(320, Math.round(rawH));
+      const nextIsMobile = nextW < 640;
+      if (nextIsMobile !== prevIsMobile) {
+        prevIsMobile = nextIsMobile;
+        setFocusPan({ x: 0, y: 0 });
+      }
       setContainerWidth(nextW);
       setContainerHeight(nextH);
     };
@@ -421,9 +428,13 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    window.visualViewport?.addEventListener('resize', measure);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
     };
   }, [fullScreen]);
 
@@ -917,7 +928,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       data-zoom={cameraZoom.toFixed(2)}
       className={`atax-constellation-no-scrollbar ${
         fullScreen
-          ? 'fixed inset-0 z-0 h-dvh w-screen rounded-none border-0'
+          ? 'fixed inset-0 z-0 h-dvh w-full rounded-none border-0'
           : 'relative w-full rounded-lg border scroll-mt-24'
       } focus:outline-none focus-visible:ring-2 ${gridClassName}`}
       style={{
@@ -1013,8 +1024,12 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         {/* Floating top overlay controls (canvas title + compact Zoom & Theme controls) */}
         <div
           data-constellation-overlay="true"
-          className="pointer-events-none absolute inset-x-0 z-30 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 pb-2"
-          style={{ top: `${effectiveTopOffset}px` }}
+          className="pointer-events-none absolute inset-x-0 z-30 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 pb-2"
+          style={{
+            top: `max(${effectiveTopOffset}px, env(safe-area-inset-top))`,
+            paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+            paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+          }}
         >
           <div className="pointer-events-auto min-w-0">
             {canvasTitle && (
@@ -1599,7 +1614,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                             </button>
 
                             <div
-                              className="pointer-events-none absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap px-1 text-center text-[11px] font-medium leading-tight"
+                              className="pointer-events-none absolute left-1/2 top-full mt-1 -translate-x-1/2 max-w-[110px] sm:max-w-[150px] truncate whitespace-nowrap px-1 text-center text-[11px] font-medium leading-tight"
                               style={{
                                 color: palette.labelText,
                                 textShadow:
@@ -1677,7 +1692,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         {spawnDrag && (
           <svg
             aria-hidden="true"
-            className="pointer-events-none fixed inset-0 z-40 h-screen w-screen overflow-visible"
+            className="pointer-events-none fixed inset-0 z-40 h-dvh w-full overflow-visible"
           >
             <line
               x1={spawnDrag.startX}
@@ -1707,7 +1722,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             aria-label={`Previous constellation: ${prevPage.label}`}
             title={`Previous: ${prevPage.label}`}
             onClick={() => goToPage(nav.activeIndex - 1)}
-            className="atax-arrow-beacon absolute left-5 top-[44%] z-30 flex h-10 w-10 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+            className="atax-arrow-beacon absolute left-1.5 sm:left-5 top-[44%] z-30 flex h-11 w-11 cursor-pointer touch-manipulation items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
             style={
               {
                 '--arrow-nudge': '-4px',
@@ -1729,7 +1744,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             aria-label={`Next constellation: ${nextPage.label}`}
             title={`Next: ${nextPage.label}`}
             onClick={() => goToPage(nav.activeIndex + 1)}
-            className="atax-arrow-beacon absolute right-5 top-[44%] z-30 flex h-10 w-10 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+            className="atax-arrow-beacon absolute right-1.5 sm:right-5 top-[44%] z-30 flex h-11 w-11 cursor-pointer touch-manipulation items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
             style={
               {
                 '--arrow-nudge': '4px',
@@ -1750,16 +1765,19 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             data-constellation-group-header={activePage.id}
             data-constellation-overlay="true"
             aria-live="polite"
-            className="atax-section-title-fade absolute left-1/2 z-20 flex w-full max-w-[560px] flex-col items-center px-4 text-center"
+            className="atax-section-title-fade absolute left-1/2 z-20 flex w-full max-w-[min(560px,calc(100%-2rem))] flex-col items-center px-3 sm:px-4 text-center"
             style={{
-              bottom: fullScreen && footerSlot ? '72px' : '24px',
+              bottom: fullScreen && footerSlot
+                ? 'calc(72px + env(safe-area-inset-bottom))'
+                : 'max(20px, env(safe-area-inset-bottom))',
               transform: `translate(-50%, ${titleTransitioning ? '10px' : '0px'})`,
               opacity: titleTransitioning ? 0 : 0.96,
             }}
           >
             <div
-              className="pointer-events-none font-display text-lg sm:text-xl font-bold uppercase tracking-[0.2em] leading-tight"
+              className="pointer-events-none font-display font-bold uppercase tracking-[0.16em] sm:tracking-[0.2em] leading-tight"
               style={{
+                fontSize: 'clamp(0.95rem, 0.75rem + 1vw, 1.25rem)',
                 color: activePalette.headerText,
                 textShadow:
                   mode === 'dark'
@@ -1816,15 +1834,20 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                       aria-label={`View ${page.label}`}
                       data-testid={`constellation-pip-${page.id}`}
                       onClick={() => goToPage(page.index)}
-                      className="cursor-pointer rounded-full transition-all duration-300 focus:outline-none focus-visible:ring-2"
-                      style={{
-                        width: isActive ? '24px' : '8px',
-                        height: '8px',
-                        backgroundColor: isActive ? pipPalette.stroke : skin.ambientStarColor,
-                        opacity: isActive ? 0.95 : 0.34,
-                        boxShadow: isActive ? `0 0 12px ${pipPalette.glow}` : undefined,
-                      }}
-                    />
+                      className="flex min-h-[28px] min-w-[28px] cursor-pointer touch-manipulation items-center justify-center rounded-full bg-transparent p-1.5 transition-all duration-300 focus:outline-none focus-visible:ring-2"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="block rounded-full transition-all duration-300"
+                        style={{
+                          width: isActive ? '24px' : '8px',
+                          height: '8px',
+                          backgroundColor: isActive ? pipPalette.stroke : skin.ambientStarColor,
+                          opacity: isActive ? 0.95 : 0.34,
+                          boxShadow: isActive ? `0 0 12px ${pipPalette.glow}` : undefined,
+                        }}
+                      />
+                    </button>
                   );
                 })}
               </div>
@@ -1836,7 +1859,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         {floatingNotices && (
           <div
             data-constellation-overlay="true"
-            className="pointer-events-none absolute left-4 sm:left-6 z-25 flex flex-col gap-2 max-w-[340px]"
+            className="pointer-events-none absolute left-3 right-3 sm:left-6 sm:right-auto z-25 flex flex-col gap-2 max-w-none sm:max-w-[340px]"
             style={{ top: `${effectiveTopOffset + 54}px` }}
           >
             <div className="pointer-events-auto">{floatingNotices}</div>
@@ -1854,7 +1877,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
               data-testid="constellation-hover-card"
               onMouseEnter={() => setHoveredId(item.id)}
               onMouseLeave={() => setHoveredId(null)}
-              className="absolute z-40 w-[360px] max-w-[calc(100%-32px)] px-4 py-3 transition-opacity duration-150"
+              className="absolute z-40 w-[min(360px,calc(100%-24px))] px-3.5 sm:px-4 py-3 transition-opacity duration-150"
               style={{
                 left: `${hoverPlacement.leftPx}px`,
                 top: `${hoverPlacement.topPx}px`,
@@ -1912,7 +1935,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
               {item.detailBody && <div className="mt-2">{item.detailBody}</div>}
 
               <div
-                className="mt-2 flex items-center justify-between gap-3 text-[10px] font-mono whitespace-nowrap"
+                className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10px] font-mono"
                 style={{ color: palette.subtitleText }}
               >
                 <span className="truncate">{item.meta || hoveredEntry.page.label}</span>
@@ -1944,11 +1967,12 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
               data-constellation-overlay="true"
               data-testid="constellation-detail-overlay"
               variant="overlay"
-              className={`absolute z-40 flex flex-col overflow-hidden ${item.overlayWidthClass || 'w-[min(64vw,860px)] max-w-[calc(100vw-24px)]'}`}
+              className={`absolute z-40 flex flex-col overflow-hidden inset-x-3 sm:inset-x-auto sm:right-6 ${item.overlayWidthClass || 'w-auto sm:w-[min(64vw,860px)] sm:max-w-[calc(100vw-48px)]'}`}
               style={{
-                right: '24px',
-                top: `${effectiveTopOffset + 48}px`,
-                bottom: footerSlot && fullScreen ? '72px' : '28px',
+                top: `max(${effectiveTopOffset + 48}px, calc(env(safe-area-inset-top) + 48px))`,
+                bottom: footerSlot && fullScreen
+                  ? 'calc(72px + env(safe-area-inset-bottom))'
+                  : 'max(16px, env(safe-area-inset-bottom))',
               }}
               onPointerDown={(e) => e.stopPropagation()}
               onWheel={(e) => e.stopPropagation()}
@@ -1979,7 +2003,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                   data-testid="constellation-detail-close"
                   aria-label="Close details overlay"
                   onClick={closeOverlay}
-                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer"
+                  className="shrink-0 inline-flex min-h-[36px] sm:min-h-0 items-center gap-1 px-2.5 py-2 sm:px-2 sm:py-1 text-[11px] font-mono uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer touch-manipulation"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Close</span>
@@ -2035,9 +2059,10 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           data-constellation-overlay="true"
           className={
             fullScreen
-              ? 'fixed inset-x-4 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-3 z-30 max-w-[calc(100vw-32px)] px-4 py-2'
-              : 'relative z-20 px-5 py-2.5'
+              ? 'fixed inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-30 max-w-[calc(100%-1.5rem)] px-3 sm:px-4 py-2'
+              : 'relative z-20 px-3 sm:px-5 py-2.5'
           }
+          style={fullScreen ? { bottom: 'max(0.75rem, env(safe-area-inset-bottom))' } : undefined}
         >
           {footerSlot}
         </BaseTransparentWidget>
