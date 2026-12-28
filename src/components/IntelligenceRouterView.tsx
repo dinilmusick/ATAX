@@ -221,13 +221,66 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
       <ConstellationTileGrid
         fullScreen
         overlayTopOffsetPx={overlayTopOffsetPx}
-        ariaLabel="Intelligence Router Constellation Menu"
-        canvasTitle="Intelligence Router Models"
-        canvasSubtitle="Hover any model for 5D routing scores & tags · Double-click to tune dials"
+        ariaLabel="Indra Constellation Menu"
+        canvasTitle="Indra"
+        canvasSubtitle="Click to center · Double-click to tune 5D routing dials"
         canvasTestId="intelligence-constellation-canvas"
         selectedItemId={selectedTileId}
+        onSelectItem={(id) => setSelectedTileId(id)}
         onReorder={setTileOrder}
         emptyText="No models match the active readiness filter."
+        floatingNotices={
+          (notWorkingAccounts.length > 0 || error || notice) ? (
+            <div className="flex flex-col gap-2">
+              {notWorkingAccounts.length > 0 && (
+                <div
+                  role="alert"
+                  data-base-transparent-widget="true"
+                  className="px-3.5 py-2.5 text-xs text-amber-200 backdrop-blur-[4px] flex flex-col gap-2"
+                  style={{ backgroundColor: 'rgba(120, 53, 15, 0.28)', outline: '1px solid rgba(251, 191, 36, 0.26)' }}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{notWorkingAccounts.length} key(s) tagged not_working</strong>:{' '}
+                      {notWorkingAccounts.map((a) => `${a.provider}:${a.alias}`).join(', ')}
+                    </span>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void runReadinessTest({ retestOnlyNotWorking: true })}
+                    disabled={testingReadiness}
+                  >
+                    {testingReadiness ? 'Retesting…' : 'Retest failed keys'}
+                  </Button>
+                </div>
+              )}
+              {error && (
+                <div
+                  role="alert"
+                  data-base-transparent-widget="true"
+                  className="px-3.5 py-2 text-xs text-rose-200 backdrop-blur-[4px] flex items-center gap-2"
+                  style={{ backgroundColor: 'rgba(136, 19, 55, 0.28)', outline: '1px solid rgba(251, 113, 133, 0.25)' }}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+              {notice && (
+                <div
+                  role="status"
+                  data-base-transparent-widget="true"
+                  className="px-3.5 py-2 text-xs text-emerald-200 backdrop-blur-[4px] flex items-center gap-2"
+                  style={{ backgroundColor: 'rgba(6, 78, 59, 0.26)', outline: '1px solid rgba(52, 211, 153, 0.24)' }}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>{notice}</span>
+                </div>
+              )}
+            </div>
+          ) : null
+        }
         headerActions={
           <div className="flex flex-wrap items-center gap-3">
             {(['all','ready','unavailable'] as const).map(tab => {
@@ -267,6 +320,14 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
             </button>
           </div>
         }
+        onDetailItemChange={(detailId) => {
+          if (!detailId) {
+            setSelected(null);
+            return;
+          }
+          const match = orderedModels.find((m) => modelTileId(m) === detailId);
+          if (match) openModel(match);
+        }}
         groups={(() => {
           const map = new Map<string, ConstellationMenuGroup>();
           orderedModels.forEach((model) => {
@@ -290,6 +351,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
                 : model.readinessStatus === 'unavailable'
                   ? 'Down'
                   : 'Unknown';
+            const isActiveDetail = selected && modelTileId(selected) === id;
             group.items.push({
               id,
               title: model.displayName,
@@ -310,13 +372,95 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
               selected: selectedTileId === id,
               ariaLabel: `${model.displayName}, ${fingerprint(model)}`,
               detailBody: (
-                <div className="grid grid-cols-5 gap-1.5 rounded border border-white/10 bg-black/25 px-2 py-1.5 text-center font-mono text-[10px]">
+                <div className="grid grid-cols-5 gap-1.5 px-2 py-1.5 text-center font-mono text-[10px]">
                   {DIMENSIONS.map((d) => (
                     <div key={d.key} className="flex flex-col">
                       <span className="opacity-65">{d.short}</span>
                       <span className="font-semibold">{Math.round(Number(model.dimensions?.[d.key] ?? 0))}</span>
                     </div>
                   ))}
+                </div>
+              ),
+              overlaySubtitle:
+                model.providers?.map((p) => `${p.providerId}:${p.modelId}`).join(' · ') ||
+                `${model.providerId}:${model.modelId}`,
+              overlayContent: (
+                <div className="space-y-5">
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+                    {DIMENSIONS.map((d) => (
+                      <Dial
+                        key={d.key}
+                        label={d.label}
+                        value={isActiveDetail ? draft[d.key] : Number(model.dimensions?.[d.key] ?? 0)}
+                        onChange={(v) => {
+                          if (!isActiveDetail) openModel(model);
+                          setDraft((prev) => ({ ...prev, [d.key]: v }));
+                        }}
+                      />
+                    ))}
+                  </div>
+
+                  <div>
+                    <div className="mb-2 text-[10px] uppercase tracking-wider text-white/55">Domain tags</div>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {(isActiveDetail ? tags : model.domainTags ?? []).map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            if (!isActiveDetail) openModel(model);
+                            setTags((prev) => prev.filter((v) => v !== tag));
+                          }}
+                          className="px-2 py-1 text-[10px] font-mono text-white/80 hover:text-white cursor-pointer"
+                          style={{ backgroundColor: 'rgba(255,255,255,0.06)', outline: '1px solid rgba(255,255,255,0.14)' }}
+                        >
+                          {tag} ×
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        value={isActiveDetail ? tagInput : ''}
+                        onChange={(e) => {
+                          if (!isActiveDetail) openModel(model);
+                          setTagInput(e.target.value);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addTag();
+                          }
+                        }}
+                        placeholder="supabase, coding, audio-dsp…"
+                        className="min-w-0 flex-1 bg-white/[0.05] px-2.5 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                      />
+                      <Button variant="secondary" size="sm" onClick={addTag}>Add tag</Button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-[10px] uppercase tracking-wider text-white/55">Live provider variants</div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {(model.providers ?? [{ providerId: model.providerId, modelId: model.modelId, accountCount: model.accountCount }]).map((p) => (
+                        <div
+                          key={`${p.providerId}:${p.modelId}`}
+                          className="px-2.5 py-2 text-[10px]"
+                          style={{ backgroundColor: 'rgba(255,255,255,0.04)', outline: '1px solid rgba(255,255,255,0.08)' }}
+                        >
+                          <div className="font-semibold text-white/90">{p.providerId}</div>
+                          <div className="font-mono text-white/55 break-all">{p.modelId}</div>
+                          <div className="text-white/45">{p.accountCount} account(s)</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
+                    <Button variant="primary" size="md" onClick={() => void save()} disabled={saving}>
+                      <Save className="w-3.5 h-3.5" />
+                      {saving ? 'Saving…' : 'Save profile'}
+                    </Button>
+                  </div>
                 </div>
               ),
               onClick: () => setSelectedTileId(id),
@@ -326,87 +470,6 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
           return [...map.values()];
         })()}
       />
-
-      {(notWorkingAccounts.length > 0 || error || notice) && (
-        <div
-          data-constellation-overlay="true"
-          className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(860px,calc(100vw-32px))] flex flex-col gap-2"
-          style={{ top: `${overlayTopOffsetPx + 50}px` }}
-        >
-          {notWorkingAccounts.length > 0 && (
-            <div role="alert" className="rounded-md border border-amber-500/40 bg-amber-950/75 backdrop-blur-md px-4 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  <strong>{notWorkingAccounts.length} key(s) tagged not_working</strong>:{' '}
-                  {notWorkingAccounts.map(a=>`${a.provider}:${a.alias}`).join(', ')}
-                </span>
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={()=>void runReadinessTest({ retestOnlyNotWorking: true })}
-                disabled={testingReadiness}
-              >
-                {testingReadiness ? 'Retesting…' : 'Retest failed keys'}
-              </Button>
-            </div>
-          )}
-          {error && <div role="alert" className="rounded-md border border-rose-500/40 bg-rose-950/75 backdrop-blur-md px-4 py-2 text-xs text-rose-200 flex items-center gap-2"><AlertTriangle className="w-4 h-4"/>{error}</div>}
-          {notice && <div role="status" className="rounded-md border border-emerald-500/40 bg-emerald-950/70 backdrop-blur-md px-4 py-2 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
-        </div>
-      )}
-
-      {selected && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" onClick={()=>setSelected(null)}>
-          <Surface variant="panel" role="dialog" aria-label={`Edit intelligence profile for ${selected.displayName}`} onClick={e=>e.stopPropagation()} className="w-full max-w-3xl overflow-hidden">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--atax-theme-node-border)] px-5 py-4">
-              <div className="min-w-0">
-                <h2 className="atax-text-h2 truncate text-[var(--atax-theme-node-text)]">{selected.displayName}</h2>
-                <p className="mt-1 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-                  {selected.providers?.map(p=>p.providerId + ':' + p.modelId).join(' · ') || selected.providerId + ':' + selected.modelId}
-                </p>
-              </div>
-              <Button variant="ghost" size="sm" onClick={()=>setSelected(null)} aria-label="Close"><X className="w-4 h-4"/></Button>
-            </div>
-
-            <div className="space-y-5 p-5">
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-                {DIMENSIONS.map(d=><Dial key={d.key} label={d.label} value={draft[d.key]} onChange={v=>setDraft(prev=>({...prev,[d.key]:v}))}/>)}
-              </div>
-
-              <div>
-                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Domain tags</div>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {tags.map(tag=><button key={tag} type="button" onClick={()=>setTags(prev=>prev.filter(v=>v!==tag))} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2 py-1 text-[10px] font-mono hover:border-[var(--atax-theme-accent)]">{tag} ×</button>)}
-                </div>
-                <div className="flex gap-2">
-                  <input value={tagInput} onChange={e=>setTagInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addTag();}}} placeholder="supabase, coding, audio-dsp…" className="min-w-0 flex-1 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-2.5 py-2 text-xs text-[var(--atax-theme-node-text)]"/>
-                  <Button variant="secondary" size="sm" onClick={addTag}>Add tag</Button>
-                </div>
-              </div>
-
-              <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3">
-                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Live provider variants</div>
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {(selected.providers ?? [{providerId:selected.providerId,modelId:selected.modelId,accountCount:selected.accountCount}]).map(p=>(
-                    <div key={p.providerId+':'+p.modelId} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2.5 py-2 text-[10px]">
-                      <div className="font-semibold">{p.providerId}</div>
-                      <div className="font-mono text-[var(--atax-theme-text-muted)] break-all">{p.modelId}</div>
-                      <div className="text-[var(--atax-theme-text-muted)]">{p.accountCount} account(s)</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--atax-theme-node-border)] px-5 py-3">
-              <Button variant="ghost" size="md" onClick={()=>setSelected(null)}>Cancel</Button>
-              <Button variant="primary" size="md" onClick={()=>void save()} disabled={saving}><Save className="w-3.5 h-3.5"/>{saving ? 'Saving…' : 'Save profile'}</Button>
-            </div>
-          </Surface>
-        </div>
-      )}
     </div>
   );
 }

@@ -35,6 +35,7 @@ import {
   Unlock,
   Upload,
 } from 'lucide-react';
+import { BaseTransparentWidget } from '../../ui/BaseTransparentWidget';
 import type {
   AgoraBoardRecord,
   BoardArrowRouting,
@@ -503,9 +504,12 @@ export function AgoraBoardStyleInspector({
   onSendToChat,
 }: StyleInspectorProps) {
   return (
-    <div
+    <BaseTransparentWidget
+      variant="overlay"
       data-board-chrome="true"
-      className="pointer-events-auto flex w-56 flex-col gap-3 rounded-xl border border-white/[0.11] bg-[#080d19]/88 p-3 text-xs text-white/85 backdrop-blur-md shadow-[0_14px_34px_rgba(0,0,0,0.45)]"
+      data-board-inspector="true"
+      data-testid="agora-element-details-inspector"
+      className="pointer-events-auto flex w-56 flex-col gap-3 p-3 text-xs text-white/85"
     >
       {/* Stroke Color */}
       <div>
@@ -676,7 +680,7 @@ export function AgoraBoardStyleInspector({
           </div>
         </div>
       )}
-    </div>
+    </BaseTransparentWidget>
   );
 }
 

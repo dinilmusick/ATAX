@@ -159,7 +159,14 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
     activeTab === 'master' ||
     activeTab === 'brains' ||
     activeTab === 'intelligence' ||
-    activeTab === 'skills';
+    activeTab === 'skills' ||
+    activeTab === 'workflows' ||
+    activeTab === 'hydra' ||
+    activeTab === 'ferna' ||
+    activeTab === 'terra' ||
+    activeTab === 'deployments' ||
+    activeTab === 'messages' ||
+    activeTab === 'settings';
   const hasModuleSubNav = Boolean(activeModule && activeModule.subViews.length > 1);
   const overlayTopOffsetPx = hasModuleSubNav ? 114 : 74;
   const navToolbarVisible = activeTab !== 'master' || showMasterNav;
@@ -167,23 +174,22 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
   return (
     <div
       data-atax-ambient-shell="true"
+      data-atax-constellation-ui="true"
       className={`${
         activeTab === 'messages' || isFullScreenConstellationTab
           ? 'h-dvh min-h-0 overflow-hidden'
           : 'min-h-screen'
-      } relative bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col font-sans`}
+      } relative bg-[#030712] text-[var(--atax-theme-text)] flex flex-col font-sans`}
     >
-      {/* Shared seamless constellations backdrop for all non-constellation tabs */}
-      {!isFullScreenConstellationTab && (
-        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
-          <StarrySkyBackdrop
-            width={viewportSize.width}
-            height={viewportSize.height}
-            dimOpacity={0.22}
-            seedId="app-ambient-sky"
-          />
-        </div>
-      )}
+      {/* Single persistent Constellation UI starry sky backdrop across all tabs and loading states */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+        <StarrySkyBackdrop
+          width={viewportSize.width}
+          height={viewportSize.height}
+          dimOpacity={activeTab === 'master' ? 0.08 : 0.14}
+          seedId="atax-unified-constellation-sky"
+        />
+      </div>
 
       {/* Top Bar: Floating transparent Wordmark — Modules — Actions */}
       <header
@@ -362,7 +368,7 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
         className={
           isFullScreenConstellationTab
             ? 'fixed inset-0 z-0 h-dvh w-screen overflow-hidden'
-            : `relative z-10 ${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden w-full px-0' : 'flex-1 py-5 max-w-[1440px] w-full mx-auto px-4 sm:px-6'} flex flex-col bg-transparent`
+            : 'relative z-10 flex-1 py-5 max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col bg-transparent'
         }
       >
         {activeTab === 'master' && (
@@ -380,16 +386,32 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
           />
         )}
         {activeTab === 'hydra' && (
-          <HydraView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <HydraView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+          />
         )}
         {activeTab === 'ferna' && (
-          <FernaView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <FernaView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+          />
         )}
         {activeTab === 'terra' && (
-          <TerraView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <TerraView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+          />
         )}
         {activeTab === 'deployments' && (
-          <ActiveAtaxDeploymentsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <ActiveAtaxDeploymentsView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+          />
         )}
         {activeTab === 'intelligence' && (
           <IntelligenceRouterView
@@ -406,27 +428,30 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
           />
         )}
         {activeTab === 'workflows' && (
-          <WorkflowsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <WorkflowsView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+          />
         )}
         {activeTab === 'messages' && (
-          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-            <AgoraApprovalsBanner refreshTick={refreshTick} />
-            <div className="flex-1 min-h-0 overflow-hidden">
-              <RemoteMessagingView
-                refreshTick={refreshTick}
-                onLoadingChange={handleLoadingChange}
-                initialBrowserSessionId={deepLink.session}
-                initialBrowserAutoLive={deepLink.autolive}
-                initialBrowserProviderSessionId={deepLink.providerSessionId}
-                initialBrowserStartUrl={deepLink.startUrl}
-              />
-            </div>
+          <div className="relative h-full w-full overflow-hidden">
+            <RemoteMessagingView
+              refreshTick={refreshTick}
+              onLoadingChange={handleLoadingChange}
+              overlayTopOffsetPx={overlayTopOffsetPx}
+              initialBrowserSessionId={deepLink.session}
+              initialBrowserAutoLive={deepLink.autolive}
+              initialBrowserProviderSessionId={deepLink.providerSessionId}
+              initialBrowserStartUrl={deepLink.startUrl}
+            />
           </div>
         )}
         {activeTab === 'settings' && (
           <SettingsView
             refreshTick={refreshTick}
             onLoadingChange={handleLoadingChange}
+            overlayTopOffsetPx={overlayTopOffsetPx}
           />
         )}
         {activeTab === 'local' && (
@@ -479,7 +504,7 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col items-center justify-center p-6">
+        <div className="min-h-screen bg-[#030712] text-[var(--atax-theme-text)] flex flex-col items-center justify-center p-6">
           <div className="max-w-xl w-full border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-6 rounded-sm shadow-lg">
             <h1 className="font-display text-lg font-bold tracking-wide uppercase mb-2 text-[var(--atax-theme-accent)]">
               ATAX Interface Recovery

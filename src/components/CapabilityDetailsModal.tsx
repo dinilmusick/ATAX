@@ -38,6 +38,7 @@ import {
 interface CapabilityDetailsModalProps {
   mode: 'create' | 'edit';
   initialCapability?: CapabilityRecord | null;
+  embedded?: boolean;
   onClose: () => void;
   onSaved: (saved: CapabilityRecord) => void;
   onDeleted?: (deletedId: string) => void;
@@ -194,6 +195,7 @@ function createDraftFromEndpoint(ep: CapabilityEndpointRecord): EndpointDraft {
 export function CapabilityDetailsModal({
   mode,
   initialCapability,
+  embedded = false,
   onClose,
   onSaved,
   onDeleted,
@@ -462,24 +464,22 @@ export function CapabilityDetailsModal({
   const epSkillWords = endpointDraft ? countMarkdownWords(endpointDraft.skillMd) : 0;
   const epRulesWords = endpointDraft ? countMarkdownWords(endpointDraft.rulesMd) : 0;
 
-  return (
+  const innerContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={
-        endpointDraft
-          ? endpointDraft.editingSlug
-            ? `Edit Endpoint ${endpointDraft.name}`
-            : 'New Capability Endpoint'
-          : mode === 'create'
-            ? 'New Capability'
-            : `Edit ${name || 'Capability'}`
+      className={
+        embedded
+          ? 'flex flex-col h-full min-h-0 overflow-hidden bg-transparent text-white/90'
+          : 'w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]'
       }
     >
-      <Surface className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--atax-theme-grid)]">
+      {/* Header */}
+      <div
+        className={
+          embedded
+            ? 'flex items-center justify-between px-4 py-2.5 border-b border-white/[0.08]'
+            : 'flex items-center justify-between px-5 py-3.5 border-b border-[var(--atax-theme-grid)]'
+        }
+      >
           <div className="flex items-center gap-2.5 min-w-0">
             {endpointDraft ? (
               <>
@@ -1110,6 +1110,30 @@ export function CapabilityDetailsModal({
             </>
           )}
         </div>
+      </div>
+  );
+
+  if (embedded) {
+    return innerContent;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={
+        endpointDraft
+          ? endpointDraft.editingSlug
+            ? `Edit Endpoint ${endpointDraft.name}`
+            : 'New Capability Endpoint'
+          : mode === 'create'
+            ? 'New Capability'
+            : `Edit ${name || 'Capability'}`
+      }
+    >
+      <Surface className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]">
+        {innerContent}
       </Surface>
     </div>
   );

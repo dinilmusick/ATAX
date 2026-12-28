@@ -75,7 +75,8 @@ import {
 } from './BranchingLogicNodes';
 import { GroupBoxNode, StickyNoteNode } from './GraphAnnotationNodes';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
-import { ConstellationTile, ConstellationTileGrid } from './ConstellationTileGrid';
+import { ConstellationTile, ConstellationTileGrid, type ConstellationMenuGroup } from './ConstellationTileGrid';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 import { IconButton } from './IconButton';
 import { Button } from './ui/Button';
 import { SelectInput, Surface, TextInput } from './ui/Surface';
@@ -179,6 +180,7 @@ import { WorkflowValidationBar } from './WorkflowValidationBar';
 interface WorkflowsViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
 }
 
 const WORKFLOW_NODE_TYPES: NodeTypes = {
@@ -3077,7 +3079,7 @@ function WorkflowCanvas({
   );
 }
 
-export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsViewProps) {
+export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 114 }: WorkflowsViewProps) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [remoteWorkers, setRemoteWorkers] = useState<DiscoveredRemoteWorker[]>([]);
@@ -3243,8 +3245,12 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
 
   if (activeWorkflow) {
     return (
-      <ReactFlowProvider>
-        <WorkflowCanvas
+      <div
+        className="h-full w-full flex flex-col overflow-hidden px-3 pb-3"
+        style={{ paddingTop: `${overlayTopOffsetPx}px` }}
+      >
+        <ReactFlowProvider>
+          <WorkflowCanvas
           key={activeWorkflow.id}
           workflow={activeWorkflow}
           allWorkflows={workflows}
@@ -3302,429 +3308,363 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
               `Created reusable Techne Workflow "${res.newReusableWorkflow.name}" from Goal instance.`
             );
           }}
-        />
-      </ReactFlowProvider>
+          />
+        </ReactFlowProvider>
+      </div>
     );
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4 border-b border-[var(--atax-theme-grid)] pb-4">
-        <div>
-          <h2 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
-            Techne · Workflows
-          </h2>
-          <p className="text-xs font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
-            Goal → Workflow Nodes → Workflow Node Graph → Graph Nodes
-          </p>
-        </div>
+  const goalInstances = workflows.filter(isGoalWorkflowInstance);
+  const reusableWorkflows = workflows.filter(isReusableWorkflow);
 
-        <IconButton
-          label="Create workflow"
-          size="icon"
-          variant="softAccent"
-          themeSurface="button"
-          onClick={() => setCreating((v) => !v)}
-        >
-          <Plus className="w-4 h-4" />
-        </IconButton>
-      </div>
+  const constellationGroups: ConstellationMenuGroup[] = (() => {
+    const map = new Map<string, ConstellationMenuGroup>();
 
-      {creating && (
-        <form
-          onSubmit={handleCreateWorkflow}
-          data-theme-surface="panel"
-          className="bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-accent)] p-4 rounded-sm space-y-3 max-w-xl"
-        >
-          <div className="atax-text-label font-bold text-[var(--atax-theme-accent)]">
-            Create Workflow
-          </div>
-          <TextInput
-            type="text"
-            required
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="Workflow name (e.g. PR Release Pipeline)"
-            className="w-full text-sm px-3 py-2 rounded-xs"
-          />
-          <TextInput
-            type="text"
-            value={newDescription}
-            onChange={(e) => setNewDescription(e.target.value)}
-            placeholder="Short description (optional)"
-            className="w-full text-xs px-3 py-2 rounded-xs"
-          />
-          <div className="flex items-center justify-end gap-2">
-            <IconButton
-              label="Cancel"
-              size="icon"
-              variant="ghost"
-              themeSurface={false}
-              onClick={() => setCreating(false)}
-              className="border-[var(--atax-theme-node-border)]"
+    const buildWorkflowOverlay = (wf: WorkflowDefinition, isInstance: boolean) => (
+      <div className="space-y-4">
+        <p className="text-xs leading-relaxed text-white/70">
+          {wf.description || 'No description provided.'}
+        </p>
+        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {[
+            ['Status', wf.status],
+            ['Revision', String(wf.revision ?? 1)],
+            ['Scope', wf.scope || 'workspace'],
+            ['Owner module', wf.ownerModule || 'Techne'],
+            ['Kind', isInstance ? 'Goal instance' : (wf.kind || 'saved')],
+            ['Goal', wf.goalTitle || wf.goalId || '—'],
+            ['Last run', wf.lastRunId || '—'],
+            ['Updated', wf.updatedAt],
+          ].map(([label, value]) => (
+            <BaseTransparentWidget
+              key={label}
+              variant="notice"
+              className="px-3 py-2"
             >
-              <X className="w-4 h-4" />
-            </IconButton>
+              <dt className="text-[10px] font-mono uppercase text-white/50">{label}</dt>
+              <dd className="mt-0.5 break-words text-xs text-white/90">{value}</dd>
+            </BaseTransparentWidget>
+          ))}
+        </dl>
+        {wf.provenance && (
+          <BaseTransparentWidget variant="notice" className="px-3 py-2 text-[11px] font-mono text-white/70">
+            From {wf.provenance.sourceWorkflowName} (rev {wf.provenance.sourceWorkflowRevision})
+            {wf.provenance.locallyModified ? ' · Modified locally' : ''}
+          </BaseTransparentWidget>
+        )}
+        <div className="flex flex-wrap items-center gap-2 pt-2">
+          <Button
+            variant="softAccent"
+            size="sm"
+            onClick={() => setWorkflowStack([wf.id])}
+          >
+            <Workflow className="mr-1.5 h-3.5 w-3.5" /> Open Workflow Graph
+          </Button>
+          {!isInstance && (
             <Button
-              type="submit"
-              variant="softAccent"
-              size="icon"
-              themeSurface={false}
-              aria-label="Create and open workflow"
-              title="Create & Open"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setInstantiatingSource(wf);
+                setInstanceGoalTitle('');
+              }}
             >
-              <Check className="w-4 h-4" />
+              <GitFork className="mr-1.5 h-3.5 w-3.5" /> Instantiate for Goal
             </Button>
-          </div>
-        </form>
-      )}
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => {
+              handleDeleteWorkflow(wf.id, e);
+              if (detailWorkflow?.id === wf.id) setDetailWorkflow(null);
+            }}
+            className="text-rose-300 hover:text-rose-200"
+          >
+            <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
+          </Button>
+        </div>
+      </div>
+    );
 
-      <TemporaryWorkflowsSection
-        refreshTick={refreshTick}
-        onPromoteWorkflow={(twf) => {
-          const promoted = createWorkflowDefinition(
-            twf.name || twf.id,
-            twf.description || `Promoted from temporary workflow ${twf.id}`
-          );
-          const next = [...workflows, promoted];
+    for (const wf of reusableWorkflows) {
+      const modKey = wf.ownerModule || 'general';
+      let group = map.get(modKey);
+      if (!group) {
+        group = {
+          id: modKey,
+          label: wf.ownerModule || 'Reusable Workflows',
+          subtitle: 'Techne presets',
+          motif: 'flow',
+          tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
+          items: [],
+          onAdd: () => setCreating(true),
+          addLabel: 'New workflow',
+        };
+        map.set(modKey, group);
+      }
+      const shortLabel = wf.name.length > 15 ? `${wf.name.slice(0, 14).trim()}…` : wf.name;
+      group.items.push({
+        id: wf.id,
+        title: wf.name,
+        shortLabel,
+        subtitle: wf.ownerModule || 'Workflow',
+        description: wf.description || `Reusable ${wf.ownerModule || 'Techne'} workflow.`,
+        statusLabel: wf.status,
+        meta: wf.revision ? `rev ${wf.revision}${wf.scope ? ` · ${wf.scope}` : ''}` : (wf.scope || 'Reusable workflow'),
+        icon: <Workflow className="w-5 h-5" aria-hidden="true" />,
+        selected: selectedWorkflowId === wf.id,
+        ariaLabel: `Workflow ${wf.name}`,
+        overlaySubtitle: 'Reusable Workflow',
+        overlayContent: buildWorkflowOverlay(wf, false),
+        onClick: () => setSelectedWorkflowId(wf.id),
+      });
+    }
+
+    if (goalInstances.length > 0) {
+      map.set('goal-instances', {
+        id: 'goal-instances',
+        label: 'Goal Workflow Instances',
+        subtitle: `Independently editable · ${goalInstances.length}`,
+        motif: 'flow',
+        tone: 'accent',
+        items: goalInstances.map((inst) => ({
+          id: inst.id,
+          title: inst.name,
+          shortLabel: inst.name.length > 15 ? `${inst.name.slice(0, 14).trim()}…` : inst.name,
+          subtitle: `Goal: ${inst.goalTitle || inst.goalId || 'Active Goal'}`,
+          description: inst.description || 'Goal-scoped workflow instance.',
+          statusLabel: inst.status,
+          meta: inst.provenance
+            ? `from rev ${inst.provenance.sourceWorkflowRevision}${inst.provenance.locallyModified ? ' · modified' : ''}`
+            : 'Goal instance',
+          icon: <GitFork className="w-5 h-5 text-violet-300" aria-hidden="true" />,
+          selected: selectedWorkflowId === inst.id,
+          ariaLabel: `Goal workflow instance ${inst.name}`,
+          overlaySubtitle: `Goal Instance · ${inst.goalTitle || inst.goalId || ''}`,
+          overlayContent: buildWorkflowOverlay(inst, true),
+          onClick: () => setSelectedWorkflowId(inst.id),
+        })),
+        onAdd: () => setCreating(true),
+        addLabel: 'New workflow',
+      });
+    }
+
+    const result = [...map.values()];
+    if (result.length === 0) {
+      result.push({
+        id: 'general',
+        label: 'Reusable Workflows',
+        subtitle: 'Techne presets',
+        motif: 'flow',
+        tone: 'primary',
+        items: [],
+        onAdd: () => setCreating(true),
+        addLabel: 'Create first workflow',
+      });
+    }
+    return result;
+  })();
+
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+      <ConstellationTileGrid
+        fullScreen
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        ariaLabel="Workflows Constellation Menu"
+        canvasTitle="Techne · Workflows"
+        canvasSubtitle="Click to center · Arrows cycle · Double-click to inspect & open graph"
+        canvasTestId="workflows-constellation-canvas"
+        selectedItemId={selectedWorkflowId}
+        onSelectItem={setSelectedWorkflowId}
+        onAdd={() => setCreating(true)}
+        addLabel="New workflow"
+        emptyText="No workflows yet — click + to create one."
+        onReorder={(reorderedIds) => {
+          const byId = new Map(workflows.map((w) => [w.id, w]));
+          const next = reorderedIds
+            .map((id) => byId.get(id))
+            .filter((w): w is WorkflowDefinition => Boolean(w));
           setWorkflows(next);
           saveWorkflows(next);
-          setWorkflowStack([promoted.id]);
         }}
-      />
-
-      {instanceNotice && (
-        <div
-          data-testid="workflow-instance-notice"
-          className="flex items-center justify-between gap-2 rounded-xs border border-violet-600/60 bg-violet-950/40 px-3 py-2 text-xs font-mono text-violet-200"
-        >
-          <span>{instanceNotice}</span>
+        headerActions={
           <button
             type="button"
-            onClick={() => setInstanceNotice(null)}
-            className="text-violet-300 hover:text-white cursor-pointer"
+            data-testid="workflows-create-btn"
+            aria-label="Create workflow"
+            title="Create workflow"
+            onClick={() => setCreating((v) => !v)}
+            className="inline-flex h-8 w-8 items-center justify-center bg-transparent border-0 text-white/75 hover:text-white transition-all hover:scale-110 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
           >
-            <X className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" aria-hidden="true" />
           </button>
+        }
+        floatingNotices={
+          <>
+            {instanceNotice && (
+              <BaseTransparentWidget
+                variant="notice"
+                data-testid="workflow-instance-notice"
+                className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-mono text-violet-200 max-w-md"
+              >
+                <span className="truncate">{instanceNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setInstanceNotice(null)}
+                  className="text-violet-300 hover:text-white cursor-pointer shrink-0"
+                  aria-label="Dismiss notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </BaseTransparentWidget>
+            )}
+            <TemporaryWorkflowsSection
+              refreshTick={refreshTick}
+              onPromoteWorkflow={(twf) => {
+                const promoted = createWorkflowDefinition(
+                  twf.name || twf.id,
+                  twf.description || `Promoted from temporary workflow ${twf.id}`
+                );
+                const next = [...workflows, promoted];
+                setWorkflows(next);
+                saveWorkflows(next);
+                setWorkflowStack([promoted.id]);
+              }}
+            />
+          </>
+        }
+        groups={constellationGroups}
+      />
+
+      {creating && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+          onClick={() => setCreating(false)}
+        >
+          <BaseTransparentWidget
+            as="form"
+            variant="overlay"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleCreateWorkflow as unknown as React.FormEventHandler<HTMLElement>}
+            className="w-full max-w-md p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-mono font-bold uppercase tracking-wider text-white/90">
+                Create Workflow
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel"
+                onClick={() => setCreating(false)}
+                className="text-white/60 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <TextInput
+              type="text"
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Workflow name (e.g. PR Release Pipeline)"
+              className="w-full text-sm px-3 py-2 rounded-xs"
+            />
+            <TextInput
+              type="text"
+              value={newDescription}
+              onChange={(e) => setNewDescription(e.target.value)}
+              placeholder="Short description (optional)"
+              className="w-full text-xs px-3 py-2 rounded-xs"
+            />
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setCreating(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="softAccent" size="sm">
+                <Check className="w-3.5 h-3.5 mr-1" /> Create &amp; Open
+              </Button>
+            </div>
+          </BaseTransparentWidget>
         </div>
       )}
 
       {instantiatingSource && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const goalLabel = instanceGoalTitle.trim() || 'Active Goal';
-            const goalId = `goal-${goalLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default'}`;
-            const sourceSnap = readWorkflowGraphSnapshot(instantiatingSource.id);
-            const { instanceWorkflow, instanceSnapshot } = instantiateWorkflowForGoal({
-              sourceWorkflow: instantiatingSource,
-              goalId,
-              goalTitle: goalLabel,
-              sourceSnapshot: sourceSnap,
-            });
-            persistWorkflowGraphSnapshot(instanceWorkflow.id, instanceSnapshot);
-            const next = [...workflows, instanceWorkflow];
-            setWorkflows(next);
-            saveWorkflows(next);
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+          onClick={() => {
             setInstantiatingSource(null);
             setInstanceGoalTitle('');
-            setInstanceNotice(
-              `Instantiated Goal Workflow Node "${instanceWorkflow.name}" from "${instantiatingSource.name}" (rev ${instantiatingSource.revision ?? 1}). Edits remain isolated from the source preset.`
-            );
-            setWorkflowStack([instanceWorkflow.id]);
           }}
-          data-testid="instantiate-goal-workflow-form"
-          className="bg-[var(--atax-theme-canvas-panel)] border border-violet-500/70 p-4 rounded-sm space-y-3 max-w-xl"
         >
-          <div className="text-xs font-mono font-bold uppercase text-violet-300">
-            Instantiate Reusable Workflow for Goal
-          </div>
-          <div className="text-xs text-[var(--atax-theme-text-muted)]">
-            Source preset: <span className="text-[var(--atax-theme-text)] font-semibold">{instantiatingSource.name}</span> (rev {instantiatingSource.revision ?? 1}). Editing the Goal instance will not mutate the reusable preset unless explicitly saved back.
-          </div>
-          <TextInput
-            type="text"
-            required
-            value={instanceGoalTitle}
-            onChange={(e) => setInstanceGoalTitle(e.target.value)}
-            placeholder="Target Goal name or ID (e.g. Q4 Release Goal)"
-            className="w-full text-xs px-3 py-2 rounded-xs"
-          />
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                setInstantiatingSource(null);
-                setInstanceGoalTitle('');
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="softAccent" size="xs">
-              <GitFork className="w-3.5 h-3.5 mr-1" />
-              Create Goal Instance
-            </Button>
-          </div>
-        </form>
-      )}
-
-      {workflows.some(isGoalWorkflowInstance) && (
-        <section aria-label="Goal Workflow Instances" data-testid="goal-workflow-instances-section" className="space-y-3">
-          <div className="flex items-center gap-2">
-            <GitFork className="w-4 h-4 text-violet-400" aria-hidden="true" />
-            <h3 className="atax-text-label font-semibold uppercase tracking-wider text-[var(--atax-theme-text)]">
-              Goal Workflow Instances
-            </h3>
-            <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
-              independently editable · {workflows.filter(isGoalWorkflowInstance).length}
-            </span>
-          </div>
-          <Surface variant="section" className="border-[var(--atax-theme-grid)] p-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {workflows.filter(isGoalWorkflowInstance).map((inst) => (
-                <div
-                  key={inst.id}
-                  onClick={() => setWorkflowStack([inst.id])}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setWorkflowStack([inst.id]);
-                  }}
-                  className="rounded-xs border border-violet-700/50 bg-[var(--atax-theme-canvas-panel-strong)] hover:border-violet-400 p-3 space-y-1.5 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs bg-violet-950/70 text-violet-200 border border-violet-700/60">
-                      Goal: {inst.goalTitle || inst.goalId}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <StatusLed status={inst.status} size="sm" />
-                      <button
-                        type="button"
-                        aria-label={`Delete workflow instance ${inst.name}`}
-                        onClick={(e) => handleDeleteWorkflow(inst.id, e)}
-                        className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#B91C1C] cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
-                    {inst.name}
-                  </div>
-                  {inst.provenance && (
-                    <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
-                      From {inst.provenance.sourceWorkflowName} (rev {inst.provenance.sourceWorkflowRevision})
-                      {inst.provenance.locallyModified ? ' · Modified locally' : ''}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </Surface>
-        </section>
-      )}
-
-      <section aria-label="Saved Workflows" className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Workflow className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
-          <h3 className="atax-text-label font-semibold uppercase tracking-wider text-[var(--atax-theme-text)]">
-            Reusable Workflows
-          </h3>
-          <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
-            Techne presets · {workflows.filter(isReusableWorkflow).length}
-          </span>
-        </div>
-
-      {workflows.filter(isReusableWorkflow).length === 0 ? (
-        <Surface variant="section" themeSurface={false} className="p-12 flex flex-col items-center justify-center gap-3">
-          <Workflow className="w-10 h-10 text-[var(--atax-theme-accent)]" aria-hidden="true" />
-          <div className="font-display text-base font-semibold text-[var(--atax-theme-text)]">
-            No Workflows Yet
-          </div>
-          <IconButton
-            label="Create first workflow"
-            title="Create workflow"
-            size="iconLg"
-            variant="softAccent"
-            themeSurface={false}
-            onClick={() => setCreating(true)}
-          >
-            <Plus className="w-5 h-5" />
-          </IconButton>
-        </Surface>
-      ) : (
-        <ConstellationTileGrid
-          ariaLabel="Workflows Constellation Menu"
-          canvasTitle="Reusable Workflows"
-          canvasSubtitle="Hover any node for details & quick actions · Double-click to inspect & edit"
-          canvasTestId="workflows-constellation-canvas"
-          selectedItemId={selectedWorkflowId}
-          onReorder={(reorderedIds) => {
-            const byId = new Map(workflows.map((w) => [w.id, w]));
-            const next = reorderedIds
-              .map((id) => byId.get(id))
-              .filter((w): w is WorkflowDefinition => Boolean(w));
-            setWorkflows(next);
-            saveWorkflows(next);
-          }}
-          groups={(() => {
-            const map = new Map<string, {
-              id: string;
-              label: string;
-              subtitle?: string;
-              motif: 'flow';
-              tone: 'primary' | 'secondary' | 'accent';
-              items: Array<{
-                id: string;
-                title: string;
-                shortLabel: string;
-                subtitle?: string;
-                description?: string;
-                statusLabel?: string;
-                meta?: string;
-                icon: React.ReactNode;
-                selected: boolean;
-                ariaLabel: string;
-                detailBody: React.ReactNode;
-                onClick: () => void;
-                onDoubleClick: () => void;
-              }>;
-              onAdd?: () => void;
-              addLabel?: string;
-            }>();
-            for (const wf of workflows.filter(isReusableWorkflow)) {
-              const modKey = wf.ownerModule || 'general';
-              let group = map.get(modKey);
-              if (!group) {
-                group = {
-                  id: modKey,
-                  label: wf.ownerModule || 'General workflows',
-                  subtitle: 'Workflow Constellation',
-                  motif: 'flow',
-                  tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
-                  items: [],
-                };
-                map.set(modKey, group);
-              }
-              const shortLabel = wf.name.length > 15 ? `${wf.name.slice(0, 14).trim()}…` : wf.name;
-              group.items.push({
-                id: wf.id,
-                title: wf.name,
-                shortLabel,
-                subtitle: wf.ownerModule || 'Workflow',
-                description: wf.description || `Reusable ${wf.ownerModule || 'Techne'} workflow.`,
-                statusLabel: wf.status,
-                meta: wf.revision ? `rev ${wf.revision}${wf.scope ? ` · ${wf.scope}` : ''}` : (wf.scope || 'Reusable workflow'),
-                icon: <Workflow className="w-5 h-5" aria-hidden="true" />,
-                selected: selectedWorkflowId === wf.id,
-                ariaLabel: `Workflow ${wf.name}`,
-                detailBody: (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setInstantiatingSource(wf);
-                        setInstanceGoalTitle('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-100 hover:bg-violet-500/25 cursor-pointer"
-                    >
-                      <GitFork className="w-2.5 h-2.5" aria-hidden="true" />
-                      Instantiate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleDeleteWorkflow(wf.id, e)}
-                      className="inline-flex items-center gap-1 rounded border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] text-red-100 hover:bg-red-500/25 cursor-pointer"
-                    >
-                      <Trash2 className="w-2.5 h-2.5" aria-hidden="true" />
-                      Delete
-                    </button>
-                  </div>
-                ),
-                onClick: () => setSelectedWorkflowId(wf.id),
-                onDoubleClick: () => setDetailWorkflow(wf),
+          <BaseTransparentWidget
+            as="form"
+            variant="overlay"
+            data-testid="instantiate-goal-workflow-form"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={((e: React.FormEvent) => {
+              e.preventDefault();
+              const goalLabel = instanceGoalTitle.trim() || 'Active Goal';
+              const goalId = `goal-${goalLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default'}`;
+              const sourceSnap = readWorkflowGraphSnapshot(instantiatingSource.id);
+              const { instanceWorkflow, instanceSnapshot } = instantiateWorkflowForGoal({
+                sourceWorkflow: instantiatingSource,
+                goalId,
+                goalTitle: goalLabel,
+                sourceSnapshot: sourceSnap,
               });
-            }
-            const result = [...map.values()];
-            if (result.length > 0) {
-              result[0].onAdd = () => setCreating(true);
-              result[0].addLabel = 'New workflow';
-            }
-            return result;
-          })()}
-        />
-      )}
-      {detailWorkflow && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setDetailWorkflow(null)}
-        >
-          <Surface
-            variant="panel"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Workflow details for ${detailWorkflow.name}`}
-            onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-xl max-h-[90vh] overflow-y-auto border border-[var(--atax-theme-node-border)]"
+              persistWorkflowGraphSnapshot(instanceWorkflow.id, instanceSnapshot);
+              const next = [...workflows, instanceWorkflow];
+              setWorkflows(next);
+              saveWorkflows(next);
+              setInstantiatingSource(null);
+              setInstanceGoalTitle('');
+              setInstanceNotice(
+                `Instantiated Goal Workflow Node "${instanceWorkflow.name}" from "${instantiatingSource.name}" (rev ${instantiatingSource.revision ?? 1}). Edits remain isolated from the source preset.`
+              );
+              setWorkflowStack([instanceWorkflow.id]);
+            }) as React.FormEventHandler<HTMLElement>}
+            className="w-full max-w-md p-5 space-y-3"
           >
-            <div className="flex items-start justify-between gap-4 border-b border-[var(--atax-theme-node-border)] px-5 py-4">
-              <div className="min-w-0">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Reusable workflow</div>
-                <h2 className="atax-text-h2 mt-1 text-[var(--atax-theme-text)]">{detailWorkflow.name}</h2>
-                <p className="mt-2 text-xs leading-relaxed text-[var(--atax-theme-text-muted)]">{detailWorkflow.description || 'No description provided.'}</p>
-              </div>
-              <Button variant="secondary" size="iconSm" aria-label="Close workflow details" onClick={() => setDetailWorkflow(null)}>
-                <X className="h-4 w-4" />
+            <div className="text-xs font-mono font-bold uppercase text-violet-300">
+              Instantiate Reusable Workflow for Goal
+            </div>
+            <div className="text-xs text-white/70">
+              Source preset: <span className="text-white font-semibold">{instantiatingSource.name}</span> (rev {instantiatingSource.revision ?? 1}). Editing the Goal instance will not mutate the reusable preset unless explicitly saved back.
+            </div>
+            <TextInput
+              type="text"
+              required
+              value={instanceGoalTitle}
+              onChange={(e) => setInstanceGoalTitle(e.target.value)}
+              placeholder="Target Goal name or ID (e.g. Q4 Release Goal)"
+              className="w-full text-xs px-3 py-2 rounded-xs"
+            />
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setInstantiatingSource(null);
+                  setInstanceGoalTitle('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="softAccent" size="sm">
+                <GitFork className="w-3.5 h-3.5 mr-1" />
+                Create Goal Instance
               </Button>
             </div>
-            <dl className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-2">
-              {[
-                ['Status', detailWorkflow.status],
-                ['Revision', String(detailWorkflow.revision ?? 1)],
-                ['Scope', detailWorkflow.scope || 'workspace'],
-                ['Owner module', detailWorkflow.ownerModule || '—'],
-                ['Kind', detailWorkflow.kind || 'saved'],
-                ['Goal', detailWorkflow.goalTitle || detailWorkflow.goalId || '—'],
-                ['Last run', detailWorkflow.lastRunId || '—'],
-                ['Created', detailWorkflow.createdAt],
-                ['Updated', detailWorkflow.updatedAt],
-                ['Expires', detailWorkflow.expiresAt || '—'],
-              ].map(([label, value]) => (
-                <div key={label} className="min-w-0 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 py-2">
-                  <dt className="text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)]">{label}</dt>
-                  <dd className="mt-1 break-words text-xs text-[var(--atax-theme-text)]">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--atax-theme-node-border)] px-5 py-4">
-              <Button variant="secondary" onClick={() => {
-                setInstantiatingSource(detailWorkflow);
-                setInstanceGoalTitle('');
-                setDetailWorkflow(null);
-              }}>
-                <GitFork className="mr-2 h-4 w-4" /> Instantiate for Goal
-              </Button>
-              <Button variant="secondary" onClick={() => {
-                const workflowId = detailWorkflow.id;
-                setDetailWorkflow(null);
-                setWorkflowStack([workflowId]);
-              }}>
-                <Workflow className="mr-2 h-4 w-4" /> Open workflow
-              </Button>
-              <Button variant="ghost" onClick={() => {
-                handleDeleteWorkflow(detailWorkflow.id, { stopPropagation() {} } as React.MouseEvent);
-                setDetailWorkflow(null);
-              }} className="text-rose-400 hover:text-rose-300">
-                <Trash2 className="mr-2 h-4 w-4" /> Delete
-              </Button>
-            </div>
-          </Surface>
+          </BaseTransparentWidget>
         </div>
       )}
-      </section>
     </div>
   );
 }

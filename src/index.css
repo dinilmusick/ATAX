@@ -320,7 +320,7 @@
 
 /* Extensible ATAX visual theme tokens. Semantic graph meaning is unchanged by themes. */
 :root{--atax-theme-canvas:#140D0B;--atax-theme-canvas-panel:#1A110E;--atax-theme-canvas-panel-strong:#241814;--atax-theme-grid:rgba(255,255,255,.08);--atax-theme-text:#F2EBE1;--atax-theme-text-muted:#A99C8A;--atax-theme-node-text:#F7F3EC;--atax-theme-node-muted:#CBD5E1;--atax-theme-node-border:#594238;--atax-theme-node-border-selected:#E4C27A;--atax-theme-edge:#A47B3B;--atax-theme-edge-selected:#E4C27A;--atax-theme-handle:#C79A4B;--atax-theme-handle-border:#2A211A;--atax-theme-accent:#C79A4B;--atax-theme-accent-soft:rgba(199,154,75,.2);--atax-theme-node-system:#30261D;--atax-theme-node-subsystem:#29221D;--atax-theme-node-branching:#33291F;--atax-theme-node-object:#27221C;--atax-theme-node-eval:#2C2431;--atax-theme-node-capability:#2B241D;--atax-theme-node-script:#211E19;--atax-theme-node-annotation:#332A20;--atax-theme-shadow:0 8px 24px rgba(0,0,0,.48);--atax-theme-radius:3px;--atax-theme-font-display:'Cinzel',Georgia,serif;--atax-theme-font-body:'Plus Jakarta Sans','Segoe UI',system-ui,sans-serif;--atax-theme-font-mono:'JetBrains Mono',ui-monospace,monospace;--atax-theme-minimap-mask:rgba(18,12,10,.72)}
-html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme-text);font-family:var(--atax-theme-font-body)}body{font-family:var(--atax-theme-font-body)}.font-display{font-family:var(--atax-theme-font-display)}.font-mono,code,pre{font-family:var(--atax-theme-font-mono)}
+html,body,#root{background-color:#030712;color:var(--atax-theme-text);font-family:var(--atax-theme-font-body)}body{font-family:var(--atax-theme-font-body)}.font-display{font-family:var(--atax-theme-font-display)}.font-mono,code,pre{font-family:var(--atax-theme-font-mono)}
 .react-flow__edge-path{stroke:var(--atax-theme-edge)}.react-flow__edge.selected .react-flow__edge-path{stroke:var(--atax-theme-edge-selected)!important}.react-flow__handle{background-color:var(--atax-theme-handle);border-color:var(--atax-theme-handle-border)}.react-flow__minimap{background-color:var(--atax-theme-canvas-panel)!important;border-color:var(--atax-theme-node-border)!important}
 .react-flow,
 .atax-theme-grid {
@@ -679,6 +679,15 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   }
 }
 
+@keyframes atax-star-stream-right {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
 @keyframes atax-halo-orbit-cw {
   from {
     transform: rotate(var(--ring-tilt, 0deg));
@@ -846,6 +855,11 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   animation: atax-spore-drift var(--drift-dur, 8.5s) ease-in-out var(--drift-delay, 0s) infinite;
 }
 
+.atax-star-stream {
+  will-change: transform;
+  animation: atax-star-stream-right var(--stream-dur, 90s) linear infinite;
+}
+
 .atax-nebula-cloud {
   will-change: transform, opacity;
   animation:
@@ -899,6 +913,7 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   .atax-star-twinkle,
   .atax-star-glint,
   .atax-spore-drift,
+  .atax-star-stream,
   .atax-nebula-cloud,
   .atax-halo-orbit-cw,
   .atax-halo-orbit-ccw,

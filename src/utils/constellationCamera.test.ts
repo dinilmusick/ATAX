@@ -158,3 +158,41 @@ test('computeZoomedNodeViewportPoint scales around the page center', () => {
   assert.equal(zoomed.x, 750);
   assert.equal(zoomed.y, 275);
 });
+
+test('paginated constellation enforces hard minimum node spacing after rescaling', () => {
+  const layout = computePaginatedConstellationLayout(
+    [
+      {
+        id: 'dense',
+        label: 'Dense Group',
+        items: Array.from({ length: 10 }, (_, i) => ({ id: `d-${i}`, label: `Node ${i}` })),
+      },
+    ],
+    { width: 1280, height: 720, fullScreen: true },
+  );
+  const nodes = layout.pages[0].nodes;
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const dist = Math.hypot(nodes[j].x - nodes[i].x, nodes[j].y - nodes[i].y);
+      assert.ok(dist >= 120, `expected spaced paginated nodes >= 120px, got ${dist}`);
+    }
+  }
+});
+
+test('focus pan centers node on click, shifts left on double-click, and cycles arrows', async () => {
+  const { computeFocusPanToCenterNode, computeFocusPanToLeftNode, cycleNodeIndex } = await import('./constellationCamera');
+  const centerPan = computeFocusPanToCenterNode({ x: 300, y: 200 }, 1200, 800, 1.0);
+  assert.equal(centerPan.x, 300);
+  assert.equal(centerPan.y, 200);
+
+  const leftPan = computeFocusPanToLeftNode({ x: 700, y: 400 }, 1200, 800, 1.0);
+  assert.ok(leftPan.x < 0, 'node at x=700 should shift left');
+  assert.ok(700 + leftPan.x <= 300, 'node should land on left side of viewport');
+  assert.equal(leftPan.y, 0);
+
+  assert.equal(cycleNodeIndex(0, 4, 1), 1);
+  assert.equal(cycleNodeIndex(3, 4, 1), 0);
+  assert.equal(cycleNodeIndex(0, 4, -1), 3);
+  assert.equal(cycleNodeIndex(-1, 4, 1), 0);
+  assert.equal(cycleNodeIndex(-1, 0, 1), -1);
+});

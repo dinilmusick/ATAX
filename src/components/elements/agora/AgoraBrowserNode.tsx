@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BoardBrowserElement } from '../../../types/agoraBoard';
 import { BrowserWorkspaceView } from '../../BrowserWorkspaceView';
+import { BaseTransparentWidget } from '../../ui/BaseTransparentWidget';
 
 interface AgoraBrowserNodeProps {
   element: BoardBrowserElement;
@@ -55,7 +56,8 @@ export function AgoraBrowserNode({
   const minimized = Boolean(element.minimized);
 
   return (
-    <div
+    <BaseTransparentWidget
+      variant="node"
       data-board-element={element.id}
       data-testid={`agora-browser-node-${element.id}`}
       onPointerDown={onSelect}
@@ -66,10 +68,10 @@ export function AgoraBrowserNode({
         height: minimized ? '44px' : `${Math.max(260, element.height)}px`,
         zIndex: 18 + Math.min(10, element.zIndex || 2),
       }}
-      className={`pointer-events-auto absolute flex flex-col overflow-hidden rounded-lg bg-[#080d19]/92 backdrop-blur-md transition-shadow ${
+      className={`pointer-events-auto absolute flex flex-col overflow-hidden rounded-sm transition-shadow ${
         selected
-          ? 'border border-sky-400/75 shadow-[0_0_0_2px_rgba(56,189,248,0.22),0_18px_42px_rgba(0,0,0,0.52)]'
-          : 'border border-white/[0.14] shadow-[0_14px_34px_rgba(0,0,0,0.44)]'
+          ? 'ring-1 ring-sky-400/65'
+          : ''
       }`}
     >
       {/* Movable Title / Drag Header */}
@@ -197,6 +199,6 @@ export function AgoraBrowserNode({
           </svg>
         </button>
       )}
-    </div>
+    </BaseTransparentWidget>
   );
 }

@@ -15,6 +15,7 @@ import {
   saveDismissedNotificationIds,
 } from '../utils/masterCanvas';
 import type { ActiveTab } from '../types/substrate';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 export interface MasterNotificationItem {
   id: string;
@@ -323,7 +324,9 @@ export function MasterNotificationStack({
   const stackedRemainder = Math.max(0, visibleItems.length - 1);
 
   return (
-    <section
+    <BaseTransparentWidget
+      as="section"
+      variant="seamless"
       aria-label="Messages notifications"
       data-testid="master-notifications-stack"
       data-rel-tick={tick}
@@ -477,6 +480,6 @@ export function MasterNotificationStack({
           )}
         </div>
       )}
-    </section>
+    </BaseTransparentWidget>
   );
 }

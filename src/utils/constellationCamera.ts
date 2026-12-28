@@ -1,5 +1,7 @@
 import {
+  MIN_CONSTELLATION_NODE_SPACING_PX,
   computeConstellationLayout,
+  enforceMinNodeSpacing,
   hashConstellationSeed,
   leafAngleForId,
   leafVariantForId,
@@ -265,6 +267,66 @@ export function computeZoomedNodeViewportPoint(
   };
 }
 
+export interface CameraFocusPan {
+  x: number;
+  y: number;
+}
+
+/**
+ * Computes the translation offset (px in stage coordinates) needed to move the given
+ * node to the center of the constellation viewport when clicked.
+ */
+export function computeFocusPanToCenterNode(
+  node: { x: number; y: number },
+  pageWidth: number,
+  pageHeight: number,
+  zoom = DEFAULT_CAMERA_ZOOM,
+  originRatioY = 0.5,
+): CameraFocusPan {
+  const safeZoom = clampZoom(zoom);
+  const targetX = pageWidth * 0.5;
+  const targetY = pageHeight * originRatioY;
+  return {
+    x: Math.round((targetX - node.x) * safeZoom * 10) / 10,
+    y: Math.round((targetY - node.y) * safeZoom * 10) / 10,
+  };
+}
+
+/**
+ * Computes the translation offset (px in stage coordinates) needed to shift the given
+ * node to the left side of the viewport so an overlay details window can open cleanly
+ * beside it on the right.
+ */
+export function computeFocusPanToLeftNode(
+  node: { x: number; y: number },
+  pageWidth: number,
+  pageHeight: number,
+  zoom = DEFAULT_CAMERA_ZOOM,
+  options?: { leftRatio?: number; minLeftPx?: number; maxLeftPx?: number; targetYRatio?: number },
+): CameraFocusPan {
+  const safeZoom = clampZoom(zoom);
+  const leftRatio = options?.leftRatio ?? 0.22;
+  const minLeftPx = options?.minLeftPx ?? 140;
+  const maxLeftPx = options?.maxLeftPx ?? 290;
+  const targetX = Math.max(minLeftPx, Math.min(maxLeftPx, pageWidth * leftRatio));
+  const targetY = pageHeight * (options?.targetYRatio ?? 0.5);
+  return {
+    x: Math.round((targetX - node.x) * safeZoom * 10) / 10,
+    y: Math.round((targetY - node.y) * safeZoom * 10) / 10,
+  };
+}
+
+/**
+ * Wraps arrow-key selection cycling cleanly through nodes on the current page.
+ */
+export function cycleNodeIndex(currentIndex: number, total: number, delta: 1 | -1): number {
+  if (total <= 0) return -1;
+  if (currentIndex < 0 || currentIndex >= total) {
+    return delta >= 0 ? 0 : total - 1;
+  }
+  return (currentIndex + delta + total) % total;
+}
+
 /**
  * Accumulates wheel delta so a single mouse-wheel flick smoothly pans one constellation
  * page at a time without runaway jumping or requiring horizontal trackpad gestures.
@@ -438,7 +500,7 @@ export function computePaginatedConstellationLayout(
     const oldRx = Math.max(1, positioned?.rx ?? rx);
     const oldRy = Math.max(1, positioned?.ry ?? ry);
 
-    const nodes: PaginatedStarNode[] = sourceNodes.map((n, idx) => {
+    const rawNodes: PaginatedStarNode[] = sourceNodes.map((n, idx) => {
       const nSeed = hashConstellationSeed(`${group.id}:${n.id}:motion`);
       const relX = (n.x - oldCx) / oldRx;
       const relY = (n.y - oldCy) / oldRy;
@@ -464,6 +526,18 @@ export function computePaginatedConstellationLayout(
         spinDelaySec: -Math.round(seededUnit(nSeed, 11) * 180) / 10,
         spinDirection: seededUnit(nSeed, 12) >= 0.5 ? 'cw' : 'ccw',
       };
+    });
+
+    // Hard spacing constraint applied AFTER rescaling & clamping onto the page viewport.
+    const effectiveMinSpacing = Math.max(
+      96,
+      rawNodes.length > 14 ? 104 : MIN_CONSTELLATION_NODE_SPACING_PX,
+    );
+    const nodes: PaginatedStarNode[] = enforceMinNodeSpacing(rawNodes, effectiveMinSpacing, {
+      minX: 108,
+      maxX: Math.max(108, pageWidth - 108),
+      minY: topSafePad,
+      maxY: Math.max(topSafePad, pageHeight - bottomSafePad),
     });
 
     const addOffsetX =

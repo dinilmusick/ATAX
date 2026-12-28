@@ -17,8 +17,7 @@ import {
   Loader2,
   MessageSquare,
   Monitor,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -66,12 +65,25 @@ import {
   type ChatQuestionnaireQuestion,
   type MentionedEntityRef,
 } from './RichChatMessage';
+import {
+  createPlanNodeForChat,
+  getParentChatIdForPlan,
+  getPlansForChat,
+  loadAgoraPlanNodes,
+  removePlanNode,
+  renamePlanNode,
+  saveAgoraPlanNodes,
+  type AgoraPlanNodeRecord,
+} from '../utils/agoraConstellation';
+import { ConstellationTileGrid, type ConstellationMenuGroup, type ConstellationMenuItem } from './ConstellationTileGrid';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 import { AgoraBoardCanvas } from './elements/agora/AgoraBoardCanvas';
 import { AgoraMiniChatWidget } from './elements/agora/AgoraMiniChatWidget';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
   initialBrowserSessionId?: string | null;
   initialBrowserAutoLive?: 'view' | 'interact' | null;
   initialBrowserProviderSessionId?: string | null;
@@ -313,6 +325,7 @@ function detectActiveMentionQuery(
 export function RemoteMessagingView({
   refreshTick = 0,
   onLoadingChange,
+  overlayTopOffsetPx = 56,
   initialBrowserSessionId = null,
   initialBrowserAutoLive = null,
   initialBrowserProviderSessionId = null,
@@ -326,9 +339,16 @@ export function RemoteMessagingView({
   const [groups, setGroups] = useState<ChatGroupRecord[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(false);
 
+  // Linked Plan nodes tethered strictly to parent Chat nodes
+  const [planNodes, setPlanNodes] = useState<AgoraPlanNodeRecord[]>(() => loadAgoraPlanNodes());
+  const [activePlanNodeId, setActivePlanNodeId] = useState<string | null>(null);
+  const [selectedConstellationId, setSelectedConstellationId] = useState<string | null>(null);
+  const [activeDetailNodeId, setActiveDetailNodeId] = useState<string | null>(null);
+  const [renamingPlanId, setRenamingPlanId] = useState<string | null>(null);
+  const [renamePlanDraft, setRenamePlanDraft] = useState('');
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
-  const [mobileShowChat, setMobileShowChat] = useState(false);
 
   const [messagesByChannel, setMessagesByChannel] = useState<Record<string, RemoteWorkerMessageItem[]>>({});
   const [unreadChannelIds, setUnreadChannelIds] = useState<Record<string, boolean>>({});
@@ -393,7 +413,6 @@ export function RemoteMessagingView({
   const [viewMode, setViewMode] = useState<AgoraWorkspaceViewMode>(() =>
     initialBrowserSessionId ? 'collaborate' : 'chat'
   );
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [browserSessionCounts, setBrowserSessionCounts] = useState<{
     total: number;
     matchingWorker: number;
@@ -915,7 +934,6 @@ export function RemoteMessagingView({
 
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannelId(channelId);
-    setMobileShowChat(true);
     setChatError(null);
     setTimeout(() => textareaRef.current?.focus(), 60);
   };
@@ -997,7 +1015,7 @@ export function RemoteMessagingView({
       if (created?.groupId) {
         setGroups((prev) => [created, ...prev.filter((g) => g.groupId !== created.groupId)]);
         setSelectedChannelId(created.groupId);
-        setMobileShowChat(true);
+        setSelectedConstellationId(created.groupId);
       } else {
         await loadGroups();
       }
@@ -1055,8 +1073,18 @@ export function RemoteMessagingView({
         setChatError(payload?.error || `Failed to delete group (HTTP ${res.status})`);
         return;
       }
-      setGroups((prev) => prev.filter((g) => g.groupId !== selectedGroup.groupId));
+      const deletedGroupId = selectedGroup.groupId;
+      setGroups((prev) => prev.filter((g) => g.groupId !== deletedGroupId));
+      setPlanNodes((prev) => {
+        const next = prev.filter((p) => p.parentChatId !== deletedGroupId);
+        saveAgoraPlanNodes(next);
+        return next;
+      });
       setManageGroupOpen(false);
+      if (activeDetailNodeId === deletedGroupId || getParentChatIdForPlan(planNodes, activeDetailNodeId) === deletedGroupId) {
+        setActiveDetailNodeId(null);
+        setActivePlanNodeId(null);
+      }
       setSelectedChannelId(workers[0] ? getWorkerId(workers[0]) : null);
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Unable to delete group');
@@ -1468,518 +1496,567 @@ export function RemoteMessagingView({
       ? selectedWorker.hostname || getWorkerId(selectedWorker)
       : '';
 
-  return (
-    <div data-testid="remote-messaging-root" className="h-full min-h-0 w-full flex flex-col bg-transparent text-white/90 overflow-hidden">
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Sidebar: Group Channels + Direct Messages (collapsible for wide Collaborate canvas) */}
-        <aside
-          className={`${
-            sidebarCollapsed
-              ? 'hidden'
-              : mobileShowChat
-                ? 'hidden md:flex'
-                : 'flex'
-          } w-full md:w-72 lg:w-80 shrink-0 min-h-0 overflow-hidden flex-col border-r border-white/[0.07] bg-[#060a14]/45`}
-        >
-          {/* Sidebar Header */}
-          <div className="p-3.5 shrink-0 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <MessageSquare className="w-4 h-4 text-white/75 shrink-0" />
-                <h1 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/95 truncate">
-                  Agora Workspace
-                </h1>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] font-sans px-1.5 py-0.5 text-white/55">
-                  {onlineCount}/{workers.length} online
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void loadWorkers();
-                    void loadGroups();
-                    void loadMentionsCatalog();
-                  }}
-                  title="Refresh channels, remotes & mentions catalog"
-                  className="p-1.5 rounded-sm text-white/60 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${workersLoading || groupsLoading ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-            </div>
+  const getChatTitleById = useCallback(
+    (chatId: string | null | undefined): string => {
+      if (!chatId) return 'Chat';
+      const grp = groups.find((g) => g.groupId === chatId);
+      if (grp) return `# ${grp.name}`;
+      const wrk = workers.find((w) => getWorkerId(w) === chatId);
+      if (wrk) return wrk.hostname || getWorkerId(wrk);
+      return chatId;
+    },
+    [groups, workers],
+  );
 
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+  const activePlanNode = useMemo(
+    () => (activePlanNodeId ? planNodes.find((p) => p.id === activePlanNodeId) || null : null),
+    [activePlanNodeId, planNodes],
+  );
+
+  const handleSpawnPlanNodeForChat = useCallback(
+    (parentChatId: string) => {
+      const cleanParentId = String(parentChatId || '').trim();
+      if (!cleanParentId) return;
+
+      const existingSiblings = getPlansForChat(planNodes, cleanParentId);
+      const boardName = `Plan ${existingSiblings.length + 1}`;
+      const newBoard = createBlankBoard(cleanParentId, boardName);
+      const storedBoards = loadChannelBoards(cleanParentId);
+      const nextBoards = [...storedBoards, newBoard];
+      saveChannelBoards(cleanParentId, nextBoards);
+      setBoardsByChannel((prev) => ({
+        ...prev,
+        [cleanParentId]: [...(prev[cleanParentId]?.length ? prev[cleanParentId] : storedBoards), newBoard],
+      }));
+
+      const createdPlan = createPlanNodeForChat(cleanParentId, boardName, planNodes, newBoard.id);
+      setPlanNodes((prev) => {
+        const next = [...prev, createdPlan];
+        saveAgoraPlanNodes(next);
+        return next;
+      });
+      setSelectedConstellationId(createdPlan.id);
+    },
+    [planNodes],
+  );
+
+  const handleDeletePlanNode = useCallback(
+    (planId: string) => {
+      setPlanNodes((prev) => {
+        const next = removePlanNode(prev, planId);
+        saveAgoraPlanNodes(next);
+        return next;
+      });
+      if (activePlanNodeId === planId) {
+        setActivePlanNodeId(null);
+      }
+      if (activeDetailNodeId === planId) {
+        setActiveDetailNodeId(null);
+      }
+      if (selectedConstellationId === planId) {
+        setSelectedConstellationId(null);
+      }
+      if (renamingPlanId === planId) {
+        setRenamingPlanId(null);
+      }
+    },
+    [activeDetailNodeId, activePlanNodeId, renamingPlanId, selectedConstellationId],
+  );
+
+  const handleCommitRenamePlanNode = useCallback(
+    (planId: string) => {
+      const trimmed = renamePlanDraft.trim();
+      if (trimmed) {
+        setPlanNodes((prev) => {
+          const next = renamePlanNode(prev, planId, trimmed);
+          saveAgoraPlanNodes(next);
+          return next;
+        });
+        const target = planNodes.find((p) => p.id === planId);
+        if (target?.boardId) {
+          persistBoardsForChannel(target.parentChatId, (curr) =>
+            curr.map((b) => (b.id === target.boardId ? { ...b, name: trimmed, updatedAt: Date.now() } : b)),
+          );
+        }
+      }
+      setRenamingPlanId(null);
+    },
+    [persistBoardsForChannel, planNodes, renamePlanDraft],
+  );
+
+  const handleDetailItemChange = useCallback(
+    (itemId: string | null) => {
+      setActiveDetailNodeId(itemId);
+      setManageGroupOpen(false);
+      setRenamingPlanId(null);
+      if (!itemId) {
+        setActivePlanNodeId(null);
+        return;
+      }
+
+      const planMatch = planNodes.find((p) => p.id === itemId);
+      if (planMatch) {
+        const parentChatId = getParentChatIdForPlan(planNodes, planMatch.id);
+        setActivePlanNodeId(planMatch.id);
+        if (parentChatId) {
+          setSelectedChannelId(parentChatId);
+          setChatError(null);
+          if (planMatch.boardId) {
+            setActiveBoardIdByChannel((prev) => ({ ...prev, [parentChatId]: planMatch.boardId! }));
+            saveActiveBoardId(parentChatId, planMatch.boardId);
+          }
+        }
+        setViewMode('collaborate');
+        return;
+      }
+
+      // Chat node (Group Chat or ATAX Remote Device)
+      setActivePlanNodeId(null);
+      handleSelectChannel(itemId);
+      setViewMode('chat');
+    },
+    [planNodes],
+  );
+
+  const agoraConstellationGroups = useMemo<ConstellationMenuGroup[]>(() => {
+    const items: ConstellationMenuItem[] = [];
+    const visibleChatIds = new Set<string>();
+
+    // Group Chat nodes
+    for (const group of filteredGroups) {
+      visibleChatIds.add(group.groupId);
+      const msgs = messagesByChannel[group.groupId] || [];
+      const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      const hasUnread = Boolean(unreadChannelIds[group.groupId]);
+      const linkedPlans = getPlansForChat(planNodes, group.groupId);
+      const preview = lastMsg
+        ? `${lastMsg.senderLabel || lastMsg.senderType}: ${lastMsg.body}`
+        : group.topic || `${group.memberWorkerIds.length} remote${group.memberWorkerIds.length === 1 ? '' : 's'}`;
+
+      items.push({
+        id: group.groupId,
+        title: `# ${group.name}`,
+        shortLabel: `#${group.name}`,
+        subtitle: group.topic || `${group.memberWorkerIds.length} remotes`,
+        description: preview,
+        meta:
+          linkedPlans.length > 0
+            ? `${linkedPlans.length} plan${linkedPlans.length === 1 ? '' : 's'} · ${formatSidebarTime(lastMsg?.createdAt || group.updatedAt)}`
+            : formatSidebarTime(lastMsg?.createdAt || group.updatedAt) || 'Group Chat',
+        statusLabel: hasUnread ? 'unread' : 'group',
+        statusTone: hasUnread ? 'ok' : 'muted',
+        icon: <Hash className="w-4 h-4 text-indigo-200" />,
+        allowSpawnChild: true,
+        spawnChildLabel: `Drag outward from #${group.name} to create a connected Plan node`,
+        onSpawnChild: () => handleSpawnPlanNodeForChat(group.groupId),
+        overlayFlush: true,
+        overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
+        overlaySubtitle: `${group.memberWorkerIds.length} remote${group.memberWorkerIds.length === 1 ? '' : 's'} · ${linkedPlans.length} linked plan${linkedPlans.length === 1 ? '' : 's'}`,
+        dataAttributes: {
+          'data-testid': `remote-chat-group-${group.groupId}`,
+          'data-agora-node-kind': 'chat-group',
+        },
+      });
+    }
+
+    // ATAX Remote Device chat nodes
+    for (const worker of sortedFilteredWorkers) {
+      const id = getWorkerId(worker);
+      visibleChatIds.add(id);
+      const msgs = messagesByChannel[id] || [];
+      const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      const hasUnread = Boolean(unreadChannelIds[id]);
+      const displayName = worker.hostname || id;
+      const linkedPlans = getPlansForChat(planNodes, id);
+      const preview = lastMsg
+        ? `${lastMsg.senderType === 'owner' ? 'You: ' : lastMsg.senderType === 'mcp_agent' ? 'AI: ' : ''}${lastMsg.body}`
+        : worker.online
+          ? 'Online · Drag edge handle to spawn a Plan node'
+          : 'Offline · 30-day history';
+
+      items.push({
+        id,
+        title: displayName,
+        shortLabel: displayName,
+        subtitle: worker.platform || 'ATAX Remote',
+        description: preview,
+        meta:
+          linkedPlans.length > 0
+            ? `${linkedPlans.length} plan${linkedPlans.length === 1 ? '' : 's'} · ${formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline')}`
+            : formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline'),
+        statusLabel: hasUnread ? 'unread' : worker.online ? 'online' : 'offline',
+        statusTone: hasUnread || worker.online ? 'ok' : 'muted',
+        icon: <WorkerPlatformIcon platform={worker.platform} className="w-4 h-4" />,
+        allowSpawnChild: true,
+        spawnChildLabel: `Drag outward from ${displayName} to create a connected Plan node`,
+        onSpawnChild: () => handleSpawnPlanNodeForChat(id),
+        overlayFlush: true,
+        overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
+        overlaySubtitle: `${id} · ${linkedPlans.length} linked plan${linkedPlans.length === 1 ? '' : 's'}`,
+        dataAttributes: {
+          'data-testid': `remote-chat-worker-${id}`,
+          'data-agora-node-kind': 'chat-worker',
+        },
+      });
+    }
+
+    // Linked Plan nodes (strictly tethered to an existing Chat node via parentId)
+    const q = searchQuery.trim().toLowerCase();
+    for (const plan of planNodes) {
+      const parentVisible = visibleChatIds.has(plan.parentChatId);
+      const matchesPlanSearch = q ? plan.title.toLowerCase().includes(q) : true;
+      if (!parentVisible && !matchesPlanSearch) continue;
+      if (!parentVisible) continue;
+
+      const parentTitle = getChatTitleById(plan.parentChatId);
+      items.push({
+        id: plan.id,
+        parentId: plan.parentChatId,
+        title: plan.title,
+        shortLabel: plan.title,
+        subtitle: `Plan · ${parentTitle}`,
+        description: `Connected Plan node for ${parentTitle}. Double-click to open the transparent Plan board with ${parentTitle} chat.`,
+        meta: parentTitle,
+        statusLabel: 'plan',
+        statusTone: 'ok',
+        icon: <LayoutGrid className="w-4 h-4 text-sky-300" />,
+        badgeColor: '#7dd3fc',
+        overlayFlush: true,
+        overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
+        overlaySubtitle: `Linked to ${parentTitle}`,
+        dataAttributes: {
+          'data-testid': `agora-plan-node-${plan.id}`,
+          'data-agora-node-kind': 'plan',
+          'data-parent-chat-id': plan.parentChatId,
+        },
+      });
+    }
+
+    return [
+      {
+        id: 'agora-workspace',
+        label: 'Agora',
+        subtitle: `${filteredGroups.length} groups · ${sortedFilteredWorkers.length} remotes · ${planNodes.length} plans · Drag from a Chat node to spawn a Plan`,
+        motif: 'cluster',
+        tone: 'primary',
+        items,
+        onAdd: () => {
+          setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
+          setCreateGroupOpen(true);
+        },
+        addLabel: 'Create Group Chat',
+        addDataAttributes: { 'data-testid': 'agora-constellation-add-chat' },
+      },
+    ];
+  }, [
+    filteredGroups,
+    getChatTitleById,
+    handleSpawnPlanNodeForChat,
+    messagesByChannel,
+    planNodes,
+    searchQuery,
+    sortedFilteredWorkers,
+    unreadChannelIds,
+    workers,
+  ]);
+
+  const activeLinkedPlans = useMemo(
+    () => (selectedChannelId ? getPlansForChat(planNodes, selectedChannelId) : []),
+    [planNodes, selectedChannelId],
+  );
+
+  return (
+    <div data-testid="remote-messaging-root" className="relative h-full min-h-0 w-full bg-transparent text-white/90 overflow-hidden">
+      <ConstellationTileGrid
+        groups={agoraConstellationGroups}
+        fullScreen
+        useShellBackdrop
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        canvasTestId="agora-constellation-canvas"
+        ariaLabel="Agora constellation of chats and linked plan boards"
+        selectedItemId={selectedConstellationId}
+        onSelectItem={setSelectedConstellationId}
+        activeDetailItemId={activeDetailNodeId}
+        onDetailItemChange={handleDetailItemChange}
+        hoverHint="Double-click to open · Drag dot for Plan"
+        emptyText={
+          workersLoading && workers.length === 0
+            ? 'Loading Agora chats and remotes…'
+            : 'No chats yet. Double-click empty sky or press + to create a Group Chat.'
+        }
+        floatingNotices={
+          workersError ? (
+            <BaseTransparentWidget variant="notice" className="px-3.5 py-2 text-xs text-rose-200/90">
+              {workersError}
+            </BaseTransparentWidget>
+          ) : undefined
+        }
+        headerActions={
+          <div className="flex items-center gap-2">
+            <div className="relative hidden sm:block">
+              <Search className="w-3.5 h-3.5 text-white/45 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search channels or remotes…"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-white/[0.04] border border-white/[0.10] rounded-sm text-white/90 placeholder:text-white/40 focus:outline-none focus:border-white/30 backdrop-blur-[3px]"
+                placeholder="Search chats…"
+                className="w-36 md:w-44 pl-7 pr-2 py-1 text-[11px] bg-transparent border-b border-white/[0.18] text-white/90 placeholder:text-white/40 focus:outline-none focus:border-white/45"
               />
             </div>
-
-            {/* Readiness Strip */}
-            <div className="flex items-center justify-between text-[11px] font-sans text-white/55">
-              <span className="inline-flex items-center gap-1 truncate">
-                <Sparkles className="w-3 h-3 text-indigo-300/80 shrink-0" />
-                <span>
-                  <span className="text-indigo-300/90">@model</span> · <span className="text-violet-300/90">@brain</span> ·{' '}
-                  <span className="text-sky-300/90">#vision</span>
-                </span>
-              </span>
-              <span className="shrink-0">
-                {catalogLoading ? '…' : `${availableModels.length} AI · ${availableEntities.length} ctx`}
-              </span>
-            </div>
+            <span className="hidden md:inline text-[11px] font-mono text-white/55 whitespace-nowrap">
+              {onlineCount}/{workers.length} online
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void loadWorkers();
+                void loadGroups();
+                void loadMentionsCatalog();
+              }}
+              title="Refresh chats, remotes & mentions catalog"
+              aria-label="Refresh Agora"
+              className="p-1.5 text-white/65 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${workersLoading || groupsLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
+                setCreateGroupOpen(true);
+              }}
+              title="New Group Chat (drag from any Chat node to create a Plan)"
+              aria-label="New Group Chat"
+              data-testid="remote-messaging-new-group-btn"
+              className="p-1.5 text-white/75 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
           </div>
-
-          {/* Channels + DMs List */}
-          <div data-testid="remote-messaging-contact-list" className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-            {/* Group Chats Section */}
-            <div className="px-3.5 pt-3 pb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-sans uppercase tracking-wider text-white/50 font-semibold flex items-center gap-1.5">
-                <Users className="w-3 h-3" />
-                Group Channels ({filteredGroups.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
-                  setCreateGroupOpen(true);
-                }}
-                data-testid="remote-messaging-new-group-btn"
-                className="inline-flex items-center gap-1 text-[11px] font-sans px-2 py-0.5 rounded-sm text-white/70 hover:text-white hover:bg-white/[0.07] transition cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                New Group
-              </button>
-            </div>
-
-            {filteredGroups.length === 0 ? (
-              <div className="px-3.5 pb-3 text-[11px] text-white/45">
-                Create a group channel to add multiple ATAX Remotes, MCP agents, and AI models in one room.
-              </div>
-            ) : (
-              <div className="space-y-0.5 px-1.5">
-                {filteredGroups.map((group) => {
-                  const isSelected = group.groupId === selectedChannelId;
-                  const msgs = messagesByChannel[group.groupId] || [];
-                  const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-                  const hasUnread = Boolean(unreadChannelIds[group.groupId]);
-                  const preview = lastMsg
-                    ? `${lastMsg.senderLabel || lastMsg.senderType}: ${lastMsg.body}`
-                    : group.topic || `${group.memberWorkerIds.length} remote member${group.memberWorkerIds.length === 1 ? '' : 's'}`;
-
-                  return (
-                    <button
-                      key={group.groupId}
-                      type="button"
-                      onClick={() => handleSelectChannel(group.groupId)}
-                      data-testid={`remote-chat-group-${group.groupId}`}
-                      className={`w-full text-left px-2.5 py-2 rounded-md flex items-center gap-3 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-white/[0.09] text-white'
-                          : 'hover:bg-white/[0.04] text-white/80'
-                      }`}
-                    >
-                      <div className="w-9 h-9 rounded-full bg-indigo-400/[0.12] flex items-center justify-center text-indigo-200 shrink-0">
-                        <Hash className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-white/95 truncate">
-                            {group.name}
-                          </span>
-                          <span className="text-[10px] font-sans text-white/45 shrink-0">
-                            {formatSidebarTime(lastMsg?.createdAt || group.updatedAt)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <p className="text-[11px] text-white/55 truncate">{preview}</p>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[10px] font-sans text-white/50">
-                              {group.memberWorkerIds.length}
-                            </span>
-                            {hasUnread && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Direct Messages Section */}
-            <div className="px-3.5 pt-3 pb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-sans uppercase tracking-wider text-white/50 font-semibold">
-                Direct Messages ({sortedFilteredWorkers.length})
-              </span>
-            </div>
-
-            {workersError && (
-              <div className="p-2.5 m-3 text-xs font-sans text-rose-200/90 bg-rose-500/[0.08] rounded-sm">
-                {workersError}
-              </div>
-            )}
-
-            {workersLoading && workers.length === 0 && (
-              <div className="p-6 flex items-center justify-center gap-2 text-xs text-[var(--atax-theme-text)]/70">
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--atax-theme-accent)]" />
-                Loading ATAX Remote workers…
-              </div>
-            )}
-
-            {!workersLoading && sortedFilteredWorkers.length === 0 && (
-              <div className="p-6 text-center space-y-1.5">
-                <p className="text-xs font-mono text-[var(--atax-theme-text)]/70">
-                  {workers.length === 0 ? 'No ATAX Remote devices paired yet.' : 'No workers match your search.'}
-                </p>
-                <p className="text-[11px] text-[var(--atax-theme-text)]/50">
-                  Pair an Android, iOS, macOS, or Linux worker to chat directly or add it to a group channel.
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-0.5 px-1.5 pb-4">
-              {sortedFilteredWorkers.map((worker) => {
-                const id = getWorkerId(worker);
-                const isSelected = id === selectedChannelId;
-                const msgs = messagesByChannel[id] || [];
-                const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-                const hasUnread = Boolean(unreadChannelIds[id]);
-                const displayName = worker.hostname || id;
-                const preview = lastMsg
-                  ? `${lastMsg.senderType === 'owner' ? 'You: ' : lastMsg.senderType === 'mcp_agent' ? 'AI: ' : ''}${lastMsg.body}`
-                  : worker.online
-                    ? 'Ready — tap to chat or @mention a model'
-                    : 'Offline · 30-day message history';
-
-                return (
+        }
+        renderDetailOverlay={(_item, closeOverlay) => (
+          <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-transparent">
+            {/* Seamless two-page overlay tab bar: Chat | Plan */}
+            <div className="px-5 py-2 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0 flex-wrap">
+              <div className="flex items-center gap-4 min-w-0">
+                <div
+                  role="tablist"
+                  aria-label="Agora node pages"
+                  className="flex items-center gap-4"
+                >
                   <button
-                    key={id}
                     type="button"
-                    onClick={() => handleSelectChannel(id)}
-                    data-testid={`remote-chat-worker-${id}`}
-                    className={`w-full text-left px-2.5 py-2 rounded-md flex items-center gap-3 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-white/[0.09] text-white'
-                        : 'hover:bg-white/[0.04] text-white/80'
+                    role="tab"
+                    aria-selected={viewMode === 'chat'}
+                    data-testid="agora-detail-tab-chat"
+                    onClick={() => setViewMode('chat')}
+                    className={`inline-flex items-center gap-1.5 pb-1 text-xs font-mono uppercase tracking-wider whitespace-nowrap border-b transition-colors cursor-pointer bg-transparent ${
+                      viewMode === 'chat'
+                        ? 'border-white/85 text-white'
+                        : 'border-transparent text-white/50 hover:text-white/85'
                     }`}
                   >
-                    <div className="relative shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-white/[0.05] flex items-center justify-center text-white/85">
-                        <WorkerPlatformIcon platform={worker.platform} className="w-4 h-4" />
-                      </div>
-                      <span
-                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#0b1020] ${
-                          worker.online ? 'bg-emerald-400' : 'bg-white/30'
-                        }`}
-                      />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-white/95 truncate">
-                          {displayName}
-                        </span>
-                        <span className="text-[10px] font-sans text-white/45 shrink-0">
-                          {formatSidebarTime(lastMsg?.createdAt)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p className="text-[11px] text-white/55 truncate">{preview}</p>
-                        {hasUnread && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </aside>
-
-        {/* Right Pane: Active Channel / Direct Thread */}
-        <section
-          className={`${
-            mobileShowChat ? 'flex' : 'hidden md:flex'
-          } flex-1 min-w-0 min-h-0 h-full overflow-hidden flex-col bg-transparent relative`}
-        >
-          {!selectedGroup && !selectedWorker && viewMode === 'chat' ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="w-12 h-12 rounded-full bg-white/[0.05] flex items-center justify-center mb-3 text-white/75">
-                <MessageSquare className="w-5 h-5" />
-              </div>
-              <h2 className="font-sans text-sm font-semibold uppercase tracking-wider text-white/90">
-                Select a Channel or Open Collaborate
-              </h2>
-              <p className="text-xs text-white/55 mt-1.5 max-w-md leading-relaxed">
-                Every 1:1 and group chat now includes both a <span className="text-white/85">Chat</span> thread and a <span className="text-sky-300">Collaborate</span> infinite board with an embedded browser and movable chat widget.
-              </p>
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
-                    setCreateGroupOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.07] hover:bg-white/[0.12] px-4 py-2 text-xs font-medium text-white transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  New Group Workspace
-                </button>
-                <button
-                  type="button"
-                  data-testid="agora-empty-open-collaborate"
-                  onClick={() => setViewMode('collaborate')}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 hover:bg-sky-400/25 px-4 py-2 text-xs font-medium text-sky-100 transition-colors cursor-pointer"
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  Open Collaborate Board
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Unified Agora Workspace Header with Chat | Collaborate Switcher */}
-              <div className="px-3.5 py-2.5 border-b border-white/[0.07] bg-[#060a14]/55 backdrop-blur-sm flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setSidebarCollapsed((v) => !v)}
-                    title={sidebarCollapsed ? 'Show channels sidebar' : 'Hide channels sidebar'}
-                    aria-label={sidebarCollapsed ? 'Show channels sidebar' : 'Hide channels sidebar'}
-                    className="hidden md:inline-flex p-1.5 rounded-sm text-white/55 hover:text-white hover:bg-white/[0.06] cursor-pointer transition-colors"
-                  >
-                    {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Chat</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMobileShowChat(false)}
-                    className="md:hidden p-1.5 rounded-sm text-white/70 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-                    aria-label="Back to channels list"
+                    role="tab"
+                    aria-selected={viewMode === 'collaborate'}
+                    data-testid="agora-detail-tab-plan"
+                    onClick={() => setViewMode('collaborate')}
+                    className={`inline-flex items-center gap-1.5 pb-1 text-xs font-mono uppercase tracking-wider whitespace-nowrap border-b transition-colors cursor-pointer bg-transparent ${
+                      viewMode === 'collaborate'
+                        ? 'border-sky-300 text-sky-200'
+                        : 'border-transparent text-white/50 hover:text-white/85'
+                    }`}
                   >
-                    <ArrowLeft className="w-4 h-4" />
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>Plan</span>
+                    {activeBoard.elements.length > 0 && (
+                      <span className="text-[10px] tabular-nums opacity-70">
+                        {activeBoard.elements.length}
+                      </span>
+                    )}
                   </button>
-
-                  {selectedGroup ? (
-                    <div className="w-9 h-9 rounded-full bg-indigo-400/[0.12] flex items-center justify-center text-indigo-200 shrink-0">
-                      <Hash className="w-4 h-4" />
-                    </div>
-                  ) : (
-                    <div className="relative shrink-0">
-                      <div className="w-9 h-9 rounded-full bg-white/[0.05] flex items-center justify-center text-white/85">
-                        <WorkerPlatformIcon platform={selectedWorker?.platform} className="w-4 h-4" />
-                      </div>
-                      <span
-                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[#0b1020] ${
-                          selectedWorker?.online ? 'bg-emerald-400' : 'bg-white/30'
-                        }`}
-                      />
-                    </div>
-                  )}
-
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-sm font-semibold text-white/95 truncate">
-                        {activeHeaderTitle}
-                      </h2>
-                      {selectedGroup ? (
-                        <span className="text-[10px] font-sans px-1.5 py-0.5 rounded-sm bg-indigo-400/[0.12] text-indigo-200">
-                          {selectedGroup.memberWorkerIds.length} remote{selectedGroup.memberWorkerIds.length === 1 ? '' : 's'}
-                        </span>
-                      ) : selectedWorker ? (() => {
-                        const uiState = resolveWorkerUiState(selectedWorker as LocalComputeWorkerRecord & {
-                          connectionState?: string;
-                          connection_state?: string;
-                          executionState?: string;
-                          execution_state?: string;
-                        });
-                        return (
-                          <span
-                            data-testid="remote-worker-lifecycle-badge"
-                            className={`text-[10px] font-sans uppercase px-1.5 py-0.5 rounded-sm ${uiState.badgeClass}`}
-                          >
-                            {uiState.label}
-                          </span>
-                        );
-                      })() : null}
-                    </div>
-                    <p className="text-[11px] font-sans text-white/50 truncate">
-                      {selectedGroup
-                        ? selectedGroup.topic ||
-                          `Members: ${selectedGroup.memberWorkerIds.map((id) => workerNameById.get(id) || id).join(', ') || 'None'}`
-                        : `${selectedWorker ? getWorkerId(selectedWorker) : ''} · @Models · @Brains · #Visions #Goals #Tasks`}
-                    </p>
-                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {/* Segmented Chat | Collaborate Workspace Toggle */}
-                  <div
-                    role="tablist"
-                    aria-label="Agora workspace view mode"
-                    className="flex items-center gap-0.5 rounded-lg border border-white/[0.10] bg-white/[0.04] p-0.5"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === 'chat'}
-                      data-testid="agora-view-mode-chat"
-                      onClick={() => setViewMode('chat')}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                        viewMode === 'chat'
-                          ? 'bg-white/[0.14] text-white'
-                          : 'text-white/55 hover:text-white/90'
-                      }`}
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>Chat</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === 'collaborate'}
-                      data-testid="agora-view-mode-collaborate"
-                      onClick={() => setViewMode('collaborate')}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                        viewMode === 'collaborate'
-                          ? 'bg-sky-400/20 text-sky-100 ring-1 ring-sky-400/40'
-                          : 'text-white/55 hover:text-white/90'
-                      }`}
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                      <span>Collaborate</span>
-                      {activeBoard.elements.length > 0 && (
-                        <span className="text-[10px] tabular-nums opacity-70">
-                          {activeBoard.elements.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-
-                  {selectedGroup && (
+                {activePlanNode ? (
+                  <div className="flex items-center gap-2 min-w-0 text-[11px] font-mono text-white/55">
+                    <span className="truncate">Parent: {activeHeaderTitle || getChatTitleById(activePlanNode.parentChatId)}</span>
+                    {renamingPlanId === activePlanNode.id ? (
+                      <input
+                        autoFocus
+                        value={renamePlanDraft}
+                        onChange={(e) => setRenamePlanDraft(e.target.value)}
+                        onBlur={() => handleCommitRenamePlanNode(activePlanNode.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleCommitRenamePlanNode(activePlanNode.id);
+                          if (e.key === 'Escape') setRenamingPlanId(null);
+                        }}
+                        className="w-28 bg-transparent border-b border-sky-300 text-[11px] text-white focus:outline-none"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamePlanDraft(activePlanNode.title);
+                          setRenamingPlanId(activePlanNode.id);
+                        }}
+                        title="Rename plan"
+                        className="text-white/50 hover:text-white cursor-pointer bg-transparent border-0 p-0.5"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
-                        setEditGroupTopic(selectedGroup.topic || '');
-                        setEditGroupMembers([...selectedGroup.memberWorkerIds]);
-                        setManageGroupOpen((prev) => !prev);
+                        handleDeletePlanNode(activePlanNode.id);
+                        closeOverlay();
                       }}
-                      className="hidden sm:inline-flex px-2.5 py-1.5 rounded-sm text-xs font-sans text-white/75 hover:text-white hover:bg-white/[0.06] items-center gap-1.5 transition cursor-pointer"
+                      title="Delete plan node"
+                      className="text-white/45 hover:text-rose-300 cursor-pointer bg-transparent border-0 p-0.5"
                     >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Members</span>
+                      <Trash2 className="w-3 h-3" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="remote-messaging-browser-toggle"
-                    onClick={handleOpenBrowserOnBoard}
-                    title="Open live browser frame on Collaborate board"
-                    className="px-2.5 py-1.5 rounded-sm text-xs font-sans inline-flex items-center gap-1.5 text-sky-200/85 hover:bg-sky-400/12 hover:text-sky-100 transition cursor-pointer"
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Browser</span>
-                    {browserSessionCounts.matchingWorker > 0 ? (
-                      <span className="px-1 py-0.2 rounded-sm bg-emerald-400/15 text-emerald-200 text-[10px] tabular-nums">
-                        {browserSessionCounts.matchingWorker}
-                      </span>
-                    ) : browserSessionCounts.total > 0 ? (
-                      <span className="px-1 py-0.2 rounded-sm bg-white/10 text-white/70 text-[10px] tabular-nums">
-                        {browserSessionCounts.total}
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectedChannelId && void fetchMessagesForChannel(selectedChannelId)}
-                    title="Refresh conversation"
-                    className="p-1.5 rounded-sm text-white/60 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${chatLoading ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
+                  </div>
+                ) : selectedWorker ? (() => {
+                  const uiState = resolveWorkerUiState(selectedWorker as LocalComputeWorkerRecord & {
+                    connectionState?: string;
+                    connection_state?: string;
+                    executionState?: string;
+                    execution_state?: string;
+                  });
+                  return (
+                    <span
+                      data-testid="remote-worker-lifecycle-badge"
+                      className={`text-[10px] font-mono uppercase ${uiState.badgeClass} bg-transparent border-0`}
+                    >
+                      {uiState.label}
+                    </span>
+                  );
+                })() : null}
               </div>
 
-              {/* Manage Group Popover */}
-              {manageGroupOpen && selectedGroup && (
-                <form
-                  onSubmit={(e) => void handleUpdateGroup(e)}
-                  className="px-4 py-3 border-b border-indigo-400/30 bg-slate-950/90 space-y-3 shrink-0"
+              <div className="flex items-center gap-2 shrink-0">
+                {!activePlanNode && activeLinkedPlans.length > 0 && (
+                  <div className="hidden md:flex items-center gap-2 text-[10px] font-mono text-sky-200/80">
+                    {activeLinkedPlans.slice(0, 3).map((plan) => (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedConstellationId(plan.id);
+                          handleDetailItemChange(plan.id);
+                        }}
+                        className="hover:text-sky-100 underline-offset-2 hover:underline cursor-pointer bg-transparent border-0"
+                      >
+                        {plan.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {selectedGroup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditGroupTopic(selectedGroup.topic || '');
+                      setEditGroupMembers([...selectedGroup.memberWorkerIds]);
+                      setManageGroupOpen((prev) => !prev);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-mono text-white/65 hover:text-white transition-colors cursor-pointer bg-transparent border-0 px-1.5 py-1"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Members</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => selectedChannelId && void fetchMessagesForChannel(selectedChannelId)}
+                  title="Refresh conversation"
+                  className="p-1 text-white/55 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-indigo-200">
-                      Manage #{selectedGroup.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setManageGroupOpen(false)}
-                      className="text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                  <RefreshCw className={`w-3.5 h-3.5 ${chatLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Manage Group Popover */}
+            {manageGroupOpen && selectedGroup && (
+              <form
+                onSubmit={(e) => void handleUpdateGroup(e)}
+                className="px-5 py-3 border-b border-white/[0.08] bg-transparent space-y-3 shrink-0"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-indigo-200">
+                    Manage #{selectedGroup.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setManageGroupOpen(false)}
+                    className="text-white/50 hover:text-white cursor-pointer bg-transparent border-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={editGroupTopic}
+                  onChange={(e) => setEditGroupTopic(e.target.value)}
+                  placeholder="Channel topic (optional)…"
+                  className="w-full px-3 py-1.5 text-xs bg-white/[0.05] border border-white/[0.14] rounded-sm text-white focus:outline-none focus:border-indigo-300"
+                />
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-mono uppercase text-white/50">
+                    ATAX Remote Members
                   </div>
-                  <input
-                    type="text"
-                    value={editGroupTopic}
-                    onChange={(e) => setEditGroupTopic(e.target.value)}
-                    placeholder="Channel topic (optional)…"
-                    className="w-full px-3 py-1.5 text-xs bg-slate-900 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-indigo-400"
-                  />
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-mono uppercase text-slate-400">
-                      ATAX Remote Members
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {workers.map((w) => {
-                        const id = getWorkerId(w);
-                        const checked = editGroupMembers.includes(id);
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() =>
-                              setEditGroupMembers((prev) =>
-                                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-                              )
-                            }
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border transition cursor-pointer ${
-                              checked
-                                ? 'bg-indigo-500/20 border-indigo-400 text-indigo-100'
-                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
-                            }`}
-                          >
-                            {checked && <Check className="w-3 h-3 text-indigo-300" />}
-                            <span>{w.hostname || id}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {workers.map((w) => {
+                      const id = getWorkerId(w);
+                      const checked = editGroupMembers.includes(id);
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() =>
+                            setEditGroupMembers((prev) =>
+                              prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-xs border transition cursor-pointer ${
+                            checked
+                              ? 'bg-indigo-400/20 border-indigo-300/60 text-indigo-100'
+                              : 'bg-transparent border-white/[0.14] text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3 text-indigo-200" />}
+                          <span>{w.hostname || id}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteGroup()}
-                      disabled={groupSaving}
-                      className="inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete Channel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={groupSaving}
-                      className="px-3 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {groupSaving ? 'Saving…' : 'Save Changes'}
-                    </button>
-                  </div>
-                </form>
-              )}
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteGroup()}
+                    disabled={groupSaving}
+                    className="inline-flex items-center gap-1 text-xs text-rose-300 hover:text-rose-200 cursor-pointer bg-transparent border-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Channel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={groupSaving}
+                    className="px-3 py-1.5 rounded-sm bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {groupSaving ? 'Saving…' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            )}
 
               {/* Workspace Body: Full Chat View OR Collaborate Infinite Board + Movable Mini Chat Widget */}
               {viewMode === 'collaborate' ? (
@@ -2015,8 +2092,8 @@ export function RemoteMessagingView({
                   />
 
                   <AgoraMiniChatWidget
-                    channelTitle={activeHeaderTitle || 'Workspace'}
-                    isGroup={Boolean(selectedGroup)}
+                    channelTitle={activePlanNode ? getChatTitleById(activePlanNode.parentChatId) : activeHeaderTitle || 'Chat'}
+                    isGroup={activePlanNode ? isGroupChannel(activePlanNode.parentChatId) : Boolean(selectedGroup)}
                     messages={activeMessages}
                     loading={chatLoading}
                     sending={sending}
@@ -2613,17 +2690,18 @@ export function RemoteMessagingView({
                 </div>
               </div>
               )}
-            </>
-          )}
-        </section>
-      </div>
+          </div>
+        )}
+      />
 
       {/* Create Group Channel Modal */}
       {createGroupOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleCreateGroup(e)}
-            className="w-full max-w-md rounded-xl border border-indigo-400/40 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <BaseTransparentWidget
+            as="form"
+            variant="overlay"
+            onSubmit={(e: React.FormEvent) => void handleCreateGroup(e)}
+            className="w-full max-w-md text-slate-100 overflow-hidden"
           >
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2723,16 +2801,18 @@ export function RemoteMessagingView({
                 {groupSaving ? 'Creating…' : 'Create Group'}
               </button>
             </div>
-          </form>
+          </BaseTransparentWidget>
         </div>
       )}
 
       {/* Create Poll Modal */}
       {pollBuilderOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleSendPoll(e)}
-            className="w-full max-w-md rounded-xl border border-indigo-400/40 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <BaseTransparentWidget
+            as="form"
+            variant="overlay"
+            onSubmit={(e: React.FormEvent) => void handleSendPoll(e)}
+            className="w-full max-w-md text-slate-100 overflow-hidden"
           >
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2821,16 +2901,18 @@ export function RemoteMessagingView({
                 Post Poll
               </button>
             </div>
-          </form>
+          </BaseTransparentWidget>
         </div>
       )}
 
       {/* Create Planning Questionnaire Modal */}
       {qnrBuilderOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleSendQuestionnaire(e)}
-            className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-xl border border-cyan-400/40 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <BaseTransparentWidget
+            as="form"
+            variant="overlay"
+            onSubmit={(e: React.FormEvent) => void handleSendQuestionnaire(e)}
+            className="w-full max-w-xl max-h-[85vh] flex flex-col text-slate-100 overflow-hidden"
           >
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -3036,7 +3118,7 @@ export function RemoteMessagingView({
                 Post Questionnaire
               </button>
             </div>
-          </form>
+          </BaseTransparentWidget>
         </div>
       )}
     </div>

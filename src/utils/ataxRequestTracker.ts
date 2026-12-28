@@ -412,8 +412,29 @@ export function installAtaxFetchObserver(): void {
       'GET';
 
     const reqId = recordRequestStart(rawUrl, method);
+    const storedToken =
+      typeof window !== 'undefined'
+        ? window.localStorage.getItem('atax_session_token')
+        : null;
+
+    let nextInit = init;
+    if (storedToken) {
+      const headers = new Headers(init?.headers || {});
+      if (!headers.has('x-atax-session')) {
+        headers.set('x-atax-session', storedToken);
+      }
+      if (!headers.has('authorization')) {
+        headers.set('authorization', `Bearer ${storedToken}`);
+      }
+      nextInit = {
+        ...init,
+        credentials: init?.credentials ?? 'include',
+        headers,
+      };
+    }
+
     try {
-      const response = await originalFetch(input, init);
+      const response = await originalFetch(input, nextInit);
       recordRequestFinish(reqId, response.status, !response.ok);
       return response;
     } catch (err) {

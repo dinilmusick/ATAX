@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
   CloudDrizzle,
@@ -12,7 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { ConstellationThemeSkin } from '../utils/constellationThemes';
-import { formatIosClock } from '../utils/masterCanvas';
+import { formatIosClock, type CanvasPoint } from '../utils/masterCanvas';
 import {
   DEFAULT_FALLBACK_WEATHER,
   fetchLiveWeather,
@@ -23,6 +23,7 @@ import {
   type WeatherSnapshot,
   type WeatherUnit,
 } from '../utils/weatherService';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 export interface AnalogClockFaceProps {
   date: Date;
@@ -33,6 +34,14 @@ export interface AnalogClockFaceProps {
   height?: number;
   /** Overall opacity for background digits (0-1); defaults to 0.34. */
   opacity?: number;
+  /** Signed translation offset for the Date widget. */
+  dateOffset?: CanvasPoint;
+  /** Signed translation offset for the Weather widget. */
+  weatherOffset?: CanvasPoint;
+  /** When true, moving widgets is locked. */
+  widgetsLocked?: boolean;
+  /** Callback to start dragging the Date or Weather widget. */
+  onStartWidgetDrag?: (widget: 'date' | 'weather', e: React.PointerEvent) => void;
 }
 
 function WeatherIconGlyph({ icon, className = 'w-4 h-4 shrink-0' }: { icon: WeatherIconKind; className?: string }) {
@@ -64,9 +73,9 @@ function WeatherIconGlyph({ icon, className = 'w-4 h-4 shrink-0' }: { icon: Weat
 
 /**
  * Apple-aesthetic Watch Face & Lock Screen screensaver:
- * Features prominent uppercase Date complication, frosted Apple Weather complication
+ * Features movable uppercase Date complication, movable frosted Apple Weather complication
  * (real-time Open-Meteo with condition glyph, temperature, H/L range, and °F/°C toggle),
- * and dynamically resized full-window digital clock numerals.
+ * and dynamically resized full-window digital clock numerals with generous glyph headroom.
  */
 export function AnalogClockFace({
   date,
@@ -74,6 +83,10 @@ export function AnalogClockFace({
   width = 1440,
   height = 900,
   opacity = 0.34,
+  dateOffset = { x: 0, y: 0 },
+  weatherOffset = { x: 0, y: 0 },
+  widgetsLocked = false,
+  onStartWidgetDrag,
 }: AnalogClockFaceProps) {
   const formatted = useMemo(() => formatIosClock(date, '24h'), [date]);
 
@@ -81,6 +94,7 @@ export function AnalogClockFace({
     () => loadCachedWeather() || DEFAULT_FALLBACK_WEATHER,
   );
   const [unit, setUnit] = useState<WeatherUnit>(() => loadSavedWeatherUnit());
+  const weatherPointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -120,6 +134,11 @@ export function AnalogClockFace({
 
   const handleToggleUnit = (e: React.MouseEvent) => {
     e.stopPropagation();
+    const start = weatherPointerDownRef.current;
+    weatherPointerDownRef.current = null;
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) {
+      return;
+    }
     setUnit((prev) => {
       const next: WeatherUnit = prev === 'F' ? 'C' : 'F';
       saveWeatherUnit(next);
@@ -136,14 +155,14 @@ export function AnalogClockFace({
 
   const digitalLayout = useMemo(() => {
     if (isPortrait) {
-      const fontSize = Math.round(Math.min(safeW * 0.64, safeH * 0.34));
+      const fontSize = Math.round(Math.min(safeW * 0.60, safeH * 0.28));
       return {
         stacked: true,
         fontSize,
       };
     }
-    const fontSizeByWidth = (safeW * 0.88) / 2.68;
-    const fontSizeByHeight = safeH * 0.62;
+    const fontSizeByWidth = (safeW * 0.86) / 2.75;
+    const fontSizeByHeight = safeH * 0.56;
     const fontSize = Math.round(Math.min(fontSizeByWidth, fontSizeByHeight));
     return {
       stacked: false,
@@ -157,42 +176,68 @@ export function AnalogClockFace({
   const feelsLikeDisplay = unit === 'F' ? `${weather.feelsLikeF}°` : `${weather.feelsLikeC}°`;
   const windDisplay = unit === 'F' ? `${weather.windMph} mph` : `${weather.windKmh} km/h`;
 
-  const weatherTooltip = `${weather.city}: ${weather.condition}, ${tempDisplay}. Feels like ${feelsLikeDisplay}. ${highDisplay}, ${lowDisplay}. Humidity ${weather.humidity}%, Wind ${windDisplay}. Click to toggle °F / °C.`;
+  const weatherTooltip = widgetsLocked
+    ? `${weather.city}: ${weather.condition}, ${tempDisplay}. Feels like ${feelsLikeDisplay}. ${highDisplay}, ${lowDisplay}. Humidity ${weather.humidity}%, Wind ${windDisplay}. Click to toggle °F / °C.`
+    : `${weather.city}: ${weather.condition}, ${tempDisplay}. Feels like ${feelsLikeDisplay}. ${highDisplay}, ${lowDisplay}. Humidity ${weather.humidity}%, Wind ${windDisplay}. Click to toggle °F / °C or drag to reposition.`;
+
+  const dateDragCursor = widgetsLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing';
+  const weatherDragCursor = widgetsLocked ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing';
 
   return (
     <div
       aria-label={`Current time ${formatted.hours}:${formatted.minutes}, ${formatted.dateLabel}, ${weather.condition} ${tempDisplay}`}
       data-testid="master-analog-clock"
       data-clock-skin={skin.skinId}
-      className="pointer-events-none fixed inset-0 z-[7] flex flex-col items-center justify-center overflow-hidden select-none font-sans px-4"
+      className="pointer-events-none fixed inset-0 z-[7] flex flex-col items-center justify-center overflow-visible select-none font-sans px-4"
     >
-      {/* Apple-Aesthetic Top Complications Slot (Date + Weather) */}
+      {/* Apple-Aesthetic Top Complications Slot (Movable Date + Weather widgets) */}
       <div
         data-testid="master-complications"
-        className="pointer-events-auto z-10 flex flex-col items-center justify-center gap-1.5 sm:gap-2 text-center transition-all duration-300 mb-2 sm:mb-4 max-w-full"
+        className="pointer-events-none z-10 flex flex-col items-center justify-center gap-1.5 sm:gap-2 text-center mb-2 sm:mb-4 max-w-full"
         style={{ opacity: 0.92 }}
       >
-        {/* Apple Lockscreen Date Header */}
-        <div
+        {/* Movable Apple Lockscreen Date Widget */}
+        <BaseTransparentWidget
+          variant="seamless"
           data-testid="master-date-complication"
-          className="font-sans text-xs sm:text-sm font-semibold uppercase tracking-[0.18em] text-white/85"
+          data-master-ui="true"
+          title={widgetsLocked ? 'Date widget (locked)' : 'Drag to move Date widget'}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (!widgetsLocked) {
+              onStartWidgetDrag?.('date', e);
+            }
+          }}
+          className={`pointer-events-auto px-2 py-0.5 rounded-sm font-sans text-xs sm:text-sm font-semibold uppercase tracking-[0.18em] text-white/85 select-none ${dateDragCursor}`}
           style={{
+            transform: `translate3d(${dateOffset.x}px, ${dateOffset.y}px, 0)`,
+            transition: 'opacity 200ms ease',
             textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 20px rgba(0,0,0,0.6)',
           }}
         >
           {formatted.fullDateLabel}
-        </div>
+        </BaseTransparentWidget>
 
-        {/* Borderless Floating Apple Weather Complication (matching notifications section) */}
-        <button
-          type="button"
+        {/* Movable Borderless Floating Apple Weather Widget */}
+        <BaseTransparentWidget
+          as="button"
+          variant="seamless"
           data-testid="master-weather-complication"
+          data-master-ui="true"
           onClick={handleToggleUnit}
-          onPointerDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            weatherPointerDownRef.current = { x: e.clientX, y: e.clientY };
+            if (!widgetsLocked) {
+              onStartWidgetDrag?.('weather', e);
+            }
+          }}
           title={weatherTooltip}
           aria-label={`Weather in ${weather.city}: ${weather.condition}, ${tempDisplay}. Click to switch temperature units.`}
-          className="group inline-flex items-center gap-2 sm:gap-2.5 px-2 py-0.5 rounded-sm border-0 bg-transparent hover:opacity-100 transition-opacity cursor-pointer max-w-full overflow-hidden select-none"
+          className={`pointer-events-auto group inline-flex items-center gap-2 sm:gap-2.5 px-2 py-0.5 rounded-sm hover:opacity-100 max-w-full overflow-hidden select-none ${weatherDragCursor}`}
           style={{
+            transform: `translate3d(${weatherOffset.x}px, ${weatherOffset.y}px, 0)`,
+            transition: 'opacity 200ms ease',
             textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 20px rgba(0,0,0,0.6)',
           }}
         >
@@ -215,14 +260,14 @@ export function AnalogClockFace({
               </span>
             </>
           )}
-        </button>
+        </BaseTransparentWidget>
       </div>
 
-      {/* Full-Window Digital Clock Numerals (Theme Font Body, Subtle Backdrop) */}
+      {/* Full-Window Digital Clock Numerals (Generous vertical space so 3/5/8 curves never clip) */}
       <div
         data-testid="master-digital-clock"
         aria-hidden="true"
-        className="flex items-center justify-center overflow-hidden transition-all duration-300"
+        className="flex items-center justify-center overflow-visible transition-opacity duration-300"
         style={{
           opacity,
           color: dialAccent,
@@ -234,24 +279,24 @@ export function AnalogClockFace({
       >
         {digitalLayout.stacked ? (
           <div
-            className="flex flex-col items-center justify-center leading-[0.84]"
+            className="flex flex-col items-center justify-center leading-[1.08] py-[0.06em] px-[0.04em] overflow-visible"
             style={{
               fontSize: `${digitalLayout.fontSize}px`,
             }}
           >
-            <span>{formatted.hours}</span>
-            <span style={{ opacity: 0.78 }}>{formatted.minutes}</span>
+            <span className="block overflow-visible">{formatted.hours}</span>
+            <span className="block overflow-visible" style={{ opacity: 0.78 }}>{formatted.minutes}</span>
           </div>
         ) : (
           <div
-            className="flex items-center justify-center whitespace-nowrap leading-[0.82]"
+            className="flex items-center justify-center whitespace-nowrap leading-[1.08] py-[0.06em] px-[0.04em] overflow-visible"
             style={{
               fontSize: `${digitalLayout.fontSize}px`,
             }}
           >
-            <span>{formatted.hours}</span>
+            <span className="inline-block overflow-visible">{formatted.hours}</span>
             <span
-              className="mx-[0.04em]"
+              className="inline-block mx-[0.04em] overflow-visible"
               style={{
                 opacity: 0.55,
                 color: dialPrimary,
@@ -259,7 +304,7 @@ export function AnalogClockFace({
             >
               :
             </span>
-            <span>{formatted.minutes}</span>
+            <span className="inline-block overflow-visible">{formatted.minutes}</span>
           </div>
         )}
       </div>

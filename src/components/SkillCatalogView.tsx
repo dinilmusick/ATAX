@@ -34,6 +34,7 @@ import { Button } from './ui/Button';
 import { TextInput } from './ui/Surface';
 import { ConstellationTileGrid, type ConstellationMenuGroup } from './ConstellationTileGrid';
 import { shortConstellationLabel } from '../utils/constellationLayout';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 function defaultPackForCapabilityKind(kind: CapabilityVisualKind): string {
   switch (kind) {
@@ -281,6 +282,15 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
         canvasSubtitle="Hover any star or leaf for endpoint counts · Double-click empty sky to add"
         canvasTestId="capabilities-constellation-canvas"
         headerActions={headerOverlayControls}
+        activeDetailItemId={editingCapability?.id ?? null}
+        onDetailItemChange={(id) => {
+          if (!id) {
+            setEditingCapability(null);
+          } else {
+            const match = capabilities.find((c) => c.id === id) || null;
+            setEditingCapability(match);
+          }
+        }}
         emptyText={
           loading && capabilities.length === 0
             ? 'Loading capabilities...'
@@ -333,7 +343,24 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
                 ),
                 ariaLabel: `${cap.name}, ${actionCount} endpoints`,
                 dataAttributes: { 'data-capability-tile': cap.slug },
-                onDoubleClick: () => setEditingCapability(cap),
+                overlaySubtitle: `${kindLabels[kind] || kind.toUpperCase()} · ${actionCount} ${actionCount === 1 ? 'endpoint' : 'endpoints'}`,
+                overlayWidthClass: 'w-[min(640px,calc(100vw-48px))]',
+                overlayContent: (
+                  <CapabilityDetailsModal
+                    embedded
+                    mode="edit"
+                    initialCapability={cap}
+                    onClose={() => setEditingCapability(null)}
+                    onSaved={() => {
+                      setEditingCapability(null);
+                      void fetchCapabilities();
+                    }}
+                    onDeleted={() => {
+                      setEditingCapability(null);
+                      void fetchCapabilities();
+                    }}
+                  />
+                ),
               });
             }
             const result = [...map.values()];
@@ -346,10 +373,11 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
         />
 
       {error && (
-        <div
+        <BaseTransparentWidget
+          variant="notice"
           data-constellation-overlay="true"
           role="alert"
-          className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(780px,calc(100vw-32px))] border border-[var(--atax-theme-accent)] bg-[#091224]/88 backdrop-blur-md px-4 py-2.5 rounded-md flex items-center justify-between gap-3 text-xs text-[var(--atax-theme-text)]"
+          className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(780px,calc(100vw-32px))] px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[var(--atax-theme-text)]"
           style={{ top: `${overlayTopOffsetPx + 50}px` }}
         >
           <div className="flex items-start gap-2.5 min-w-0">
@@ -367,17 +395,18 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </Button>
-        </div>
+        </BaseTransparentWidget>
       )}
 
       {loading && capabilities.length === 0 && (
-        <div
+        <BaseTransparentWidget
+          variant="notice"
           data-constellation-overlay="true"
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex items-center gap-2.5 rounded-md border border-white/15 bg-[#091224]/80 backdrop-blur-md px-5 py-3 text-xs font-mono text-[var(--atax-theme-text)]"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex items-center gap-2.5 px-5 py-3 text-xs font-mono text-[var(--atax-theme-text)]"
         >
           <Loader2 className="w-4 h-4 animate-spin text-[var(--atax-theme-accent)]" />
           <span>Loading capabilities...</span>
-        </div>
+        </BaseTransparentWidget>
       )}
 
       {!loading && filteredCapabilities.length === 0 && (query || catalogFilter !== 'all') && (
@@ -401,30 +430,27 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange, overlayTopO
       )}
 
       {creating && (
-        <CapabilityDetailsModal
-          mode="create"
-          onClose={() => setCreating(false)}
-          onSaved={() => {
-            setCreating(false);
-            void fetchCapabilities();
-          }}
-        />
-      )}
-
-      {editingCapability && (
-        <CapabilityDetailsModal
-          mode="edit"
-          initialCapability={editingCapability}
-          onClose={() => setEditingCapability(null)}
-          onSaved={() => {
-            setEditingCapability(null);
-            void fetchCapabilities();
-          }}
-          onDeleted={() => {
-            setEditingCapability(null);
-            void fetchCapabilities();
-          }}
-        />
+        <div
+          data-constellation-overlay="true"
+          className="fixed inset-0 z-50 flex items-center justify-end p-5 pointer-events-none"
+        >
+          <BaseTransparentWidget
+            variant="overlay"
+            role="dialog"
+            aria-label="New Capability"
+            className="pointer-events-auto w-[min(640px,calc(100vw-40px))] max-h-[82vh] flex flex-col overflow-hidden"
+          >
+            <CapabilityDetailsModal
+              embedded
+              mode="create"
+              onClose={() => setCreating(false)}
+              onSaved={() => {
+                setCreating(false);
+                void fetchCapabilities();
+              }}
+            />
+          </BaseTransparentWidget>
+        </div>
       )}
     </div>
   );

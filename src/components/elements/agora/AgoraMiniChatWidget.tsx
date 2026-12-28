@@ -29,6 +29,7 @@ import {
   RichChatMessage,
   type MentionedEntityRef,
 } from '../../RichChatMessage';
+import { BaseTransparentWidget } from '../../ui/BaseTransparentWidget';
 
 export interface MiniChatMessageItem {
   id: string;
@@ -116,8 +117,8 @@ function formatTime(iso?: string): string {
 }
 
 /**
- * Movable frosted mini chat widget for Agora Collaborate mode, styled to match
- * the MiniRequestNodeGraph and MasterNotificationStack widgets on the main ATAX clock face.
+ * Movable transparent mini chat widget for Agora Plan mode, inheriting from
+ * BaseTransparentWidget to match the clock face notifications and mini node widgets.
  */
 export function AgoraMiniChatWidget({
   channelTitle,
@@ -258,7 +259,9 @@ export function AgoraMiniChatWidget({
   const showDropHighlight = dragOverComposer || isPointerDragOverComposer;
 
   return (
-    <section
+    <BaseTransparentWidget
+      as="section"
+      variant="chat"
       aria-label="Agora mini chat widget"
       data-testid="agora-mini-chat-widget"
       data-board-chrome="true"
@@ -268,14 +271,14 @@ export function AgoraMiniChatWidget({
         right: `${Math.max(12, widgetState.x)}px`,
         bottom: `${Math.max(12, widgetState.y)}px`,
       }}
-      className={`fixed z-30 flex flex-col max-w-[calc(100vw-24px)] max-h-[calc(100vh-140px)] rounded-xl border border-white/[0.12] bg-[#090f1f]/68 text-slate-100 backdrop-blur-xl shadow-[0_16px_48px_rgba(0,0,0,0.52)] transition-shadow ${
-        showDropHighlight ? 'ring-2 ring-sky-400/75 border-sky-400/60' : ''
+      className={`fixed z-30 flex flex-col max-w-[calc(100vw-24px)] max-h-[calc(100vh-140px)] bg-transparent border-transparent shadow-none text-slate-100 transition-shadow ${
+        showDropHighlight ? 'ring-1 ring-sky-400/60' : ''
       } ${SIZE_CLASSES[widgetState.size]}`}
     >
       {/* Movable Header Bar matching ATAX clock face widgets */}
       <div
         onPointerDown={handleHeaderDragStart}
-        className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 cursor-grab active:cursor-grabbing select-none border-b border-white/[0.07]"
+        className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 cursor-grab active:cursor-grabbing select-none"
       >
         <div className="flex items-center gap-2 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 text-white/35 shrink-0" aria-hidden="true" />
@@ -492,10 +495,10 @@ export function AgoraMiniChatWidget({
             onDragOver={handleComposerDragOver}
             onDragLeave={() => setDragOverComposer(false)}
             onDrop={handleComposerDrop}
-            className={`relative shrink-0 border-t transition-colors ${
+            className={`relative shrink-0 transition-colors ${
               showDropHighlight
-                ? 'border-sky-400/75 bg-sky-500/12'
-                : 'border-white/[0.08] bg-white/[0.02]'
+                ? 'ring-1 ring-sky-400/75 bg-sky-500/12'
+                : 'bg-transparent'
             }`}
           >
             {mentionOverlay}
@@ -620,6 +623,6 @@ export function AgoraMiniChatWidget({
           </div>
         </>
       )}
-    </section>
+    </BaseTransparentWidget>
   );
 }

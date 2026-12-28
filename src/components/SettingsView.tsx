@@ -41,9 +41,13 @@ import {
   type WeatherUnit,
 } from '../utils/weatherService';
 
+import { ConstellationTileGrid, type ConstellationMenuGroup } from './ConstellationTileGrid';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
+
 interface SettingsViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
 }
 
 interface PendingRemoteEnrollment {
@@ -85,8 +89,9 @@ async function jsonResponse<T>(response: Response): Promise<T> {
   }
 }
 
-export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewProps) {
+export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 74 }: SettingsViewProps) {
   const { themeId, mode, theme, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();
+  const [selectedSettingNodeId, setSelectedSettingNodeId] = useState<string | null>(null);
   const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -820,606 +825,503 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       ) || drawerState.account
     : null;
 
-  return (
-    <div className="space-y-5 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--atax-theme-grid)] pb-4">
-        <div className="space-y-1">
-          <h1 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
-            Settings &amp; Accounts
-          </h1>
-          {status?.backend.hostLabel && (
-            <p className="atax-text-small font-mono text-[var(--atax-theme-text-muted)]">
-              Substrate: {status.backend.hostLabel}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            type="button"
-            variant="softAccent"
-            size="md"
-            data-testid="download-atax-remote-button"
-            onClick={() => setRemoteDownloadOpen(true)}
-            className="py-2 atax-text-small"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download ATAX Remote
-          </Button>
-          {authenticated && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                multiple
-                aria-label="Import credentials JSON file"
-                onChange={(e) => void handleImportFiles(e)}
-                className="hidden"
-              />
-              <IconButton
-                label="Export JSON"
-                size="icon"
-                disabled={exporting}
-                onClick={() => void handleExportCredentials()}
-                className="text-[var(--atax-theme-text)]"
-              >
-                <Download className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-              </IconButton>
-              <IconButton
-                label="Import JSON"
-                size="icon"
-                disabled={importing}
-                onClick={() => fileInputRef.current?.click()}
-                className="text-[var(--atax-theme-text)]"
-              >
-                <Upload className="w-4 h-4 text-[#6EE7A8]" />
-              </IconButton>
-            </>
-          )}
-          <IconButton
-            label="Refresh settings status"
-            size="icon"
-            onClick={() => void loadStatus()}
-          >
-            <RefreshCw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
-          </IconButton>
-        </div>
-      </div>
-
-      {statusError && (
-        <div role="alert" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-4 py-2.5 text-xs text-[var(--atax-theme-text)] rounded-sm">
-          {statusError}
-        </div>
-      )}
-
-      {transferNotice && (
-        <div
-          role="status"
-          className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-4 py-2.5 text-xs text-[var(--atax-theme-text)] rounded-sm flex items-center gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
-          <span>{transferNotice}</span>
-        </div>
-      )}
-
-      <div className="space-y-5">
-          <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-                  <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                  Appearance
-                </div>
-                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">Themes</h2>
-                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
+  const settingsGroups: ConstellationMenuGroup[] = [
+    {
+      id: 'settings-system',
+      label: 'Settings & Accounts',
+      subtitle: status?.backend.hostLabel ? `Substrate: ${status.backend.hostLabel}` : 'System preferences & connected services',
+      motif: 'cluster',
+      tone: 'primary',
+      items: [
+        {
+          id: 'setting-themes',
+          title: 'Themes',
+          shortLabel: 'Themes',
+          subtitle: 'Appearance',
+          description: `${availableThemes.length} theme pack(s) available · ${mode} mode`,
+          statusLabel: mode,
+          meta: theme.fontPack.label,
+          icon: <Palette className="w-5 h-5" />,
+          selected: selectedSettingNodeId === 'setting-themes',
+          ariaLabel: 'Themes settings',
+          overlaySubtitle: 'Appearance & Theme Packs',
+          onClick: () => setSelectedSettingNodeId('setting-themes'),
+          overlayContent: (
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs text-white/70">
                   Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
                 </p>
-              </div>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => void refreshThemes()}
-                className="py-2 atax-text-small"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Refresh packs
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1.5">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Theme pack</span>
-                <SelectInput
-                  aria-label="Theme pack"
-                  value={themeId}
-                  onChange={(event) => setThemeId(event.target.value)}
-                  className="w-full h-9 atax-text-body"
-                >
-                  {availableThemes.map((themeOption) => (
-                    <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
-                  ))}
-                </SelectInput>
-              </label>
-
-              <div className="space-y-1.5">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Appearance mode</span>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    variant="tab"
-                    size="md"
-                    active={mode === 'light'}
-                    aria-pressed={mode === 'light'}
-                    onClick={() => setMode('light')}
-                    className={`h-9 atax-text-small ${mode === 'light' ? '' : 'opacity-80 hover:opacity-100'}`}
-                  >
-                    <Sun className="w-3.5 h-3.5" />
-                    <span>Light</span>
-                  </Button>
-                  <Button
-                    variant="tab"
-                    size="md"
-                    active={mode === 'dark'}
-                    aria-pressed={mode === 'dark'}
-                    onClick={() => setMode('dark')}
-                    className={`h-9 atax-text-small ${mode === 'dark' ? '' : 'opacity-80 hover:opacity-100'}`}
-                  >
-                    <Moon className="w-3.5 h-3.5" />
-                    <span>Dark</span>
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <div className="atax-text-mono text-[var(--atax-theme-text-muted)]">
-              {availableThemes.length} theme pack(s) available · mode: {mode} · fonts: {theme.fontPack.label}
-            </div>
-          </section>
-
-          <section
-            data-theme-surface="section"
-            data-testid="settings-watchface-weather-section"
-            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-                  <CloudSun className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                  Watch Face &amp; Weather
-                </div>
-                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">City Location &amp; Units</h2>
-                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
-                  Configure the city displayed on the main screensaver watch face and live weather forecast, or let ATAX automatically resolve it from your timezone.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1.5">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Watch Face City</span>
-                <SelectInput
-                  aria-label="Watch face city location"
-                  data-testid="settings-weather-city-select"
-                  value={isCustomCity ? 'custom' : (selectedCity?.city || 'auto')}
-                  onChange={(event) => handleCitySelect(event.target.value)}
-                  className="w-full h-9 atax-text-body"
-                >
-                  <option value="auto">Auto-detect from Timezone ({detectedLocation.city})</option>
-                  <optgroup label="Popular Global Cities">
-                    {POPULAR_CITIES.map((c) => (
-                      <option key={c.city} value={c.city}>
-                        {c.city}{c.country ? ` (${c.country})` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <option value="custom">Custom city…</option>
-                </SelectInput>
-              </label>
-
-              <div className="space-y-1.5">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Temperature Unit</span>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    type="button"
-                    variant="tab"
-                    size="md"
-                    active={weatherUnit === 'F'}
-                    aria-pressed={weatherUnit === 'F'}
-                    onClick={() => handleUnitChange('F')}
-                    className={`h-9 atax-text-small ${weatherUnit === 'F' ? '' : 'opacity-80 hover:opacity-100'}`}
-                  >
-                    <span>Fahrenheit (°F)</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="tab"
-                    size="md"
-                    active={weatherUnit === 'C'}
-                    aria-pressed={weatherUnit === 'C'}
-                    onClick={() => handleUnitChange('C')}
-                    className={`h-9 atax-text-small ${weatherUnit === 'C' ? '' : 'opacity-80 hover:opacity-100'}`}
-                  >
-                    <span>Celsius (°C)</span>
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            {isCustomCity && (
-              <div className="flex items-center gap-2 pt-1">
-                <TextInput
-                  type="text"
-                  placeholder="Enter city name (e.g. Kyoto, Boston, Zurich)…"
-                  aria-label="Custom city name"
-                  value={customCityDraft}
-                  onChange={(e) => setCustomCityDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleApplyCustomCity();
-                    }
-                  }}
-                  className="flex-1 h-9 atax-text-body"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  onClick={handleApplyCustomCity}
-                  disabled={!customCityDraft.trim()}
-                  className="h-9 whitespace-nowrap"
-                >
-                  Save City
+                <Button variant="secondary" size="sm" onClick={() => void refreshThemes()} className="shrink-0">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh
                 </Button>
               </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--atax-theme-text-muted)] pt-1">
-              <div className="flex items-center gap-2">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
-                <span>Active location: <strong className="text-[var(--atax-theme-node-text)]">{selectedCity ? `${selectedCity.city}${selectedCity.country ? ` (${selectedCity.country})` : ''}` : `Automatic: ${detectedLocation.city} (${detectedLocation.country || 'Local'})`}</strong></span>
-              </div>
-              {weatherNotice && (
-                <span className="text-xs text-emerald-400 flex items-center gap-1 font-sans">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  {weatherNotice}
-                </span>
-              )}
-            </div>
-          </section>
-
-          <section
-            data-theme-surface="section"
-            data-testid="settings-atax-remote-section"
-            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-                  <Laptop className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                  Connected Compute Clients
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1.5">
+                  <span className="atax-text-label text-white/60">Theme pack</span>
+                  <SelectInput
+                    aria-label="Theme pack"
+                    value={themeId}
+                    onChange={(event) => setThemeId(event.target.value)}
+                    className="w-full h-9 atax-text-body"
+                  >
+                    {availableThemes.map((themeOption) => (
+                      <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
+                    ))}
+                  </SelectInput>
+                </label>
+                <div className="space-y-1.5">
+                  <span className="atax-text-label text-white/60">Appearance mode</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      variant="tab"
+                      size="md"
+                      active={mode === 'light'}
+                      aria-pressed={mode === 'light'}
+                      onClick={() => setMode('light')}
+                      className={`h-9 atax-text-small ${mode === 'light' ? '' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      <span>Light</span>
+                    </Button>
+                    <Button
+                      variant="tab"
+                      size="md"
+                      active={mode === 'dark'}
+                      aria-pressed={mode === 'dark'}
+                      onClick={() => setMode('dark')}
+                      className={`h-9 atax-text-small ${mode === 'dark' ? '' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>Dark</span>
+                    </Button>
+                  </div>
                 </div>
-                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">ATAX Remote</h2>
-                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
-                  Install ATAX Remote on your Mac, Linux machine, or phone, then approve pending device pairing codes here (or via an authenticated ATAX MCP client). Each approved device receives a key scoped strictly to its device name.
-                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  onClick={() => void loadRemotePairingState()}
-                  disabled={loadingRemotes}
-                  className="py-2 atax-text-small"
-                >
+              <div className="text-[11px] font-mono text-white/55">
+                {availableThemes.length} theme pack(s) · mode: {mode} · fonts: {theme.fontPack.label}
+              </div>
+            </div>
+          ),
+        },
+        {
+          id: 'setting-weather',
+          title: 'Watch Face & Weather',
+          shortLabel: 'Watch Face',
+          subtitle: 'City Location & Units',
+          description: selectedCity ? `${selectedCity.city}${selectedCity.country ? ` (${selectedCity.country})` : ''}` : `Auto: ${detectedLocation.city}`,
+          statusLabel: `°${weatherUnit}`,
+          meta: 'Main clock display',
+          icon: <CloudSun className="w-5 h-5" />,
+          selected: selectedSettingNodeId === 'setting-weather',
+          ariaLabel: 'Watch face and weather settings',
+          overlaySubtitle: 'City Location & Units',
+          onClick: () => setSelectedSettingNodeId('setting-weather'),
+          overlayContent: (
+            <div data-testid="settings-watchface-weather-section" className="space-y-4">
+              <p className="text-xs text-white/70">
+                Configure the city displayed on the main screensaver watch face and live weather forecast, or let ATAX automatically resolve it from your timezone.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1.5">
+                  <span className="atax-text-label text-white/60">Watch Face City</span>
+                  <SelectInput
+                    aria-label="Watch face city location"
+                    data-testid="settings-weather-city-select"
+                    value={isCustomCity ? 'custom' : (selectedCity?.city || 'auto')}
+                    onChange={(event) => handleCitySelect(event.target.value)}
+                    className="w-full h-9 atax-text-body"
+                  >
+                    <option value="auto">Auto-detect from Timezone ({detectedLocation.city})</option>
+                    <optgroup label="Popular Global Cities">
+                      {POPULAR_CITIES.map((c) => (
+                        <option key={c.city} value={c.city}>
+                          {c.city}{c.country ? ` (${c.country})` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <option value="custom">Custom city…</option>
+                  </SelectInput>
+                </label>
+                <div className="space-y-1.5">
+                  <span className="atax-text-label text-white/60">Temperature Unit</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      variant="tab"
+                      size="md"
+                      active={weatherUnit === 'F'}
+                      aria-pressed={weatherUnit === 'F'}
+                      onClick={() => handleUnitChange('F')}
+                      className={`h-9 atax-text-small ${weatherUnit === 'F' ? '' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      <span>Fahrenheit (°F)</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="tab"
+                      size="md"
+                      active={weatherUnit === 'C'}
+                      aria-pressed={weatherUnit === 'C'}
+                      onClick={() => handleUnitChange('C')}
+                      className={`h-9 atax-text-small ${weatherUnit === 'C' ? '' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      <span>Celsius (°C)</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              {isCustomCity && (
+                <div className="flex items-center gap-2 pt-1">
+                  <TextInput
+                    type="text"
+                    placeholder="Enter city name (e.g. Kyoto, Boston, Zurich)…"
+                    aria-label="Custom city name"
+                    value={customCityDraft}
+                    onChange={(e) => setCustomCityDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyCustomCity();
+                      }
+                    }}
+                    className="flex-1 h-9 atax-text-body"
+                  />
+                  <Button type="button" variant="secondary" size="md" onClick={handleApplyCustomCity} disabled={!customCityDraft.trim()} className="h-9 whitespace-nowrap">
+                    Save City
+                  </Button>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/65">
+                <div className="flex items-center gap-2">
+                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+                  <span>Active location: <strong className="text-white/95">{selectedCity ? `${selectedCity.city}${selectedCity.country ? ` (${selectedCity.country})` : ''}` : `Automatic: ${detectedLocation.city}`}</strong></span>
+                </div>
+                {weatherNotice && (
+                  <span className="text-xs text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {weatherNotice}
+                  </span>
+                )}
+              </div>
+            </div>
+          ),
+        },
+        {
+          id: 'setting-remote',
+          title: 'ATAX Remote',
+          shortLabel: 'ATAX Remote',
+          subtitle: 'Connected Compute Clients',
+          description: `${pendingEnrollments.length} pending · ${pairedTokens.length} paired device(s)`,
+          statusLabel: pendingEnrollments.length > 0 ? `${pendingEnrollments.length} pending` : 'ready',
+          meta: 'Device pairing & tokens',
+          icon: <Laptop className="w-5 h-5" />,
+          selected: selectedSettingNodeId === 'setting-remote',
+          ariaLabel: 'ATAX Remote settings',
+          overlaySubtitle: 'Connected Compute Clients',
+          overlayWidthClass: 'max-w-2xl',
+          onClick: () => setSelectedSettingNodeId('setting-remote'),
+          overlayContent: (
+            <div data-testid="settings-atax-remote-section" className="space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-xs text-white/70">
+                  Install ATAX Remote on your Mac, Linux machine, or phone, then approve pending device pairing codes here.
+                </p>
+                <Button type="button" variant="secondary" size="sm" onClick={() => void loadRemotePairingState()} disabled={loadingRemotes} className="shrink-0">
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingRemotes ? 'animate-spin' : ''}`} />
                   Refresh
                 </Button>
               </div>
-            </div>
-
-            {remoteError && (
-              <div role="alert" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 text-xs text-[var(--atax-theme-text)] rounded-sm">
-                {remoteError}
-              </div>
-            )}
-
-            {remoteNotice && (
-              <div role="status" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 text-xs text-[var(--atax-theme-text)] rounded-sm flex items-center gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
-                <span>{remoteNotice}</span>
-              </div>
-            )}
-
-            <div
-              data-testid="settings-remote-approvals"
-              className="border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)] rounded-sm p-3 space-y-3"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                  Pending Device Approvals ({pendingEnrollments.length})
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleApproveEnrollment({ userCode: remoteCodeInput });
-                  }}
-                  className="flex flex-wrap items-center gap-2"
-                >
-                  <TextInput
-                    aria-label="Approve pairing code"
-                    value={remoteCodeInput}
-                    onChange={(e) => setRemoteCodeInput(e.target.value.toUpperCase())}
-                    placeholder="Pairing code (e.g. ABCD-EFGH)"
-                    className="w-52 atax-text-small font-mono"
-                  />
-                  <Button
-                    type="submit"
-                    variant="softAccent"
-                    size="sm"
-                    disabled={!remoteCodeInput.trim() || remoteActionKey !== null}
+              {remoteError && (
+                <BaseTransparentWidget variant="notice" role="alert" className="px-3 py-2 text-xs text-rose-200">
+                  {remoteError}
+                </BaseTransparentWidget>
+              )}
+              {remoteNotice && (
+                <BaseTransparentWidget variant="notice" role="status" className="px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{remoteNotice}</span>
+                </BaseTransparentWidget>
+              )}
+              <BaseTransparentWidget variant="notice" data-testid="settings-remote-approvals" className="p-3 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 atax-text-label text-white/70">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                    Pending Device Approvals ({pendingEnrollments.length})
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleApproveEnrollment({ userCode: remoteCodeInput });
+                    }}
+                    className="flex flex-wrap items-center gap-2"
                   >
-                    Approve Code
-                  </Button>
-                </form>
-              </div>
-
-              {pendingEnrollments.length === 0 ? (
-                <p className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                  No pending devices waiting for approval. Start pairing from ATAX Remote on a phone or computer to see it here.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {pendingEnrollments.map((item) => {
-                    const approving = remoteActionKey === `approve:${item.sessionId}`;
-                    const denying = remoteActionKey === `deny:${item.sessionId}`;
-                    return (
-                      <div
-                        key={item.sessionId}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <Smartphone className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
-                            <span className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
-                              {item.workerId}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded-sm bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-grid)] text-[11px] font-mono text-[var(--atax-theme-accent)]">
-                              {item.userCode}
-                            </span>
-                          </div>
-                          <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                            {[item.platform, item.hostname, item.arch].filter(Boolean).join(' · ') || 'Remote device'}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Button
-                            type="button"
-                            variant="softAccent"
-                            size="sm"
-                            disabled={remoteActionKey !== null}
-                            onClick={() => void handleApproveEnrollment({ sessionId: item.sessionId, userCode: item.userCode })}
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            {approving ? 'Approving…' : 'Approve'}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={remoteActionKey !== null}
-                            onClick={() => void handleDenyEnrollment(item)}
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            {denying ? 'Denying…' : 'Deny'}
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {pairedTokens.length > 0 && (
-              <div
-                data-testid="settings-remote-tokens"
-                className="border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)] rounded-sm p-3 space-y-2"
-              >
-                <div className="atax-text-label text-[var(--atax-theme-text-muted)]">
-                  Paired Devices ({pairedTokens.length})
-                </div>
-                <div className="space-y-1.5">
-                  {pairedTokens.map((tok) => {
-                    const actionId = tok.tokenId || tok.workerId;
-                    const revoking = remoteActionKey === `revoke:${actionId}`;
-                    const isOnline = Boolean(tok.online);
-                    const actionLabel = tok.tokenId ? 'Revoke' : 'Remove';
-                    return (
-                      <div
-                        key={actionId}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`inline-block w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-zinc-500'}`}
-                              title={isOnline ? 'Online' : 'Offline'}
-                            />
-                            <span className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
-                              {tok.workerId}
-                            </span>
-                            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-grid)] text-[var(--atax-theme-text-muted)]">
-                              {isOnline ? 'Online' : 'Offline'}
-                            </span>
-                          </div>
-                          <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                            {[tok.platform, tok.arch, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={remoteActionKey !== null}
-                          onClick={() => void handleRevokeRemoteToken(tok)}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          {revoking ? (tok.tokenId ? 'Revoking…' : 'Removing…') : actionLabel}
-                        </Button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </section>
-
-          <div className="space-y-4">
-            <div className="flex items-center gap-2 border-b border-[var(--atax-theme-grid)] pb-2" role="tablist" aria-label="Settings tabs">
-              <Button
-                variant="tab"
-                size="md"
-                role="tab"
-                active={true}
-                aria-selected={true}
-                className="px-3.5 py-2"
-              >
-                Accounts
-              </Button>
-            </div>
-
-          <AccountsTilesView
-            accounts={accounts}
-            loadingAccounts={loadingAccounts}
-            testResults={testResults}
-            rotateTarget={rotateTarget}
-            onClearRotateTarget={() => setRotateTarget(null)}
-            onInspectAccount={(entry, account) => setDrawerState({ entry, account })}
-            onSaveAccount={handleSaveAccount}
-          />
-
-          <section
-            data-theme-surface="section"
-            data-testid="atax-github-storage-card"
-            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-4 rounded-sm space-y-3"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <h2 className="atax-text-h2 text-[var(--atax-theme-node-text)]">
-                  ATAX Storage GitHub Account
-                </h2>
-                <p className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                  Designate a dedicated GitHub account where ATAX backs up skills-only capabilities, full capabilities, workflows, and self-improving System/Subsystem repos. Existing accounts are never auto-selected.
-                </p>
-              </div>
-              {ataxStorageAccount.configured && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[#6EE7A8] shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{ataxStorageAccount.alias} ({ataxStorageAccount.owner})</span>
-                </span>
-              )}
-            </div>
-
-            <form onSubmit={(e) => void handleSaveAtaxStorageAccount(e)} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-              <label className="flex flex-col gap-1">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">GitHub Account</span>
-                <SelectInput
-                  aria-label="ATAX storage GitHub account"
-                  data-testid="atax-storage-account-select"
-                  value={ataxStorageDraft.alias}
-                  onChange={(e) =>
-                    setAtaxStorageDraft((prev) => ({ ...prev, alias: e.target.value }))
-                  }
-                  className="text-xs font-mono"
-                >
-                  <option value="">— Not designated (add/select dedicated account) —</option>
-                  {githubAccounts.map((acct) => (
-                    <option key={acct.alias} value={acct.alias}>
-                      {acct.alias}
-                    </option>
-                  ))}
-                </SelectInput>
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">GitHub Owner / Org</span>
-                <TextInput
-                  aria-label="ATAX storage GitHub owner"
-                  data-testid="atax-storage-owner-input"
-                  placeholder="your-atax-storage-user"
-                  value={ataxStorageDraft.owner}
-                  onChange={(e) =>
-                    setAtaxStorageDraft((prev) => ({ ...prev, owner: e.target.value }))
-                  }
-                  className="text-xs font-mono"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Skills-Only Repo</span>
-                <TextInput
-                  aria-label="ATAX skills-only capabilities repo"
-                  value={ataxStorageDraft.skillsOnlyRepo}
-                  onChange={(e) =>
-                    setAtaxStorageDraft((prev) => ({ ...prev, skillsOnlyRepo: e.target.value }))
-                  }
-                  className="text-xs font-mono"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Full Capabilities Repo</span>
-                <TextInput
-                  aria-label="ATAX full capabilities repo"
-                  value={ataxStorageDraft.capabilitiesRepo}
-                  onChange={(e) =>
-                    setAtaxStorageDraft((prev) => ({ ...prev, capabilitiesRepo: e.target.value }))
-                  }
-                  className="text-xs font-mono"
-                />
-              </label>
-
-              <div className="md:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="atax-text-mono text-[11px] text-[var(--atax-theme-text-muted)]">
-                  {ataxStorageAccount.configured
-                    ? `Managed repos: ${ataxStorageAccount.owner}/${ataxStorageAccount.skillsOnlyRepo} · ${ataxStorageAccount.owner}/${ataxStorageAccount.capabilitiesRepo}`
-                    : 'Not configured yet — add your dedicated GitHub account above, then designate it here.'}
-                </div>
-                <div className="flex items-center gap-2">
-                  {ataxStorageAccount.configured && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={savingAtaxStorage}
-                      onClick={() => void handleClearAtaxStorageAccount()}
-                    >
-                      Clear
+                    <TextInput
+                      aria-label="Approve pairing code"
+                      value={remoteCodeInput}
+                      onChange={(e) => setRemoteCodeInput(e.target.value.toUpperCase())}
+                      placeholder="Pairing code (e.g. ABCD-EFGH)"
+                      className="w-44 atax-text-small font-mono"
+                    />
+                    <Button type="submit" variant="softAccent" size="sm" disabled={!remoteCodeInput.trim() || remoteActionKey !== null}>
+                      Approve
                     </Button>
-                  )}
-                  <Button
-                    type="submit"
-                    variant="softAccent"
-                    size="sm"
-                    disabled={savingAtaxStorage}
-                    data-testid="save-atax-storage-account-btn"
-                  >
-                    {savingAtaxStorage ? 'Saving…' : 'Save Storage Account'}
-                  </Button>
+                  </form>
                 </div>
-              </div>
-            </form>
+                {pendingEnrollments.length === 0 ? (
+                  <p className="atax-text-small text-white/55">
+                    No pending devices waiting for approval.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {pendingEnrollments.map((item) => {
+                      const approving = remoteActionKey === `approve:${item.sessionId}`;
+                      const denying = remoteActionKey === `deny:${item.sessionId}`;
+                      return (
+                        <div key={item.sessionId} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/[0.04] px-3 py-2">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <Smartphone className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
+                              <span className="text-xs font-mono text-white/90">{item.workerId}</span>
+                              <span className="px-1.5 py-0.5 bg-white/[0.06] text-[11px] font-mono text-[var(--atax-theme-accent)]">{item.userCode}</span>
+                            </div>
+                            <div className="text-[11px] text-white/55">
+                              {[item.platform, item.hostname, item.arch].filter(Boolean).join(' · ') || 'Remote device'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Button type="button" variant="softAccent" size="sm" disabled={remoteActionKey !== null} onClick={() => void handleApproveEnrollment({ sessionId: item.sessionId, userCode: item.userCode })}>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {approving ? 'Approving…' : 'Approve'}
+                            </Button>
+                            <Button type="button" variant="ghost" size="sm" disabled={remoteActionKey !== null} onClick={() => void handleDenyEnrollment(item)}>
+                              <XCircle className="w-3.5 h-3.5" />
+                              {denying ? 'Denying…' : 'Deny'}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </BaseTransparentWidget>
+              {pairedTokens.length > 0 && (
+                <BaseTransparentWidget variant="notice" data-testid="settings-remote-tokens" className="p-3 space-y-2">
+                  <div className="atax-text-label text-white/65">Paired Devices ({pairedTokens.length})</div>
+                  <div className="space-y-1.5">
+                    {pairedTokens.map((tok) => {
+                      const actionId = tok.tokenId || tok.workerId;
+                      const revoking = remoteActionKey === `revoke:${actionId}`;
+                      const isOnline = Boolean(tok.online);
+                      const actionLabel = tok.tokenId ? 'Revoke' : 'Remove';
+                      return (
+                        <div key={actionId} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/[0.04] px-3 py-2">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className={`inline-block w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+                              <span className="text-xs font-mono text-white/90">{tok.workerId}</span>
+                              <span className="text-[10px] font-mono uppercase text-white/55">{isOnline ? 'Online' : 'Offline'}</span>
+                            </div>
+                            <div className="text-[11px] text-white/55">
+                              {[tok.platform, tok.arch, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
+                            </div>
+                          </div>
+                          <Button type="button" variant="ghost" size="sm" disabled={remoteActionKey !== null} onClick={() => void handleRevokeRemoteToken(tok)}>
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {revoking ? (tok.tokenId ? 'Revoking…' : 'Removing…') : actionLabel}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </BaseTransparentWidget>
+              )}
+            </div>
+          ),
+        },
+        {
+          id: 'setting-accounts',
+          title: 'Provider Accounts',
+          shortLabel: 'Accounts',
+          subtitle: 'API & Cloud Credentials',
+          description: `${accounts.length} configured account(s) across ${PROVIDER_CATALOG.length} providers`,
+          statusLabel: accounts.length > 0 ? `${accounts.length} linked` : 'empty',
+          meta: 'Rotate, test & inspect',
+          icon: <ShieldCheck className="w-5 h-5" />,
+          selected: selectedSettingNodeId === 'setting-accounts',
+          ariaLabel: 'Provider accounts settings',
+          overlaySubtitle: 'Provider Accounts & Credentials',
+          overlayWidthClass: 'max-w-3xl',
+          onClick: () => setSelectedSettingNodeId('setting-accounts'),
+          overlayContent: (
+            <AccountsTilesView
+              accounts={accounts}
+              loadingAccounts={loadingAccounts}
+              testResults={testResults}
+              rotateTarget={rotateTarget}
+              onClearRotateTarget={() => setRotateTarget(null)}
+              onInspectAccount={(entry, account) => setDrawerState({ entry, account })}
+              onSaveAccount={handleSaveAccount}
+            />
+          ),
+        },
+        {
+          id: 'setting-storage-github',
+          title: 'ATAX Storage GitHub',
+          shortLabel: 'GitHub Backup',
+          subtitle: 'Dedicated backup account',
+          description: ataxStorageAccount.configured ? `${ataxStorageAccount.alias} (${ataxStorageAccount.owner})` : 'Not designated yet',
+          statusLabel: ataxStorageAccount.configured ? 'linked' : 'unset',
+          meta: 'Skills & capabilities repos',
+          icon: <Download className="w-5 h-5" />,
+          selected: selectedSettingNodeId === 'setting-storage-github',
+          ariaLabel: 'ATAX Storage GitHub account settings',
+          overlaySubtitle: 'ATAX Storage GitHub Account',
+          overlayWidthClass: 'max-w-2xl',
+          onClick: () => setSelectedSettingNodeId('setting-storage-github'),
+          overlayContent: (
+            <div data-testid="atax-github-storage-card" className="space-y-3">
+              <p className="text-xs text-white/70">
+                Designate a dedicated GitHub account where ATAX backs up skills-only capabilities, full capabilities, workflows, and self-improving System/Subsystem repos.
+              </p>
+              <form onSubmit={(e) => void handleSaveAtaxStorageAccount(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="atax-text-label text-white/60">GitHub Account</span>
+                  <SelectInput
+                    aria-label="ATAX storage GitHub account"
+                    data-testid="atax-storage-account-select"
+                    value={ataxStorageDraft.alias}
+                    onChange={(e) => setAtaxStorageDraft((prev) => ({ ...prev, alias: e.target.value }))}
+                    className="text-xs font-mono"
+                  >
+                    <option value="">— Not designated —</option>
+                    {githubAccounts.map((acct) => (
+                      <option key={acct.alias} value={acct.alias}>{acct.alias}</option>
+                    ))}
+                  </SelectInput>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="atax-text-label text-white/60">GitHub Owner / Org</span>
+                  <TextInput
+                    aria-label="ATAX storage GitHub owner"
+                    data-testid="atax-storage-owner-input"
+                    placeholder="your-atax-storage-user"
+                    value={ataxStorageDraft.owner}
+                    onChange={(e) => setAtaxStorageDraft((prev) => ({ ...prev, owner: e.target.value }))}
+                    className="text-xs font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="atax-text-label text-white/60">Skills-Only Repo</span>
+                  <TextInput
+                    aria-label="ATAX skills-only capabilities repo"
+                    value={ataxStorageDraft.skillsOnlyRepo}
+                    onChange={(e) => setAtaxStorageDraft((prev) => ({ ...prev, skillsOnlyRepo: e.target.value }))}
+                    className="text-xs font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="atax-text-label text-white/60">Full Capabilities Repo</span>
+                  <TextInput
+                    aria-label="ATAX full capabilities repo"
+                    value={ataxStorageDraft.capabilitiesRepo}
+                    onChange={(e) => setAtaxStorageDraft((prev) => ({ ...prev, capabilitiesRepo: e.target.value }))}
+                    className="text-xs font-mono"
+                  />
+                </label>
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="text-[11px] font-mono text-white/55">
+                    {ataxStorageAccount.configured
+                      ? `Managed: ${ataxStorageAccount.owner}/${ataxStorageAccount.skillsOnlyRepo} · ${ataxStorageAccount.owner}/${ataxStorageAccount.capabilitiesRepo}`
+                      : 'Add a dedicated GitHub account in Provider Accounts first.'}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {ataxStorageAccount.configured && (
+                      <Button type="button" variant="ghost" size="sm" disabled={savingAtaxStorage} onClick={() => void handleClearAtaxStorageAccount()}>
+                        Clear
+                      </Button>
+                    )}
+                    <Button type="submit" variant="softAccent" size="sm" disabled={savingAtaxStorage} data-testid="save-atax-storage-account-btn">
+                      {savingAtaxStorage ? 'Saving…' : 'Save Storage Account'}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+              {ataxStorageNotice && (
+                <div className="text-xs font-mono text-[var(--atax-theme-accent)]">{ataxStorageNotice}</div>
+              )}
+            </div>
+          ),
+        },
+      ],
+    },
+  ];
 
-            {ataxStorageNotice && (
-              <div className="text-xs font-mono text-[var(--atax-theme-accent)]">
-                {ataxStorageNotice}
-              </div>
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+      <ConstellationTileGrid
+        fullScreen
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        ariaLabel="Settings Constellation Menu"
+        canvasTitle="Settings & Accounts"
+        canvasSubtitle="Click to center · Arrows cycle · Double-click any node to configure"
+        canvasTestId="settings-constellation-canvas"
+        selectedItemId={selectedSettingNodeId}
+        onSelectItem={setSelectedSettingNodeId}
+        headerActions={
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="softAccent"
+              size="sm"
+              data-testid="download-atax-remote-button"
+              onClick={() => setRemoteDownloadOpen(true)}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Download Remote</span>
+            </Button>
+            {authenticated && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  multiple
+                  aria-label="Import credentials JSON file"
+                  onChange={(e) => void handleImportFiles(e)}
+                  className="hidden"
+                />
+                <IconButton label="Export JSON" size="icon" themeSurface={false} disabled={exporting} onClick={() => void handleExportCredentials()}>
+                  <Download className="w-4 h-4 text-[var(--atax-theme-accent)]" />
+                </IconButton>
+                <IconButton label="Import JSON" size="icon" themeSurface={false} disabled={importing} onClick={() => fileInputRef.current?.click()}>
+                  <Upload className="w-4 h-4 text-[#6EE7A8]" />
+                </IconButton>
+              </>
             )}
-          </section>
+            <IconButton label="Refresh settings status" size="icon" themeSurface={false} onClick={() => void loadStatus()}>
+              <RefreshCw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
+            </IconButton>
           </div>
-      </div>
+        }
+        floatingNotices={
+          <>
+            {statusError && (
+              <BaseTransparentWidget variant="notice" role="alert" className="px-3 py-1.5 text-xs text-rose-200 max-w-md">
+                {statusError}
+              </BaseTransparentWidget>
+            )}
+            {transferNotice && (
+              <BaseTransparentWidget variant="notice" role="status" className="px-3 py-1.5 text-xs text-emerald-200 flex items-center gap-2 max-w-md">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{transferNotice}</span>
+              </BaseTransparentWidget>
+            )}
+          </>
+        }
+        groups={settingsGroups}
+      />
 
       <AtaxRemoteDownloadModal
         open={remoteDownloadOpen}

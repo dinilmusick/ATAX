@@ -51,12 +51,12 @@ export const ATAX_FRONTEND_MODULES: readonly AtaxModuleDefinition[] = Object.fre
     subViews: [
       {
         tab: 'brains',
-        label: 'Brains',
+        label: 'Cristos',
         description: 'Working Brains, Vision/Goal graphs, semantic fabric, and context viewports.',
       },
       {
         tab: 'intelligence',
-        label: 'Intelligence Router',
+        label: 'Indra',
         description: 'Model scoring, provider capacity, and inference routing.',
       },
     ],

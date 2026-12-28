@@ -188,6 +188,152 @@ export function computeProportionalShares(counts: number[]): number[] {
   return blended.map((v) => v / sum);
 }
 
+/** Hard minimum center-to-center distance (px) between constellation nodes so glyphs and labels never overlap. */
+export const MIN_CONSTELLATION_NODE_SPACING_PX = 128;
+
+export interface SpacingBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * Deterministic pairwise separation solver that guarantees every pair of nodes
+ * respects at least `minSpacing` px center-to-center distance (falling back gracefully
+ * only when bounds mathematically cannot pack all nodes at that radius, by arranging
+ * them on a clean well-spaced spiral/grid centered in the bounds).
+ */
+export function enforceMinNodeSpacing<T extends { x: number; y: number }>(
+  nodes: T[],
+  minSpacing = MIN_CONSTELLATION_NODE_SPACING_PX,
+  bounds?: SpacingBounds,
+): T[] {
+  const count = nodes.length;
+  if (count <= 1) return nodes;
+
+  const target = Math.max(40, minSpacing);
+  const eps = 0.01;
+  const maxPasses = 96;
+
+  // Work on a shallow mutable copy of coordinates
+  const pts = nodes.map((n, i) => ({
+    x: Number.isFinite(n.x) ? n.x : 0,
+    y: Number.isFinite(n.y) ? n.y : 0,
+    i,
+  }));
+
+  const clampPt = (p: { x: number; y: number }) => {
+    if (!bounds) return;
+    if (bounds.maxX > bounds.minX) {
+      p.x = Math.max(bounds.minX, Math.min(bounds.maxX, p.x));
+    }
+    if (bounds.maxY > bounds.minY) {
+      p.y = Math.max(bounds.minY, Math.min(bounds.maxY, p.y));
+    }
+  };
+
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    let maxViolation = 0;
+    for (let i = 0; i < count; i += 1) {
+      for (let j = i + 1; j < count; j += 1) {
+        const a = pts[i];
+        const b = pts[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < eps) {
+          // Deterministic break when nodes coincide exactly.
+          const angle = (i * 2.3999632 + j * 0.7) % (Math.PI * 2);
+          dx = Math.cos(angle);
+          dy = Math.sin(angle);
+          dist = 1;
+        }
+        if (dist < target) {
+          const violation = target - dist;
+          if (violation > maxViolation) maxViolation = violation;
+          const push = violation * 0.54;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          a.x -= ux * push;
+          a.y -= uy * push;
+          b.x += ux * push;
+          b.y += uy * push;
+          clampPt(a);
+          clampPt(b);
+        }
+      }
+    }
+    if (maxViolation <= 0.25) break;
+  }
+
+  // Verify if tight clamping left any hard violation; if so, compute a relaxed
+  // phyllotaxis/grid fallback guaranteed to preserve minimum spacing.
+  let minPairDist = Infinity;
+  for (let i = 0; i < count; i += 1) {
+    for (let j = i + 1; j < count; j += 1) {
+      const d = Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y);
+      if (d < minPairDist) minPairDist = d;
+    }
+  }
+
+  if (minPairDist < target - 0.5 && bounds) {
+    const cx = (bounds.minX + bounds.maxX) * 0.5;
+    const cy = (bounds.minY + bounds.maxY) * 0.5;
+    const availW = Math.max(target, bounds.maxX - bounds.minX);
+    const availH = Math.max(target, bounds.maxY - bounds.minY);
+    const stepX = Math.max(target * 1.02, availW / Math.max(1, Math.ceil(Math.sqrt(count * (availW / Math.max(1, availH))))));
+    const cols = Math.max(1, Math.floor(availW / target) + 1);
+    const rows = Math.ceil(count / cols);
+    const useCols = Math.min(count, Math.max(2, Math.min(cols, Math.ceil(Math.sqrt(count * 1.45)))));
+    const useRows = Math.ceil(count / useCols);
+    const usedW = (useCols - 1) * Math.max(target, Math.min(stepX, target * 1.35));
+    const spacingX = useCols > 1 ? Math.max(target, usedW / (useCols - 1)) : 0;
+    const spacingY = useRows > 1 ? Math.max(target * 0.96, Math.min(target * 1.25, availH / (useRows - 1))) : 0;
+    const effectiveSpacingY = Math.hypot(spacingX * 0.5, spacingY) >= target && useRows > 1
+      ? spacingY
+      : target;
+    const startY = cy - ((rows > 0 ? useRows - 1 : 0) * effectiveSpacingY) * 0.5;
+
+    for (let i = 0; i < count; i += 1) {
+      const r = Math.floor(i / useCols);
+      const c = i % useCols;
+      const itemsInRow = r === useRows - 1 ? count - r * useCols : useCols;
+      const stagger = useRows > 1 && r % 2 === 1 && itemsInRow === useCols ? spacingX * 0.2 : 0;
+      const rowStartX = cx - ((itemsInRow - 1) * spacingX) * 0.5 + stagger;
+      pts[i].x = rowStartX + c * spacingX;
+      pts[i].y = startY + r * effectiveSpacingY;
+    }
+
+    // One quick unbounded nudge pass so staggered rows keep exact >= target distance.
+    for (let pass = 0; pass < 24; pass += 1) {
+      let moved = false;
+      for (let i = 0; i < count; i += 1) {
+        for (let j = i + 1; j < count; j += 1) {
+          const dx = pts[j].x - pts[i].x;
+          const dy = pts[j].y - pts[i].y;
+          const d = Math.hypot(dx, dy) || 0.01;
+          if (d < target) {
+            const push = (target - d) * 0.52;
+            pts[i].x -= (dx / d) * push;
+            pts[i].y -= (dy / d) * push;
+            pts[j].x += (dx / d) * push;
+            pts[j].y += (dy / d) * push;
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  return nodes.map((n, i) => ({
+    ...n,
+    x: Math.round(pts[i].x * 10) / 10,
+    y: Math.round(pts[i].y * 10) / 10,
+  }));
+}
+
 /**
  * Ultra-light deterministic force-directed solver designed for low-spec / 2014 hardware.
  * Runs a bounded ~54 tick equilibrium pass once per layout change (zero rAF loops,
@@ -325,29 +471,10 @@ function runLightForceGroupSimulation(
     }
   }
 
-  // Final crisp anti-overlap guard pass (6 quick sweeps) so labels never stack.
-  for (let pass = 0; pass < 6; pass += 1) {
-    for (let i = 0; i < count; i += 1) {
-      for (let j = i + 1; j < count; j += 1) {
-        const a = sim[i];
-        const b = sim[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        if (dist < targetSep) {
-          const push = (targetSep - dist) * 0.52;
-          const ux = dx / dist;
-          const uy = dy / dist;
-          a.x -= ux * push;
-          a.y -= uy * push;
-          b.x += ux * push;
-          b.y += uy * push;
-        }
-      }
-    }
-  }
+  // Enforce hard minimum center-to-center spacing so glyphs and labels never overlap.
+  const spacedSim = enforceMinNodeSpacing(sim, count > 12 ? 96 : count > 7 ? 108 : 118);
 
-  return sim.map((p, idx) => ({
+  return spacedSim.map((p, idx) => ({
     id: p.item.id,
     groupId,
     label: p.item.label,

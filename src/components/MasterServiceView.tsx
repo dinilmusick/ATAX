@@ -36,11 +36,12 @@ import {
   type MasterCanvasTool,
   type TextElement,
 } from '../utils/masterCanvas';
-import { StarrySkyBackdrop } from './StarrySkyBackdrop';
+import { Lock, Unlock } from 'lucide-react';
 import { AnalogClockFace } from './AnalogClockFace';
 import { MiniRequestNodeGraph } from './MiniRequestNodeGraph';
 import { MasterNotificationStack } from './MasterNotificationStack';
 import { MasterStickyMarkdown } from './MasterStickyMarkdown';
+import { BaseTransparentStickyNote, BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 export interface MasterServiceViewProps {
   refreshTick?: number;
@@ -55,7 +56,7 @@ type DraftShape =
   | { kind: 'arrow'; start: CanvasPoint; current: CanvasPoint };
 
 type ActiveWidgetDrag = {
-  widget: 'notifications' | 'requestGraph';
+  widget: 'notifications' | 'requestGraph' | 'date' | 'weather';
   startX: number;
   startY: number;
   origOffsetX: number;
@@ -82,7 +83,6 @@ export function MasterServiceView({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 1440, height: 900 });
-  const [pointerOffset, setPointerOffset] = useState<CanvasPoint>({ x: 0, y: 0 });
 
   const [now, setNow] = useState(() => new Date());
   const [prefs, setPrefs] = useState<MasterCanvasPreferences>(() => loadMasterPreferences());
@@ -434,14 +434,12 @@ export function MasterServiceView({
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const screenPt = toLocalScreen(e.clientX, e.clientY);
-    const nx = ((screenPt.x / Math.max(1, size.width)) - 0.5) * 2;
-    const ny = ((screenPt.y / Math.max(1, size.height)) - 0.5) * 2;
-    setPointerOffset({
-      x: Math.max(-1, Math.min(1, nx)),
-      y: Math.max(-1, Math.min(1, ny)),
-    });
 
     if (noteDragRef.current) {
+      if (prefs.widgetsLocked) {
+        noteDragRef.current = null;
+        return;
+      }
       const drag = noteDragRef.current;
       const dx = (e.clientX - drag.startClientX) / viewport.zoom;
       const dy = (e.clientY - drag.startClientY) / viewport.zoom;
@@ -460,19 +458,32 @@ export function MasterServiceView({
     }
 
     if (widgetDragRef.current) {
+      if (prefs.widgetsLocked) {
+        widgetDragRef.current = null;
+        return;
+      }
       const drag = widgetDragRef.current;
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      setPrefs((prev) => ({
-        ...prev,
-        widgetPositions: {
-          ...prev.widgetPositions,
-          [drag.widget]: {
-            x: Math.max(12, Math.round(drag.origOffsetX + (drag.widget === 'notifications' ? dx : -dx))),
-            y: Math.max(0, Math.round(drag.origOffsetY - dy)),
+      setPrefs((prev) => {
+        const nextPos =
+          drag.widget === 'date' || drag.widget === 'weather'
+            ? {
+                x: Math.round(drag.origOffsetX + dx),
+                y: Math.round(drag.origOffsetY + dy),
+              }
+            : {
+                x: Math.max(12, Math.round(drag.origOffsetX + (drag.widget === 'notifications' ? dx : -dx))),
+                y: Math.max(0, Math.round(drag.origOffsetY - dy)),
+              };
+        return {
+          ...prev,
+          widgetPositions: {
+            ...prev.widgetPositions,
+            [drag.widget]: nextPos,
           },
-        },
-      }));
+        };
+      });
       return;
     }
 
@@ -606,17 +617,67 @@ export function MasterServiceView({
       onWheel={handleWheel}
       onDoubleClick={handleCanvasDoubleClick}
     >
-      {/* LAYER 0: Reused Constellations Starry Sky Backdrop */}
-      <StarrySkyBackdrop
+      {/* Persistent starry sky lives at root App.tsx shell; clock face renders directly over it */}
+      <AnalogClockFace
+        date={now}
+        skin={skin}
         width={size.width}
         height={size.height}
-        pointerOffset={pointerOffset}
-        dimOpacity={0.08}
-        skinOverride={skin}
+        opacity={0.34}
+        dateOffset={prefs.widgetPositions.date}
+        weatherOffset={prefs.widgetPositions.weather}
+        widgetsLocked={prefs.widgetsLocked}
+        onStartWidgetDrag={(widget, e) => {
+          if (prefs.widgetsLocked) return;
+          widgetDragRef.current = {
+            widget,
+            startX: e.clientX,
+            startY: e.clientY,
+            origOffsetX: prefs.widgetPositions[widget].x,
+            origOffsetY: prefs.widgetPositions[widget].y,
+          };
+        }}
       />
 
-      {/* LAYER 1: Full-Window Digital Clock (active theme font, subtle backdrop) */}
-      <AnalogClockFace date={now} skin={skin} width={size.width} height={size.height} opacity={0.34} />
+      {/* Subtle transparent UI Lock / Unlock button for clock face widgets */}
+      <div
+        data-master-ui="true"
+        className="absolute right-5 top-[74px] z-[30]"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <BaseTransparentWidget
+          as="button"
+          variant="seamless"
+          data-testid="master-ui-lock-toggle"
+          aria-pressed={prefs.widgetsLocked}
+          aria-label={prefs.widgetsLocked ? 'Unlock clock face widgets' : 'Lock clock face widgets'}
+          title={
+            prefs.widgetsLocked
+              ? 'Widgets locked — click to allow moving and resizing'
+              : 'Click to lock widgets against moving and resizing'
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            noteDragRef.current = null;
+            widgetDragRef.current = null;
+            setPrefs((prev) => ({
+              ...prev,
+              widgetsLocked: !prev.widgetsLocked,
+            }));
+          }}
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-sm transition-opacity cursor-pointer ${
+            prefs.widgetsLocked
+              ? 'text-white/95 opacity-95'
+              : 'text-white/55 opacity-70 hover:text-white hover:opacity-100'
+          }`}
+        >
+          {prefs.widgetsLocked ? (
+            <Lock className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Unlock className="h-4 w-4" aria-hidden="true" />
+          )}
+        </BaseTransparentWidget>
+      </div>
 
       {/* LAYER 2: Infinite pan/zoom canvas (drawings + monochrome translucent sticky notes) */}
       <div
@@ -822,13 +883,13 @@ export function MasterServiceView({
         {stickyNotes.map((note) => {
           const isSelected = selectedNoteId === note.id;
           const isEditing = editingNoteId === note.id;
-          const bg = resolveMonochromeStickyTint(note.color);
           const markdown = getStickyNoteMarkdown(note);
 
           return (
-            <div
+            <BaseTransparentStickyNote
               key={note.id}
-              data-master-note="true"
+              color={note.color}
+              selected={isSelected}
               data-testid={`master-sticky-note-${note.id}`}
               tabIndex={0}
               aria-label="Sticky note"
@@ -842,7 +903,11 @@ export function MasterServiceView({
                 e.stopPropagation();
                 setSelectedNoteId(note.id);
                 setSelectedElementId(null);
-                if (!isEditing && !(e.target as HTMLElement).closest('button, textarea')) {
+                if (
+                  !prefs.widgetsLocked &&
+                  !isEditing &&
+                  !(e.target as HTMLElement).closest('button, textarea')
+                ) {
                   noteDragRef.current = {
                     id: note.id,
                     mode: 'move',
@@ -863,31 +928,20 @@ export function MasterServiceView({
                   updateNote(note.id, { text: markdown, name: '', noteType: 'context', rules: undefined });
                 }
               }}
-              className={`group pointer-events-auto absolute flex flex-col backdrop-blur-[3px] transition-opacity focus:outline-none ${
-                isEditing ? 'cursor-text' : 'cursor-grab active:cursor-grabbing'
+              className={`pointer-events-auto absolute ${
+                isEditing
+                  ? 'cursor-text'
+                  : prefs.widgetsLocked
+                    ? 'cursor-default'
+                    : 'cursor-grab active:cursor-grabbing'
               }`}
               style={{
                 left: `${note.x}px`,
                 top: `${note.y}px`,
                 width: `${note.width || 228}px`,
                 height: `${note.height || 140}px`,
-                backgroundColor: bg,
-                color: 'rgba(241, 245, 249, 0.9)',
-                clipPath: 'polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%)',
-                outline: isSelected
-                  ? '1px solid rgba(255, 255, 255, 0.5)'
-                  : '1px solid rgba(255, 255, 255, 0.12)',
               }}
             >
-              {/* Subtle monochrome folded corner */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 right-0 w-[14px] h-[14px]"
-                style={{
-                  background:
-                    'linear-gradient(225deg, rgba(255,255,255,0.06) 50%, rgba(255,255,255,0.2) 50%)',
-                }}
-              />
 
               {/* Markdown Body (click/double-click to edit raw Markdown, blur/Esc to render) */}
               {isEditing ? (
@@ -912,33 +966,36 @@ export function MasterServiceView({
                 </div>
               )}
 
-              {/* Subtle corner resize handle (hover/selection only) */}
-              <button
-                type="button"
-                aria-label="Resize sticky note"
-                title="Drag to resize"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  noteDragRef.current = {
-                    id: note.id,
-                    mode: 'resize',
-                    startClientX: e.clientX,
-                    startClientY: e.clientY,
-                    origX: note.x,
-                    origY: note.y,
-                    origW: note.width || 228,
-                    origH: note.height || 140,
-                  };
-                }}
-                className={`absolute bottom-1 right-1 h-4 w-4 cursor-nwse-resize text-white/40 hover:text-white transition-opacity ${
-                  isSelected ? 'opacity-65' : 'opacity-0 group-hover:opacity-60'
-                }`}
-              >
-                <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" aria-hidden="true">
-                  <path d="M10 4L4 10M10 8L8 10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
+              {/* Subtle corner resize handle (hover/selection only, hidden when locked) */}
+              {!prefs.widgetsLocked && (
+                <button
+                  type="button"
+                  aria-label="Resize sticky note"
+                  title="Drag to resize"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (prefs.widgetsLocked) return;
+                    noteDragRef.current = {
+                      id: note.id,
+                      mode: 'resize',
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      origX: note.x,
+                      origY: note.y,
+                      origW: note.width || 228,
+                      origH: note.height || 140,
+                    };
+                  }}
+                  className={`absolute bottom-1 right-1 h-4 w-4 cursor-nwse-resize text-white/40 hover:text-white transition-opacity ${
+                    isSelected ? 'opacity-65' : 'opacity-0 group-hover:opacity-60'
+                  }`}
+                >
+                  <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" aria-hidden="true">
+                    <path d="M10 4L4 10M10 8L8 10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
+            </BaseTransparentStickyNote>
           );
         })}
       </div>
@@ -959,6 +1016,7 @@ export function MasterServiceView({
             onNavigateTab={onNavigateTab}
             onDragHandlePointerDown={(e) => {
               e.stopPropagation();
+              if (prefs.widgetsLocked) return;
               widgetDragRef.current = {
                 widget: 'notifications',
                 startX: e.clientX,
@@ -988,6 +1046,7 @@ export function MasterServiceView({
             serverActivity={serverActivity}
             onDragHandlePointerDown={(e) => {
               e.stopPropagation();
+              if (prefs.widgetsLocked) return;
               widgetDragRef.current = {
                 widget: 'requestGraph',
                 startX: e.clientX,

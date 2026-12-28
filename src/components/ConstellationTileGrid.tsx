@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Pencil,
+  X,
 } from 'lucide-react';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import {
@@ -16,11 +17,15 @@ import {
   CAMERA_LAYER_DEPTHS,
   DEFAULT_CAMERA_ZOOM,
   computeBackdropOverscan,
+  computeFocusPanToCenterNode,
+  computeFocusPanToLeftNode,
   computeNavigationState,
   computePaginatedConstellationLayout,
   computeParallaxLayerTransform,
   computeZoomedNodeViewportPoint,
+  cycleNodeIndex,
   stepZoom,
+  type CameraFocusPan,
   type CameraPointerOffset,
 } from '../utils/constellationCamera';
 import {
@@ -32,6 +37,7 @@ import {
   ConstellationNodeFrame,
   GroupConstellationHalo,
 } from './ConstellationArtwork';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 export interface ConstellationTileProps {
   id: string;
@@ -96,6 +102,24 @@ export interface ConstellationMenuItem {
   icon?: React.ReactNode;
   badgeColor?: string;
   detailBody?: React.ReactNode;
+  /** Rich interactive content rendered inside the right-side overlay details window on double-click. */
+  overlayContent?: React.ReactNode;
+  /** Optional subtitle shown at top of the double-click overlay details window. */
+  overlaySubtitle?: string;
+  /** Optional custom width class for the double-click overlay details window. */
+  overlayWidthClass?: string;
+  /** When true, overlay body fills edge-to-edge without outer scroll padding (for embedded canvas/chat layouts). */
+  overlayFlush?: boolean;
+  /** When true, double-click skips the built-in overlay window and calls only onDoubleClick. */
+  suppressDetailOverlay?: boolean;
+  /** Optional parent item id in the same page to render a subtle constellation connector line. */
+  parentId?: string;
+  /** When true, exposes a subtle edge handle allowing users to drag out a connected child node. */
+  allowSpawnChild?: boolean;
+  /** Accessible tooltip/label for the spawn child handle. */
+  spawnChildLabel?: string;
+  /** Invoked when the user drags out from this node's spawn handle and releases on empty sky. */
+  onSpawnChild?: (clientPoint: { x: number; y: number }) => void;
   selected?: boolean;
   ariaLabel?: string;
   dataAttributes?: Record<string, string>;
@@ -130,7 +154,13 @@ export interface ConstellationTileGridProps<T extends { id: string } = { id: str
   canvasTitle?: string;
   canvasSubtitle?: string;
   headerActions?: React.ReactNode;
+  /** Transparent notification-style widgets floated over the constellation canvas. */
+  floatingNotices?: React.ReactNode;
   selectedItemId?: string | null;
+  onSelectItem?: (itemId: string | null) => void;
+  activeDetailItemId?: string | null;
+  onDetailItemChange?: (itemId: string | null) => void;
+  renderDetailOverlay?: (item: ConstellationMenuItem, close: () => void) => React.ReactNode;
   constellationForItem?: (item: T) => {
     id: string;
     label: string;
@@ -151,6 +181,8 @@ export interface ConstellationTileGridProps<T extends { id: string } = { id: str
   canvasTestId?: string;
   /** Expand edge-to-edge behind floating app navigation and control overlays. */
   fullScreen?: boolean;
+  /** Render transparently over the persistent root Constellation UI starry sky backdrop. */
+  useShellBackdrop?: boolean;
   /** Top padding offset in pixels for floating constellation controls when overlaid below app nav. */
   overlayTopOffsetPx?: number;
 }
@@ -275,19 +307,25 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   canvasTitle,
   canvasSubtitle,
   headerActions,
-  selectedItemId = null,
+  floatingNotices,
+  selectedItemId,
+  onSelectItem,
+  activeDetailItemId,
+  onDetailItemChange,
+  renderDetailOverlay,
   constellationForItem,
   defaultMotif = 'cluster',
   showThemeSwitcher: _showThemeSwitcher = false,
   compact = false,
   emptyText = 'No items in this constellation yet.',
-  hoverHint = 'Double-click to open & edit',
+  hoverHint = 'Click to center · Double-click for details',
   onAdd,
   addLabel,
   onItemEdit,
   footerSlot,
   canvasTestId,
   fullScreen = false,
+  useShellBackdrop = fullScreen,
   overlayTopOffsetPx,
 }: ConstellationTileGridProps<T>) {
   const { themeId, mode } = useATAXTheme();
@@ -297,9 +335,19 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   );
 
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const [localDetailId, setLocalDetailId] = useState<string | null>(null);
+  const [focusPan, setFocusPan] = useState<CameraFocusPan>({ x: 0, y: 0 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [dragSourceId, setDragSourceId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [spawnDrag, setSpawnDrag] = useState<{
+    sourceId: string;
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+    onSpawnChild?: (clientPoint: { x: number; y: number }) => void;
+  } | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(1280);
   const [containerHeight, setContainerHeight] = useState<number>(760);
   const [backdropFailed, setBackdropFailed] = useState<boolean>(false);
@@ -315,11 +363,39 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const titleTimerRef = useRef<number | null>(null);
-  const dragStartRef = useRef<{ pointerId: number; startX: number } | null>(null);
+  const dragStartRef = useRef<{ pointerId: number; startX: number; startY: number; moved: boolean } | null>(null);
   const latestNavRef = useRef<{ activeIndex: number; totalPages: number }>({
     activeIndex: 0,
     totalPages: 0,
   });
+
+  const spawnDragRef = useRef<typeof spawnDrag>(null);
+  spawnDragRef.current = spawnDrag;
+  const isSpawnDragging = Boolean(spawnDrag);
+
+  useEffect(() => {
+    if (!isSpawnDragging) return;
+    const onMove = (e: PointerEvent) => {
+      setSpawnDrag((prev) => (prev ? { ...prev, currentX: e.clientX, currentY: e.clientY } : null));
+    };
+    const onUp = (e: PointerEvent) => {
+      const active = spawnDragRef.current;
+      setSpawnDrag(null);
+      if (!active) return;
+      const dist = Math.hypot(e.clientX - active.startX, e.clientY - active.startY);
+      if (dist >= 36 && active.onSpawnChild) {
+        active.onSpawnChild({ x: e.clientX, y: e.clientY });
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointercancel', onUp, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isSpawnDragging]);
 
   useEffect(() => {
     setBackdropFailed(false);
@@ -453,9 +529,27 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   );
 
   const selectedId =
-    selectedItemId ??
-    [...allItemsById.values()].find((item) => item.selected)?.id ??
-    localSelectedId;
+    selectedItemId !== undefined
+      ? selectedItemId
+      : localSelectedId;
+
+  const detailItemId = activeDetailItemId !== undefined ? activeDetailItemId : localDetailId;
+
+  const setSelection = useCallback(
+    (nextId: string | null) => {
+      setLocalSelectedId(nextId);
+      onSelectItem?.(nextId);
+    },
+    [onSelectItem],
+  );
+
+  const setDetailTarget = useCallback(
+    (nextId: string | null) => {
+      setLocalDetailId(nextId);
+      onDetailItemChange?.(nextId);
+    },
+    [onDetailItemChange],
+  );
 
   const paginatedLayout = useMemo(
     () =>
@@ -505,6 +599,9 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       if (totalPages <= 0) return;
       const clamped = Math.max(0, Math.min(totalPages - 1, nextIndex));
       setHoveredId(null);
+      setFocusPan({ x: 0, y: 0 });
+      setDetailTarget(null);
+      setSelection(null);
       setActivePageIndex((prev) => {
         if (prev === clamped) return prev;
         setTitleTransitioning(true);
@@ -518,7 +615,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         return clamped;
       });
     },
-    [],
+    [setDetailTarget, setSelection],
   );
 
   useEffect(() => {
@@ -572,19 +669,83 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   const prevPage = nav.prevIndex !== null ? paginatedLayout.pages[nav.prevIndex] : null;
   const nextPage = nav.nextIndex !== null ? paginatedLayout.pages[nav.nextIndex] : null;
 
+  const { pageWidth, pageHeight } = paginatedLayout;
+  const effectiveHeight = pageHeight;
+
+  const focusNodeCenter = useCallback(
+    (node: { x: number; y: number }, zoomLevel = cameraZoom) => {
+      setFocusPan(computeFocusPanToCenterNode(node, pageWidth, effectiveHeight, zoomLevel));
+    },
+    [cameraZoom, pageWidth, effectiveHeight],
+  );
+
+  const focusNodeLeft = useCallback(
+    (node: { x: number; y: number }, zoomLevel = cameraZoom) => {
+      setFocusPan(
+        computeFocusPanToLeftNode(node, pageWidth, effectiveHeight, zoomLevel, {
+          leftRatio: pageWidth >= 1024 ? 0.19 : 0.17,
+          minLeftPx: 120,
+          maxLeftPx: 260,
+          targetYRatio: 0.5,
+        }),
+      );
+    },
+    [cameraZoom, pageWidth, effectiveHeight],
+  );
+
+  const clearSelectionAndOverlay = useCallback(() => {
+    setHoveredId(null);
+    setDetailTarget(null);
+    setSelection(null);
+    setFocusPan({ x: 0, y: 0 });
+    containerRef.current?.focus({ preventScroll: true });
+  }, [setDetailTarget, setSelection]);
+
+  // Keep focus pan synchronized when selected/detail node or zoom changes.
+  useEffect(() => {
+    if (!activePage) return;
+    if (detailItemId) {
+      const node = activePage.nodes.find((n) => n.id === detailItemId);
+      if (node) {
+        focusNodeLeft(node, cameraZoom);
+      }
+      return;
+    }
+    if (selectedId) {
+      const node = activePage.nodes.find((n) => n.id === selectedId);
+      if (node) {
+        focusNodeCenter(node, cameraZoom);
+      }
+      return;
+    }
+    setFocusPan({ x: 0, y: 0 });
+  }, [activePage, detailItemId, selectedId, cameraZoom, focusNodeCenter, focusNodeLeft]);
+
   // Locate hovered node only on the active page so tooltips never linger off-screen.
   const hoveredEntry = useMemo(() => {
-    if (!hoveredId || !activePage) return null;
+    if (!hoveredId || !activePage || detailItemId) return null;
     const node = activePage.nodes.find((n) => n.id === hoveredId);
     if (!node) return null;
     const item = allItemsById.get(node.id);
     if (!item) return null;
     return { page: activePage, node, item };
-  }, [hoveredId, activePage, allItemsById]);
+  }, [hoveredId, activePage, allItemsById, detailItemId]);
+
+  const activeDetailEntry = useMemo(() => {
+    if (!detailItemId || !activePage) return null;
+    const node = activePage.nodes.find((n) => n.id === detailItemId);
+    const item = allItemsById.get(detailItemId);
+    if (!item) return null;
+    return { page: activePage, node: node ?? null, item };
+  }, [detailItemId, activePage, allItemsById]);
 
   const backdropUrl = CONSTELLATION_BACKDROPS[skin.skinId];
-  const { pageWidth, pageHeight } = paginatedLayout;
-  const effectiveHeight = pageHeight;
+
+  // Combine horizontal camera pan + subtle parallax shift from focusPan.
+  const effectivePointerOffset = useMemo<CameraPointerOffset>(() => ({
+    x: Math.max(-1, Math.min(1, pointerOffset.x - (focusPan.x / Math.max(400, pageWidth)) * 0.55)),
+    y: Math.max(-1, Math.min(1, pointerOffset.y - (focusPan.y / Math.max(320, effectiveHeight)) * 0.45)),
+  }), [pointerOffset, focusPan, pageWidth, effectiveHeight]);
 
   // Parallax transforms responding to BOTH horizontal camera pan AND zoom level + pointer tilt.
   const backdropTransform = computeParallaxLayerTransform(
@@ -592,14 +753,14 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
     cameraZoom,
     pageWidth,
     CAMERA_LAYER_DEPTHS.backdrop,
-    pointerOffset,
+    effectivePointerOffset,
   );
   const farStarsTransform = computeParallaxLayerTransform(
     cameraPosition,
     cameraZoom,
     pageWidth,
     CAMERA_LAYER_DEPTHS.farStars,
-    pointerOffset,
+    effectivePointerOffset,
   );
   const nebulaTransform = computeParallaxLayerTransform(
     cameraPosition,
@@ -647,15 +808,20 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         );
         const cardWidth = 384;
         const cardHeight = 168;
-        const base = computeHoverCardPlacement(pt.x, pt.y, pageWidth, effectiveHeight, cardWidth, cardHeight);
-        // Reserve the bottom for the active constellation title & optional floating footer,
-        // and reserve the top for the overlaid navigation header when fullScreen.
+        const base = computeHoverCardPlacement(
+          pt.x + focusPan.x,
+          pt.y + focusPan.y,
+          pageWidth,
+          effectiveHeight,
+          cardWidth,
+          cardHeight,
+        );
         const minTopY = fullScreen ? effectiveTopOffset + 40 : 58;
         const maxBottomY = effectiveHeight - (footerSlot && fullScreen ? 172 : 124);
         if (base.topPx + cardHeight > maxBottomY) {
           return {
             leftPx: base.leftPx,
-            topPx: Math.max(minTopY, Math.round(pt.y - cardHeight - 46)),
+            topPx: Math.max(minTopY, Math.round(pt.y + focusPan.y - cardHeight - 46)),
             anchor: 'above' as const,
           };
         }
@@ -669,12 +835,16 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   const transitionClass = isPointerDragging ? 'atax-camera-pan atax-camera-pan--dragging' : 'atax-camera-pan';
 
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || paginatedLayout.totalPages <= 1) return;
+    if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, select, label, input, a, form, [role="tooltip"], [data-constellation-overlay]')) return;
-    dragStartRef.current = { pointerId: event.pointerId, startX: event.clientX };
-    setIsPointerDragging(true);
-    setDragOffsetPx(0);
+    if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [role="dialog"], [data-constellation-overlay], [data-constellation-detail-overlay]')) {
+      return;
+    }
+    dragStartRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+    if (paginatedLayout.totalPages > 1) {
+      setIsPointerDragging(true);
+      setDragOffsetPx(0);
+    }
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
@@ -691,26 +861,40 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
 
     if (dragStartRef.current && dragStartRef.current.pointerId === event.pointerId) {
       const rawDx = event.clientX - dragStartRef.current.startX;
-      // Add subtle rubber-band resistance at the outer ends of the constellation strip.
-      const atStart = nav.activeIndex === 0 && rawDx > 0;
-      const atEnd = nav.activeIndex === paginatedLayout.totalPages - 1 && rawDx < 0;
-      setDragOffsetPx(atStart || atEnd ? rawDx * 0.28 : rawDx);
+      const rawDy = event.clientY - dragStartRef.current.startY;
+      if (Math.hypot(rawDx, rawDy) > 6) {
+        dragStartRef.current.moved = true;
+      }
+      if (paginatedLayout.totalPages > 1) {
+        const atStart = nav.activeIndex === 0 && rawDx > 0;
+        const atEnd = nav.activeIndex === paginatedLayout.totalPages - 1 && rawDx < 0;
+        setDragOffsetPx(atStart || atEnd ? rawDx * 0.28 : rawDx);
+      }
     }
   };
 
   const finishPointerDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!dragStartRef.current || dragStartRef.current.pointerId !== event.pointerId) return;
     const dx = event.clientX - dragStartRef.current.startX;
+    const moved = dragStartRef.current.moved;
     dragStartRef.current = null;
     setIsPointerDragging(false);
     setDragOffsetPx(0);
     event.currentTarget.releasePointerCapture?.(event.pointerId);
 
-    const threshold = Math.min(110, pageWidth * 0.12);
-    if (dx <= -threshold && nav.hasNext) {
-      goToPage(nav.activeIndex + 1);
-    } else if (dx >= threshold && nav.hasPrev) {
-      goToPage(nav.activeIndex - 1);
+    if (!moved) {
+      // Clean click on empty canvas space deselects current item & closes detail overlay.
+      clearSelectionAndOverlay();
+      return;
+    }
+
+    if (paginatedLayout.totalPages > 1) {
+      const threshold = Math.min(110, pageWidth * 0.12);
+      if (dx <= -threshold && nav.hasNext) {
+        goToPage(nav.activeIndex + 1);
+      } else if (dx >= threshold && nav.hasPrev) {
+        goToPage(nav.activeIndex - 1);
+      }
     }
   };
 
@@ -738,7 +922,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       } focus:outline-none focus-visible:ring-2 ${gridClassName}`}
       style={{
         borderColor: fullScreen ? 'transparent' : skin.frameBorder,
-        background: skin.backdropFallbackCss,
+        background: useShellBackdrop ? 'transparent' : skin.backdropFallbackCss,
         boxShadow: fullScreen
           ? undefined
           : mode === 'dark'
@@ -746,12 +930,40 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             : '0 10px 28px rgba(24, 34, 48, 0.10)',
       }}
       onKeyDown={(e) => {
+        if (e.defaultPrevented) {
+          return;
+        }
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) {
           return;
         }
         if (e.key === 'Escape') {
-          setHoveredId(null);
-        } else if (e.key === 'ArrowRight' && nav.hasNext) {
+          e.preventDefault();
+          clearSelectionAndOverlay();
+          return;
+        }
+
+        const pageNodes = activePage?.nodes ?? [];
+        const selectedIdx = selectedId ? pageNodes.findIndex((n) => n.id === selectedId) : -1;
+
+        if (selectedIdx >= 0 && (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp')) {
+          e.preventDefault();
+          const delta: 1 | -1 = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+          const nextIdx = cycleNodeIndex(selectedIdx, pageNodes.length, delta);
+          const nextNode = pageNodes[nextIdx];
+          if (nextNode) {
+            setHoveredId(null);
+            setSelection(nextNode.id);
+            if (detailItemId) {
+              setDetailTarget(nextNode.id);
+              focusNodeLeft(nextNode, cameraZoom);
+            } else {
+              focusNodeCenter(nextNode, cameraZoom);
+            }
+          }
+          return;
+        }
+
+        if (e.key === 'ArrowRight' && nav.hasNext) {
           e.preventDefault();
           goToPage(nav.activeIndex + 1);
         } else if (e.key === 'ArrowLeft' && nav.hasPrev) {
@@ -836,36 +1048,38 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           )}
         </div>
 
-        {/* DEPTH LAYER 0: Continuous Shared Panoramic Parallax Backdrop */}
-        <div
-          aria-hidden="true"
-          data-parallax-layer="backdrop"
-          className={`pointer-events-none absolute inset-0 origin-center ${transitionClass}`}
-          style={{ transform: backdropTransform.cssTransform }}
-        >
-          {!backdropFailed && backdropUrl && (
-            <img
-              src={backdropUrl}
-              alt=""
-              referrerPolicy="no-referrer"
-              onError={() => setBackdropFailed(true)}
-              className="absolute max-w-none select-none object-cover object-center transition-opacity duration-300"
-              style={{
-                left: `${backdropOverscan.leftPx}px`,
-                top: `${backdropOverscan.topPx}px`,
-                width: `${backdropOverscan.widthPx}px`,
-                height: `${effectiveHeight + backdropOverscan.heightExtraPx}px`,
-                opacity: mode === 'light' ? 0.24 : skin.skinId === 'forest' ? 0.90 : 0.94,
-                filter:
-                  mode === 'light'
-                    ? 'saturate(0.75) brightness(1.42)'
-                    : skin.skinId === 'forest'
-                      ? 'brightness(0.84) contrast(1.06)'
-                      : 'brightness(0.88) saturate(1.12) contrast(1.04)',
-              }}
-            />
-          )}
-        </div>
+        {/* DEPTH LAYER 0: Continuous Shared Panoramic Parallax Backdrop (skipped when hosted inside persistent root Constellation UI shell) */}
+        {!useShellBackdrop && (
+          <div
+            aria-hidden="true"
+            data-parallax-layer="backdrop"
+            className={`pointer-events-none absolute inset-0 origin-center ${transitionClass}`}
+            style={{ transform: backdropTransform.cssTransform }}
+          >
+            {!backdropFailed && backdropUrl && (
+              <img
+                src={backdropUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setBackdropFailed(true)}
+                className="absolute max-w-none select-none object-cover object-center transition-opacity duration-300"
+                style={{
+                  left: `${backdropOverscan.leftPx}px`,
+                  top: `${backdropOverscan.topPx}px`,
+                  width: `${backdropOverscan.widthPx}px`,
+                  height: `${effectiveHeight + backdropOverscan.heightExtraPx}px`,
+                  opacity: mode === 'light' ? 0.24 : skin.skinId === 'forest' ? 0.90 : 0.94,
+                  filter:
+                    mode === 'light'
+                      ? 'saturate(0.75) brightness(1.42)'
+                      : skin.skinId === 'forest'
+                        ? 'brightness(0.84) contrast(1.06)'
+                        : 'brightness(0.88) saturate(1.12) contrast(1.04)',
+                }}
+              />
+            )}
+          </div>
+        )}
 
         {/* Evenly balanced contrast vignette scrim for a continuous sky across pages */}
         <div
@@ -1070,11 +1284,16 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                   className="relative h-full shrink-0 overflow-hidden"
                   style={{ width: `${pageWidth}px` }}
                 >
-                  {/* Per-page zoom container centered precisely on the constellation core */}
+                  {/* Per-page pan + zoom container centered on the constellation core */}
                   <div
+                    data-constellation-stage-transform={isCurrentPage ? 'active' : 'inactive'}
+                    data-focus-pan-x={isCurrentPage ? Math.round(focusPan.x) : 0}
+                    data-focus-pan-y={isCurrentPage ? Math.round(focusPan.y) : 0}
                     className="atax-camera-pan relative h-full w-full"
                     style={{
-                      transform: `scale(${cameraZoom})`,
+                      transform: isCurrentPage
+                        ? `translate3d(${Math.round(focusPan.x * 10) / 10}px, ${Math.round(focusPan.y * 10) / 10}px, 0) scale(${cameraZoom})`
+                        : `scale(${cameraZoom})`,
                       transformOrigin: '50% 45%',
                     }}
                   >
@@ -1095,6 +1314,30 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                         skin={skin}
                         orbitalRings={page.orbitalRings}
                       />
+                      {/* Linked parent-to-child constellation tether lines (e.g. Agora Chat -> Plan nodes) */}
+                      {(() => {
+                        const nodePosById = new Map(page.nodes.map((n) => [n.id, n]));
+                        return page.nodes.map((childNode) => {
+                          const childItem = allItemsById.get(childNode.id);
+                          if (!childItem?.parentId) return null;
+                          const parentNode = nodePosById.get(childItem.parentId);
+                          if (!parentNode) return null;
+                          return (
+                            <line
+                              key={`edge-${parentNode.id}-${childNode.id}`}
+                              data-constellation-edge={`${parentNode.id}->${childNode.id}`}
+                              x1={parentNode.x}
+                              y1={parentNode.y}
+                              x2={childNode.x}
+                              y2={childNode.y}
+                              stroke={palette.stroke}
+                              strokeWidth={1.35}
+                              strokeOpacity={0.55}
+                              strokeDasharray="4 4"
+                            />
+                          );
+                        });
+                      })()}
                     </svg>
 
                     {/* Local constellation dust motes orbiting gently around this group */}
@@ -1232,20 +1475,46 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                                 setHoveredId((prev) => (prev === item.id ? null : prev))
                               }
                               onClick={(event) => {
-                                setLocalSelectedId(item.id);
+                                event.stopPropagation();
+                                setSelection(item.id);
+                                if (detailItemId) {
+                                  setDetailTarget(item.id);
+                                  focusNodeLeft(node, cameraZoom);
+                                } else {
+                                  focusNodeCenter(node, cameraZoom);
+                                }
                                 item.onClick?.(event);
+                                containerRef.current?.focus({ preventScroll: true });
                               }}
                               onDoubleClick={(event) => {
                                 event.stopPropagation();
-                                setLocalSelectedId(item.id);
-                                if (item.onDoubleClick) item.onDoubleClick();
-                                else onItemEdit?.(item);
+                                setHoveredId(null);
+                                setSelection(item.id);
+                                if (item.suppressDetailOverlay) {
+                                  if (item.onDoubleClick) item.onDoubleClick();
+                                  else onItemEdit?.(item);
+                                  return;
+                                }
+                                focusNodeLeft(node, cameraZoom);
+                                setDetailTarget(item.id);
+                                item.onDoubleClick?.();
+                                if (!item.onDoubleClick && !item.overlayContent && !renderDetailOverlay) {
+                                  onItemEdit?.(item);
+                                }
                               }}
                               onKeyDown={(event) => {
                                 if (event.key === 'Enter' && (isSelected || event.metaKey || event.ctrlKey)) {
                                   event.preventDefault();
-                                  if (item.onDoubleClick) item.onDoubleClick();
-                                  else onItemEdit?.(item);
+                                  setHoveredId(null);
+                                  setSelection(item.id);
+                                  if (item.suppressDetailOverlay) {
+                                    if (item.onDoubleClick) item.onDoubleClick();
+                                    else onItemEdit?.(item);
+                                    return;
+                                  }
+                                  focusNodeLeft(node, cameraZoom);
+                                  setDetailTarget(item.id);
+                                  item.onDoubleClick?.();
                                 }
                               }}
                               onDragStart={(event) => {
@@ -1341,6 +1610,38 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                             >
                               {labelText}
                             </div>
+
+                            {item.allowSpawnChild && item.onSpawnChild && (
+                              <button
+                                type="button"
+                                data-constellation-spawn-handle={item.id}
+                                aria-label={item.spawnChildLabel || 'Drag to create connected node'}
+                                title={item.spawnChildLabel || 'Drag outward to create a connected Plan node'}
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  setSpawnDrag({
+                                    sourceId: item.id,
+                                    startX: e.clientX,
+                                    startY: e.clientY,
+                                    currentX: e.clientX,
+                                    currentY: e.clientY,
+                                    onSpawnChild: item.onSpawnChild,
+                                  });
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                className="absolute -right-2 top-1/2 -translate-y-1/2 z-30 flex h-4 w-4 cursor-crosshair items-center justify-center rounded-full bg-transparent text-white/75 opacity-60 hover:opacity-100 hover:scale-125 transition-all"
+                              >
+                                <span
+                                  className="block h-2 w-2 rounded-full"
+                                  style={{
+                                    backgroundColor: palette.stroke,
+                                    boxShadow: `0 0 8px ${palette.glow}`,
+                                  }}
+                                />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1372,7 +1673,33 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           )}
         </div>
 
-        {/* Dynamic Left Navigation Arrow (only visible when a constellation exists to the left) */}
+        {/* Live dashed tether line when dragging outward from a node to spawn a child node */}
+        {spawnDrag && (
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-40 h-screen w-screen overflow-visible"
+          >
+            <line
+              x1={spawnDrag.startX}
+              y1={spawnDrag.startY}
+              x2={spawnDrag.currentX}
+              y2={spawnDrag.currentY}
+              stroke={activePalette.stroke}
+              strokeWidth={1.75}
+              strokeDasharray="6 4"
+              strokeOpacity={0.9}
+            />
+            <circle
+              cx={spawnDrag.currentX}
+              cy={spawnDrag.currentY}
+              r={5}
+              fill={activePalette.stroke}
+              fillOpacity={0.85}
+            />
+          </svg>
+        )}
+
+        {/* Dynamic Left Navigation Arrow (borderless floating icon, zero round banner) */}
         {nav.hasPrev && prevPage && (
           <button
             type="button"
@@ -1380,25 +1707,21 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             aria-label={`Previous constellation: ${prevPage.label}`}
             title={`Previous: ${prevPage.label}`}
             onClick={() => goToPage(nav.activeIndex - 1)}
-            className="atax-arrow-beacon absolute left-4 top-[44%] z-30 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-transform duration-150 hover:scale-110 focus:outline-none focus-visible:ring-2"
+            className="atax-arrow-beacon absolute left-5 top-[44%] z-30 flex h-10 w-10 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
             style={
               {
                 '--arrow-nudge': '-4px',
-                borderColor: activePalette.cardBorder,
-                backgroundColor: activePalette.cardBg,
                 color: activePalette.headerText,
-                boxShadow:
-                  mode === 'dark'
-                    ? `0 8px 24px rgba(0,0,0,0.48), 0 0 18px ${activePalette.glow}`
-                    : '0 6px 16px rgba(15,23,42,0.14)',
+                opacity: 0.78,
+                filter: mode === 'dark' ? 'drop-shadow(0 2px 10px rgba(0,0,0,0.9))' : undefined,
               } as React.CSSProperties
             }
           >
-            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+            <ChevronLeft className="h-6 w-6" aria-hidden="true" />
           </button>
         )}
 
-        {/* Dynamic Right Navigation Arrow (only visible when a constellation exists to the right) */}
+        {/* Dynamic Right Navigation Arrow (borderless floating icon, zero round banner) */}
         {nav.hasNext && nextPage && (
           <button
             type="button"
@@ -1406,21 +1729,17 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             aria-label={`Next constellation: ${nextPage.label}`}
             title={`Next: ${nextPage.label}`}
             onClick={() => goToPage(nav.activeIndex + 1)}
-            className="atax-arrow-beacon absolute right-4 top-[44%] z-30 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-transform duration-150 hover:scale-110 focus:outline-none focus-visible:ring-2"
+            className="atax-arrow-beacon absolute right-5 top-[44%] z-30 flex h-10 w-10 cursor-pointer items-center justify-center border-0 bg-transparent p-0 transition-all duration-150 hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
             style={
               {
                 '--arrow-nudge': '4px',
-                borderColor: activePalette.cardBorder,
-                backgroundColor: activePalette.cardBg,
                 color: activePalette.headerText,
-                boxShadow:
-                  mode === 'dark'
-                    ? `0 8px 24px rgba(0,0,0,0.48), 0 0 18px ${activePalette.glow}`
-                    : '0 6px 16px rgba(15,23,42,0.14)',
+                opacity: 0.78,
+                filter: mode === 'dark' ? 'drop-shadow(0 2px 10px rgba(0,0,0,0.9))' : undefined,
               } as React.CSSProperties
             }
           >
-            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+            <ChevronRight className="h-6 w-6" aria-hidden="true" />
           </button>
         )}
 
@@ -1513,26 +1832,33 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
           </div>
         )}
 
-        {/* Unscaled Floating Frosted-Glass Hover Details Card (clamped inside visible viewport) */}
+        {/* Optional Transparent Clock-Face-Style Floating Notices */}
+        {floatingNotices && (
+          <div
+            data-constellation-overlay="true"
+            className="pointer-events-none absolute left-4 sm:left-6 z-25 flex flex-col gap-2 max-w-[340px]"
+            style={{ top: `${effectiveTopOffset + 54}px` }}
+          >
+            <div className="pointer-events-auto">{floatingNotices}</div>
+          </div>
+        )}
+
+        {/* Unscaled Floating Transparent Hover Details Card */}
         {hoveredEntry && hoverPlacement && (() => {
           const palette = getTonePalette(skin, hoveredEntry.page.tone);
           const { item } = hoveredEntry;
           return (
-            <div
+            <BaseTransparentWidget
+              variant="notice"
               role="tooltip"
               data-testid="constellation-hover-card"
               onMouseEnter={() => setHoveredId(item.id)}
               onMouseLeave={() => setHoveredId(null)}
-              className="absolute z-40 w-[384px] max-w-[calc(100%-32px)] rounded-lg border px-4 py-3 backdrop-blur-md transition-opacity duration-150"
+              className="absolute z-40 w-[360px] max-w-[calc(100%-32px)] px-4 py-3 transition-opacity duration-150"
               style={{
                 left: `${hoverPlacement.leftPx}px`,
                 top: `${hoverPlacement.topPx}px`,
-                backgroundColor: palette.cardBg,
-                borderColor: palette.cardBorder,
-                boxShadow:
-                  mode === 'dark'
-                    ? `0 16px 42px rgba(0,0,0,0.62), 0 0 24px ${palette.glow}`
-                    : '0 10px 28px rgba(15, 23, 42, 0.14)',
+                backgroundColor: mode === 'dark' ? 'rgba(6, 12, 26, 0.56)' : palette.cardBg,
               }}
             >
               <div className="flex items-start justify-between gap-2">
@@ -1558,66 +1884,163 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                     </div>
                   )}
                 </div>
-                {(item.onDoubleClick || onItemEdit) && (
-                  <button
-                    type="button"
-                    aria-label={`Edit ${item.title}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (item.onDoubleClick) item.onDoubleClick();
-                      else onItemEdit?.(item);
-                    }}
-                    className="shrink-0 rounded-md border p-1.5 transition-colors cursor-pointer hover:brightness-110"
-                    style={{
-                      borderColor: palette.addBorder,
-                      color: palette.headerText,
-                      backgroundColor: palette.addBg,
-                    }}
-                  >
-                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  aria-label={`Open details for ${item.title}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setHoveredId(null);
+                    setSelection(item.id);
+                    if (hoveredEntry.node) focusNodeLeft(hoveredEntry.node, cameraZoom);
+                    setDetailTarget(item.id);
+                  }}
+                  className="shrink-0 p-1 text-white/60 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
               </div>
 
               {item.description && (
                 <p
                   className="mt-2 text-xs leading-relaxed"
-                  style={{ color: palette.labelText, opacity: 0.9 }}
+                  style={{ color: palette.labelText, opacity: 0.88 }}
                 >
                   {item.description}
                 </p>
               )}
 
-              {item.detailBody && <div className="mt-2.5">{item.detailBody}</div>}
+              {item.detailBody && <div className="mt-2">{item.detailBody}</div>}
 
               <div
-                className="mt-2.5 flex items-center justify-between gap-3 text-[10px] font-mono whitespace-nowrap"
+                className="mt-2 flex items-center justify-between gap-3 text-[10px] font-mono whitespace-nowrap"
                 style={{ color: palette.subtitleText }}
               >
                 <span className="truncate">{item.meta || hoveredEntry.page.label}</span>
                 <span className="shrink-0">{hoverHint}</span>
               </div>
-            </div>
+            </BaseTransparentWidget>
+          );
+        })()}
+
+        {/* Double-click Right-Side Transparent Details & Controls Overlay Window */}
+        {activeDetailEntry && (() => {
+          const { item, page } = activeDetailEntry;
+          const palette = getTonePalette(skin, page.tone);
+          const closeOverlay = () => {
+            setDetailTarget(null);
+            if (activeDetailEntry.node) {
+              focusNodeCenter(activeDetailEntry.node, cameraZoom);
+            } else {
+              setFocusPan({ x: 0, y: 0 });
+            }
+          };
+          const customOverlay = renderDetailOverlay?.(item, closeOverlay);
+          return (
+            <BaseTransparentWidget
+              as="aside"
+              role="dialog"
+              aria-label={`${item.title} details`}
+              data-constellation-detail-overlay="true"
+              data-constellation-overlay="true"
+              data-testid="constellation-detail-overlay"
+              variant="overlay"
+              className={`absolute z-40 flex flex-col overflow-hidden ${item.overlayWidthClass || 'w-[min(64vw,860px)] max-w-[calc(100vw-24px)]'}`}
+              style={{
+                right: '24px',
+                top: `${effectiveTopOffset + 48}px`,
+                bottom: footerSlot && fullScreen ? '72px' : '28px',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+            >
+              <div className="flex shrink-0 items-start justify-between gap-3 px-5 py-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="shrink-0 opacity-85" style={{ color: item.badgeColor || palette.nodeIcon }}>
+                      {item.icon}
+                    </span>
+                    <h3 className="truncate font-display text-base font-semibold tracking-wide text-white/95">
+                      {item.title}
+                    </h3>
+                    {item.statusLabel && (
+                      <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-white/60">
+                        {item.statusLabel}
+                      </span>
+                    )}
+                  </div>
+                  {(item.overlaySubtitle || item.subtitle || item.meta) && (
+                    <p className="mt-1 font-mono text-[11px] text-white/55 truncate">
+                      {[item.overlaySubtitle || item.subtitle, item.meta].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="constellation-detail-close"
+                  aria-label="Close details overlay"
+                  onClick={closeOverlay}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Close</span>
+                </button>
+              </div>
+
+              <div
+                className={
+                  item.overlayFlush
+                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                    : 'flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4'
+                }
+              >
+                {customOverlay ?? item.overlayContent ?? (
+                  <div className="space-y-3">
+                    {item.description && (
+                      <p className="text-xs leading-relaxed text-white/80">
+                        {item.description}
+                      </p>
+                    )}
+                    {item.detailBody && <div>{item.detailBody}</div>}
+                    {(item.onDoubleClick || onItemEdit) && (
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.onDoubleClick) item.onDoubleClick();
+                            else onItemEdit?.(item);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono uppercase tracking-wider text-white/90 hover:text-white transition-colors cursor-pointer"
+                          style={{
+                            backgroundColor: 'rgba(255,255,255,0.08)',
+                            outline: '1px solid rgba(255,255,255,0.18)',
+                          }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          Open Editor
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </BaseTransparentWidget>
           );
         })()}
       </div>
 
-      {/* Optional contextual footer (floated as glass overlay in fullScreen mode) */}
+      {/* Optional contextual footer (floated as transparent overlay in fullScreen mode) */}
       {footerSlot && (
-        <div
+        <BaseTransparentWidget
+          variant="notice"
           data-constellation-overlay="true"
           className={
             fullScreen
-              ? 'fixed inset-x-4 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-3 z-30 max-w-[calc(100vw-32px)] rounded-md border px-4 py-2 backdrop-blur-md shadow-2xl'
-              : 'relative z-20 border-t px-5 py-2.5 backdrop-blur-md'
+              ? 'fixed inset-x-4 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 bottom-3 z-30 max-w-[calc(100vw-32px)] px-4 py-2'
+              : 'relative z-20 px-5 py-2.5'
           }
-          style={{
-            borderColor: skin.frameBorder,
-            backgroundColor: skin.primary.cardBg,
-          }}
         >
           {footerSlot}
-        </div>
+        </BaseTransparentWidget>
       )}
     </div>
   );

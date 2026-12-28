@@ -79,10 +79,13 @@ export interface MasterCanvasPreferences {
   showSeconds: boolean;
   showNotifications: boolean;
   showRequestGraph: boolean;
+  widgetsLocked: boolean;
   inkColor: string;
   widgetPositions: {
     notifications: CanvasPoint;
     requestGraph: CanvasPoint;
+    date: CanvasPoint;
+    weather: CanvasPoint;
   };
 }
 
@@ -148,10 +151,13 @@ export const DEFAULT_MASTER_PREFERENCES: MasterCanvasPreferences = {
   showSeconds: false,
   showNotifications: true,
   showRequestGraph: true,
+  widgetsLocked: false,
   inkColor: '#F1F5F9',
   widgetPositions: {
     notifications: { x: 24, y: 0 },
     requestGraph: { x: 24, y: 0 },
+    date: { x: 0, y: 0 },
+    weather: { x: 0, y: 0 },
   },
 };
 
@@ -521,10 +527,13 @@ export function loadMasterPreferences(): MasterCanvasPreferences {
       showSeconds: Boolean(parsed.showSeconds),
       showNotifications: parsed.showNotifications !== false,
       showRequestGraph: parsed.showRequestGraph !== false,
+      widgetsLocked: Boolean(parsed.widgetsLocked),
       inkColor: typeof parsed.inkColor === 'string' && parsed.inkColor.trim() ? parsed.inkColor : '#F1F5F9',
       widgetPositions: {
         notifications: parsed.widgetPositions?.notifications ?? DEFAULT_MASTER_PREFERENCES.widgetPositions.notifications,
         requestGraph: parsed.widgetPositions?.requestGraph ?? DEFAULT_MASTER_PREFERENCES.widgetPositions.requestGraph,
+        date: parsed.widgetPositions?.date ?? DEFAULT_MASTER_PREFERENCES.widgetPositions.date,
+        weather: parsed.widgetPositions?.weather ?? DEFAULT_MASTER_PREFERENCES.widgetPositions.weather,
       },
     };
   } catch {

@@ -767,10 +767,18 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
         fullScreen
         overlayTopOffsetPx={overlayTopOffsetPx}
         groups={constellationGroups}
-        ariaLabel="Brains Constellation Menu"
+        ariaLabel="Cristos Constellation Menu"
+        canvasTitle="Cristos"
+        canvasSubtitle="Click to center · Double-click for details & controls"
         canvasTestId="brains-constellation-canvas"
         selectedItemId={workingBrain?.id ?? selectedBrainId}
-        hoverHint="Double-click to open"
+        onSelectItem={(id) => {
+          if (!id) {
+            setWorkingBrain(null);
+            setSelectedBrainId(null);
+          }
+        }}
+        hoverHint="Click to center · Double-click for details"
         headerActions={
           <div
             data-testid="working-brains-collection"

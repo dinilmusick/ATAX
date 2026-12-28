@@ -78,9 +78,11 @@ import { AgoraBrowserNode } from './AgoraBrowserNode';
 import {
   AgoraBoardStyleInspector,
   AgoraBoardToolDock,
-  AgoraBoardTopBar,
-  AgoraBoardZoomControls,
 } from './AgoraBoardToolbar';
+import {
+  BaseTransparentStickyNote,
+  BaseTransparentWidget,
+} from '../../ui/BaseTransparentWidget';
 
 interface AgoraBoardCanvasProps {
   boards: AgoraBoardRecord[];
@@ -212,6 +214,7 @@ export function AgoraBoardCanvas({
   const [defaultRouting, setDefaultRouting] = useState<BoardArrowRouting>('curved');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [inspectorOpenId, setInspectorOpenId] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
@@ -410,7 +413,12 @@ export function AgoraBoardCanvas({
         return;
       }
       if (e.key === 'Escape') {
+        if (editingId || inspectorOpenId || selectedIds.length > 0 || activeTool !== 'select') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         setEditingId(null);
+        setInspectorOpenId(null);
         setSelectedIds([]);
         setActiveTool('select');
         return;
@@ -430,16 +438,29 @@ export function AgoraBoardCanvas({
         case 'b': setActiveTool('browser'); break;
       }
     };
+    const onEscapeCapture = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingId || inspectorOpenId || selectedIds.length > 0 || activeTool !== 'select') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEditingId(null);
+        setInspectorOpenId(null);
+        setSelectedIds([]);
+        setActiveTool('select');
+      }
+    };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
     };
+    window.addEventListener('keydown', onEscapeCapture, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     return () => {
+      window.removeEventListener('keydown', onEscapeCapture, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [selectedIds, onUndo, onRedo, handleDuplicateSelected, handleDeleteSelected]);
+  }, [selectedIds, editingId, inspectorOpenId, activeTool, onUndo, onRedo, handleDuplicateSelected, handleDeleteSelected]);
 
   const clientToWorld = useCallback((clientX: number, clientY: number): BoardPoint => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -647,6 +668,7 @@ export function AgoraBoardCanvas({
     const hit = [...sortedElements].reverse().find((el) => hitTestBoardElement(el, pt, elementsRef.current));
     if (hit) {
       if (editingId && editingId !== hit.id) setEditingId(null);
+      if (inspectorOpenId && inspectorOpenId !== hit.id) setInspectorOpenId(null);
       const nextSel = e.shiftKey
         ? selectedIds.includes(hit.id)
           ? selectedIds.filter((id) => id !== hit.id)
@@ -682,8 +704,9 @@ export function AgoraBoardCanvas({
       return;
     }
 
-    // Empty canvas click: start marquee select
+    // Empty canvas click: start marquee select and close any element editor/inspector
     setEditingId(null);
+    setInspectorOpenId(null);
     if (!e.shiftKey) setSelectedIds([]);
     const marquee: DragInteraction = { kind: 'marquee', startWorld: pt, currentWorld: pt };
     dragRef.current = marquee;
@@ -999,7 +1022,6 @@ export function AgoraBoardCanvas({
           ? 'cursor-cell'
           : 'cursor-crosshair';
 
-  const gridSizePx = BOARD_GRID_SIZE * viewport.zoom;
   const selBounds = selectedElements.length > 0 ? getSelectionBounds(selectedElements, activeBoard.elements) : null;
 
   return (
@@ -1008,16 +1030,17 @@ export function AgoraBoardCanvas({
       data-testid="agora-collaborate-canvas"
       onPointerDown={handleCanvasPointerDown}
       onWheel={handleWheel}
-      className={`relative h-full w-full overflow-hidden select-none bg-[#070b15] ${cursorClass}`}
-      style={
-        activeBoard.gridVisible
-          ? {
-              backgroundImage: `radial-gradient(rgba(226, 232, 240, 0.16) ${Math.max(1, viewport.zoom * 1.1)}px, transparent ${Math.max(1, viewport.zoom * 1.1)}px)`,
-              backgroundSize: `${gridSizePx}px ${gridSizePx}px`,
-              backgroundPosition: `${viewport.x % gridSizePx}px ${viewport.y % gridSizePx}px`,
-            }
-          : undefined
-      }
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && (editingId || inspectorOpenId || selectedIds.length > 0 || activeTool !== 'select')) {
+          e.preventDefault();
+          e.stopPropagation();
+          setEditingId(null);
+          setInspectorOpenId(null);
+          setSelectedIds([]);
+          setActiveTool('select');
+        }
+      }}
+      className={`relative h-full w-full overflow-hidden select-none bg-transparent ${cursorClass}`}
     >
       {/* Hidden JSON importer */}
       <input
@@ -1047,21 +1070,18 @@ export function AgoraBoardCanvas({
             const isSel = selectedIds.includes(frame.id);
             const isHighlighted = highlightedId === frame.id;
             return (
-              <div
+              <BaseTransparentWidget
                 key={frame.id}
+                variant="seamless"
                 data-board-element={frame.id}
                 style={{
                   left: `${frame.x}px`,
                   top: `${frame.y}px`,
                   width: `${frame.width}px`,
                   height: `${frame.height}px`,
-                  backgroundColor: frame.style.fill,
-                  borderColor: isSel || isHighlighted ? '#38BDF8' : frame.style.stroke,
-                  borderStyle: frame.style.strokeStyle,
-                  borderWidth: `${Math.max(1, frame.style.strokeWidth)}px`,
                 }}
-                className={`pointer-events-none absolute rounded-xl transition-shadow ${
-                  isHighlighted ? 'ring-4 ring-sky-400/50' : ''
+                className={`pointer-events-none absolute rounded-sm border border-white/[0.10] bg-transparent transition-shadow ${
+                  isSel || isHighlighted ? 'ring-1 ring-sky-400/60' : ''
                 }`}
               >
                 <div className="pointer-events-auto absolute -top-6 left-1 flex items-center gap-1.5">
@@ -1088,6 +1108,7 @@ export function AgoraBoardCanvas({
                       onDoubleClick={(e) => {
                         e.stopPropagation();
                         setEditingId(frame.id);
+                        setInspectorOpenId(frame.id);
                       }}
                       onPointerDown={(e) => handleHeaderMoveElement(e, frame)}
                       className="cursor-grab text-[11px] font-medium tracking-wide text-white/65 hover:text-white"
@@ -1096,7 +1117,7 @@ export function AgoraBoardCanvas({
                     </button>
                   )}
                 </div>
-              </div>
+              </BaseTransparentWidget>
             );
           })}
 
@@ -1118,6 +1139,7 @@ export function AgoraBoardCanvas({
                   e.stopPropagation();
                   setSelectedIds([el.id]);
                   setEditingId(el.id);
+                  setInspectorOpenId(el.id);
                 }}
                 style={{
                   left: `${el.x}px`,
@@ -1216,15 +1238,25 @@ export function AgoraBoardCanvas({
             const isSel = selectedIds.includes(el.id);
             const isEditing = editingId === el.id;
             const isHighlighted = highlightedId === el.id;
-            const tone = BOARD_STICKY_TONES.find((t) => t.label === el.colorTone) || BOARD_STICKY_TONES[0];
             return (
-              <div
+              <BaseTransparentStickyNote
                 key={el.id}
                 data-board-element={el.id}
+                color={el.colorTone || el.style.fill}
+                selected={isSel || isHighlighted}
+                editing={isEditing}
+                markdown={el.text}
+                placeholder="Double-click to write…"
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   setSelectedIds([el.id]);
                   setEditingId(el.id);
+                  setInspectorOpenId(el.id);
+                }}
+                onChangeMarkdown={(val: string) => handleUpdateElement(el.id, { text: val }, false)}
+                onBlurEdit={() => {
+                  setEditingId(null);
+                  onCommitElements(elementsRef.current);
                 }}
                 style={{
                   left: `${el.x}px`,
@@ -1232,37 +1264,9 @@ export function AgoraBoardCanvas({
                   width: `${el.width}px`,
                   height: `${el.height}px`,
                   zIndex: el.zIndex,
-                  backgroundColor: el.style.fill || tone.bg,
-                  borderColor: isSel || isHighlighted ? '#38BDF8' : el.style.stroke || tone.border,
-                  color: tone.text,
-                  clipPath: 'polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%)',
                 }}
-                className={`pointer-events-auto absolute flex flex-col border backdrop-blur-sm p-3 ${
-                  isHighlighted ? 'ring-4 ring-sky-400/50' : ''
-                }`}
+                className="pointer-events-auto absolute"
               >
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-0 right-0 h-[14px] w-[14px]"
-                  style={{ background: 'linear-gradient(225deg, rgba(255,255,255,0.06) 50%, rgba(255,255,255,0.22) 50%)' }}
-                />
-                {isEditing ? (
-                  <textarea
-                    autoFocus
-                    value={el.text}
-                    placeholder="Write note…"
-                    onChange={(e) => handleUpdateElement(el.id, { text: e.target.value }, false)}
-                    onBlur={() => {
-                      setEditingId(null);
-                      onCommitElements(elementsRef.current);
-                    }}
-                    className="flex-1 w-full resize-none bg-transparent text-[13px] leading-relaxed focus:outline-none placeholder:text-white/35"
-                  />
-                ) : (
-                  <div className="flex-1 overflow-hidden whitespace-pre-wrap break-words text-[13px] leading-relaxed">
-                    {el.text || <span className="opacity-45">Double-click to write…</span>}
-                  </div>
-                )}
                 {isSel && (
                   <button
                     type="button"
@@ -1275,7 +1279,7 @@ export function AgoraBoardCanvas({
                     </svg>
                   </button>
                 )}
-              </div>
+              </BaseTransparentStickyNote>
             );
           })}
 
@@ -1286,13 +1290,15 @@ export function AgoraBoardCanvas({
             const isSel = selectedIds.includes(el.id);
             const isEditing = editingId === el.id;
             return (
-              <div
+              <BaseTransparentWidget
                 key={el.id}
+                variant="seamless"
                 data-board-element={el.id}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   setSelectedIds([el.id]);
                   setEditingId(el.id);
+                  setInspectorOpenId(el.id);
                 }}
                 style={{
                   left: `${el.x}px`,
@@ -1318,7 +1324,7 @@ export function AgoraBoardCanvas({
                       }
                     }}
                     style={{ color: el.style.stroke, fontSize: `${el.style.fontSize}px` }}
-                    className="w-full bg-[#080d19]/80 px-1.5 py-0.5 rounded focus:outline-none"
+                    className="w-full bg-transparent px-1.5 py-0.5 rounded focus:outline-none"
                   />
                 ) : (
                   <div
@@ -1328,7 +1334,7 @@ export function AgoraBoardCanvas({
                     {el.text || 'Text'}
                   </div>
                 )}
-              </div>
+              </BaseTransparentWidget>
             );
           })}
 
@@ -1548,7 +1554,10 @@ export function AgoraBoardCanvas({
           data-board-chrome="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 sm:pl-20 lg:pr-[356px] pb-16 sm:pb-6"
         >
-          <div className="pointer-events-auto max-w-md w-full rounded-xl border border-white/[0.10] bg-[#080d19]/72 p-5 text-center backdrop-blur-xl shadow-[0_18px_50px_rgba(0,0,0,0.45)]">
+          <BaseTransparentWidget
+            variant="seamless"
+            className="pointer-events-auto max-w-md w-full p-5 text-center"
+          >
             <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-lg bg-white/[0.06] text-sky-300">
               <LayoutTemplate className="w-5 h-5" />
             </div>
@@ -1590,43 +1599,13 @@ export function AgoraBoardCanvas({
                 Add Browser
               </button>
             </div>
-          </div>
+          </BaseTransparentWidget>
         </div>
       )}
 
-      {/* Top Board Switcher Bar */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20">
-        <AgoraBoardTopBar
-          boards={boards}
-          activeBoard={activeBoard}
-          canUndo={canUndo}
-          canRedo={canRedo}
-          onSelectBoard={onSelectBoard}
-          onCreateBoard={onCreateBoard}
-          onRenameBoard={onRenameBoard}
-          onDuplicateBoard={onDuplicateBoard}
-          onDeleteBoard={onDeleteBoard}
-          onInsertBlueprint={handleInsertBlueprint}
-          onUndo={onUndo}
-          onRedo={onRedo}
-          onExportSvg={() =>
-            downloadTextFile(`${activeBoard.name.replace(/\s+/g, '_')}.svg`, exportBoardToSvg(activeBoard), 'image/svg+xml')
-          }
-          onExportJson={() =>
-            downloadTextFile(`${activeBoard.name.replace(/\s+/g, '_')}.json`, JSON.stringify(activeBoard, null, 2), 'application/json')
-          }
-          onImportJson={() => fileInputRef.current?.click()}
-          onToggleLayers={() => setLayersOpen((v) => !v)}
-          layersOpen={layersOpen}
-        />
-      </div>
-
-      {/* Contextual Style Inspector (appears for vector/shape/sticky/text selection or drawing tools, never covers Browser frames) */}
-      {((selectedIds.length > 0 && primarySelected?.kind !== 'browser') ||
-        activeTool === 'shape' ||
-        activeTool === 'arrow' ||
-        activeTool === 'draw') && (
-        <div className="pointer-events-none absolute left-16 top-16 z-30 hidden sm:block">
+      {/* Contextual Element Details Inspector (appears ONLY on double-click of an element) */}
+      {inspectorOpenId && selectedIds.includes(inspectorOpenId) && primarySelected?.kind !== 'browser' && (
+        <div className="pointer-events-none absolute left-6 top-16 z-30">
           <AgoraBoardStyleInspector
             style={inspectorStyle}
             routing={inspectorRouting}
@@ -1635,7 +1614,10 @@ export function AgoraBoardCanvas({
             onChangeStyle={handleStyleChange}
             onChangeRouting={inspectorRouting ? handleRoutingChange : undefined}
             onDuplicate={handleDuplicateSelected}
-            onDelete={handleDeleteSelected}
+            onDelete={() => {
+              handleDeleteSelected();
+              setInspectorOpenId(null);
+            }}
             onToggleLock={handleToggleLock}
             onSendToChat={() => handleSendElementsToChat(selectedIds)}
           />
@@ -1723,72 +1705,6 @@ export function AgoraBoardCanvas({
           activeShape={activeShape}
           onSelectTool={setActiveTool}
           onSelectShape={setActiveShape}
-        />
-      </div>
-
-      {/* Bottom Left Zoom / Grid / Minimap Bar */}
-      <div className="pointer-events-none absolute bottom-4 left-3 z-20 flex flex-col items-start gap-2">
-        {minimapOpen && (
-          <div
-            data-board-chrome="true"
-            className="pointer-events-auto w-44 h-28 rounded-lg border border-white/[0.12] bg-[#080d19]/90 p-1.5 backdrop-blur-md shadow-xl"
-          >
-            {(() => {
-              const allB = getSelectionBounds(activeBoard.elements, activeBoard.elements) || {
-                x: -200,
-                y: -150,
-                width: 1200,
-                height: 800,
-              };
-              const pad = 120;
-              const minX = allB.x - pad;
-              const minY = allB.y - pad;
-              const vw = Math.max(400, allB.width + pad * 2);
-              const vh = Math.max(300, allB.height + pad * 2);
-              const cam = screenToWorld(0, 0, viewport);
-              const camW = size.width / viewport.zoom;
-              const camH = size.height / viewport.zoom;
-              return (
-                <svg viewBox={`${minX} ${minY} ${vw} ${vh}`} className="w-full h-full">
-                  {activeBoard.elements.map((el) => {
-                    if (el.kind === 'stroke' || el.kind === 'arrow' || el.kind === 'line') return null;
-                    return (
-                      <rect
-                        key={el.id}
-                        x={el.x}
-                        y={el.y}
-                        width={Math.max(12, el.width)}
-                        height={Math.max(10, el.height)}
-                        rx={4}
-                        fill={el.kind === 'browser' ? 'rgba(56,189,248,0.45)' : 'rgba(226,232,240,0.3)'}
-                      />
-                    );
-                  })}
-                  <rect
-                    x={cam.x}
-                    y={cam.y}
-                    width={camW}
-                    height={camH}
-                    fill="none"
-                    stroke="#38BDF8"
-                    strokeWidth={Math.max(6, vw / 65)}
-                  />
-                </svg>
-              );
-            })()}
-          </div>
-        )}
-
-        <AgoraBoardZoomControls
-          zoom={viewport.zoom}
-          gridVisible={activeBoard.gridVisible}
-          minimapOpen={minimapOpen}
-          onZoomIn={() => onUpdateBoardMeta({ viewport: zoomBoardAtPoint(viewport, viewport.zoom * 1.15, size.width / 2, size.height / 2) })}
-          onZoomOut={() => onUpdateBoardMeta({ viewport: zoomBoardAtPoint(viewport, viewport.zoom * 0.87, size.width / 2, size.height / 2) })}
-          onZoomReset={() => onUpdateBoardMeta({ viewport: { x: 0, y: 0, zoom: 1 } })}
-          onFitAll={handleFitAll}
-          onToggleGrid={() => onUpdateBoardMeta({ gridVisible: !activeBoard.gridVisible })}
-          onToggleMinimap={() => setMinimapOpen((v) => !v)}
         />
       </div>
     </div>

@@ -146,3 +146,23 @@ test('hover card placement clamps cleanly inside viewport edges', () => {
   assert.equal(bottomEdge.leftPx, 1280 - 340 - 20);
   assert.equal(bottomEdge.anchor, 'above');
 });
+
+test('enforceMinNodeSpacing separates overlapping and tightly clamped nodes', async () => {
+  const { enforceMinNodeSpacing, MIN_CONSTELLATION_NODE_SPACING_PX } = await import('./constellationLayout');
+  const stacked = Array.from({ length: 8 }, (_, i) => ({ id: `n-${i}`, x: 500, y: 300 }));
+  const separated = enforceMinNodeSpacing(stacked, MIN_CONSTELLATION_NODE_SPACING_PX, {
+    minX: 108,
+    maxX: 1172,
+    minY: 120,
+    maxY: 680,
+  });
+  for (let i = 0; i < separated.length; i += 1) {
+    for (let j = i + 1; j < separated.length; j += 1) {
+      const dist = Math.hypot(separated[j].x - separated[i].x, separated[j].y - separated[i].y);
+      assert.ok(
+        dist >= MIN_CONSTELLATION_NODE_SPACING_PX - 1,
+        `expected hard spacing >= ${MIN_CONSTELLATION_NODE_SPACING_PX}, got ${dist}`,
+      );
+    }
+  }
+});

@@ -130,38 +130,48 @@ export function StarrySkyBackdrop({
         }}
       />
 
-      {/* DEPTH LAYER 1: Far twinkling stars */}
+      {/* DEPTH LAYER 1: Far twinkling stars (slowest left-to-right drift) */}
       <div
         data-parallax-layer="far-stars"
-        className="atax-camera-pan pointer-events-none absolute inset-0 z-[2] origin-center"
+        className="atax-camera-pan pointer-events-none absolute inset-0 z-[2] origin-center overflow-hidden"
         style={{ transform: farStarsTransform.cssTransform }}
       >
-        {skyLayout.farStars.map((star) => {
-          const size = Math.max(2, Math.round(star.r * 2.2 * 10) / 10);
-          return (
-            <span
-              key={star.id}
-              data-star-layer="far"
-              className="atax-star-twinkle-soft absolute rounded-full"
-              style={
-                {
-                  left: `${star.x}px`,
-                  top: `${star.y}px`,
-                  width: `${size}px`,
-                  height: `${size}px`,
-                  marginLeft: `${-size / 2}px`,
-                  marginTop: `${-size / 2}px`,
-                  backgroundColor: skin.ambientStarColor,
-                  boxShadow: `0 0 ${size * 1.4}px ${skin.ambientStarColor}44`,
-                  '--star-dur': `${Math.max(4, star.twinkleDurationSec * 1.3)}s`,
-                  '--star-delay': `${star.twinkleDelaySec}s`,
-                  '--star-min-opacity': '0.08',
-                  '--star-max-opacity': `${Math.min(0.45, Math.max(0.2, star.brightness * 0.65))}`,
-                } as React.CSSProperties
-              }
-            />
-          );
-        })}
+        <div
+          data-star-stream="far"
+          className="atax-star-stream absolute inset-y-0 left-0 flex h-full"
+          style={{ width: `${safeWidth * 2}px`, '--stream-dur': '140s' } as React.CSSProperties}
+        >
+          {[0, 1].map((copyIdx) => (
+            <div key={`far-copy-${copyIdx}`} className="relative h-full shrink-0" style={{ width: `${safeWidth}px` }}>
+              {skyLayout.farStars.map((star) => {
+                const size = Math.max(2, Math.round(star.r * 2.2 * 10) / 10);
+                return (
+                  <span
+                    key={`${star.id}-${copyIdx}`}
+                    data-star-layer="far"
+                    className="atax-star-twinkle-soft absolute rounded-full"
+                    style={
+                      {
+                        left: `${star.x}px`,
+                        top: `${star.y}px`,
+                        width: `${size}px`,
+                        height: `${size}px`,
+                        marginLeft: `${-size / 2}px`,
+                        marginTop: `${-size / 2}px`,
+                        backgroundColor: skin.ambientStarColor,
+                        boxShadow: `0 0 ${size * 1.4}px ${skin.ambientStarColor}44`,
+                        '--star-dur': `${Math.max(4, star.twinkleDurationSec * 1.3)}s`,
+                        '--star-delay': `${star.twinkleDelaySec}s`,
+                        '--star-min-opacity': '0.08',
+                        '--star-max-opacity': `${Math.min(0.45, Math.max(0.2, star.brightness * 0.65))}`,
+                      } as React.CSSProperties
+                    }
+                  />
+                );
+              })}
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* DEPTH LAYER 2: Breathing nebula clouds */}
@@ -195,80 +205,100 @@ export function StarrySkyBackdrop({
         })}
       </div>
 
-      {/* DEPTH LAYER 3: Subtle soft mid stars (no cross-flare spikes) */}
+      {/* DEPTH LAYER 3: Subtle soft mid stars (medium left-to-right drift) */}
       <div
         data-parallax-layer="mid-stars"
-        className="atax-camera-pan pointer-events-none absolute inset-0 z-[4] origin-center"
+        className="atax-camera-pan pointer-events-none absolute inset-0 z-[4] origin-center overflow-hidden"
         style={{ transform: midStarsTransform.cssTransform }}
       >
-        {skyLayout.midStars.map((star) => {
-          const size = Math.max(1.5, Math.min(3.2, Math.round(star.r * 1.6 * 10) / 10));
-          const isForest = skin.skinId === 'forest';
-          return (
-            <span
-              key={star.id}
-              data-star-layer="mid"
-              className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
-              style={
-                {
-                  left: `${star.x}px`,
-                  top: `${star.y}px`,
-                  width: `${size}px`,
-                  height: `${size}px`,
-                  marginLeft: `${-size / 2}px`,
-                  marginTop: `${-size / 2}px`,
-                  backgroundColor: skin.ambientStarColor,
-                  boxShadow: `0 0 ${size * 1.8}px ${skin.ambientStarColor}55`,
-                  '--star-dur': `${Math.max(4, star.twinkleDurationSec * 1.3)}s`,
-                  '--star-delay': `${star.twinkleDelaySec}s`,
-                  '--drift-dur': `${star.driftDurationSec}s`,
-                  '--drift-delay': `${star.driftDelaySec}s`,
-                  '--drift-x': `${star.driftAmpPx}px`,
-                  '--star-min-opacity': isForest ? '0.1' : '0.08',
-                  '--star-max-opacity': isForest ? '0.52' : '0.48',
-                } as React.CSSProperties
-              }
-            />
-          );
-        })}
+        <div
+          data-star-stream="mid"
+          className="atax-star-stream absolute inset-y-0 left-0 flex h-full"
+          style={{ width: `${safeWidth * 2}px`, '--stream-dur': '92s' } as React.CSSProperties}
+        >
+          {[0, 1].map((copyIdx) => (
+            <div key={`mid-copy-${copyIdx}`} className="relative h-full shrink-0" style={{ width: `${safeWidth}px` }}>
+              {skyLayout.midStars.map((star) => {
+                const size = Math.max(1.5, Math.min(3.2, Math.round(star.r * 1.6 * 10) / 10));
+                const isForest = skin.skinId === 'forest';
+                return (
+                  <span
+                    key={`${star.id}-${copyIdx}`}
+                    data-star-layer="mid"
+                    className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
+                    style={
+                      {
+                        left: `${star.x}px`,
+                        top: `${star.y}px`,
+                        width: `${size}px`,
+                        height: `${size}px`,
+                        marginLeft: `${-size / 2}px`,
+                        marginTop: `${-size / 2}px`,
+                        backgroundColor: skin.ambientStarColor,
+                        boxShadow: `0 0 ${size * 1.8}px ${skin.ambientStarColor}55`,
+                        '--star-dur': `${Math.max(4, star.twinkleDurationSec * 1.3)}s`,
+                        '--star-delay': `${star.twinkleDelaySec}s`,
+                        '--drift-dur': `${star.driftDurationSec}s`,
+                        '--drift-delay': `${star.driftDelaySec}s`,
+                        '--drift-x': `${star.driftAmpPx}px`,
+                        '--star-min-opacity': isForest ? '0.1' : '0.08',
+                        '--star-max-opacity': isForest ? '0.52' : '0.48',
+                      } as React.CSSProperties
+                    }
+                  />
+                );
+              })}
+            </div>
+          ))}
+        </div>
       </div>
 
-      {/* DEPTH LAYER 4: Subtle near stars / forest spores (no X/Y light streaks) */}
+      {/* DEPTH LAYER 4: Subtle near stars / forest spores (fastest left-to-right drift) */}
       <div
         data-parallax-layer="near-stars"
-        className="atax-camera-pan pointer-events-none absolute inset-0 z-[5] origin-center"
+        className="atax-camera-pan pointer-events-none absolute inset-0 z-[5] origin-center overflow-hidden"
         style={{ transform: nearStarsTransform.cssTransform }}
       >
-        {skyLayout.nearStars.map((star) => {
-          const size = Math.max(1.8, Math.min(3.6, Math.round(star.r * 1.65 * 10) / 10));
-          const isForest = skin.skinId === 'forest';
-          return (
-            <span
-              key={star.id}
-              data-star-layer="near"
-              className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
-              style={
-                {
-                  left: `${star.x}px`,
-                  top: `${star.y}px`,
-                  width: `${size}px`,
-                  height: `${size}px`,
-                  marginLeft: `${-size / 2}px`,
-                  marginTop: `${-size / 2}px`,
-                  backgroundColor: skin.ambientStarColor,
-                  boxShadow: `0 0 ${size * 2.2}px ${skin.ambientStarColor}44`,
-                  '--star-dur': `${Math.max(4.5, star.twinkleDurationSec * 1.4)}s`,
-                  '--star-delay': `${star.twinkleDelaySec}s`,
-                  '--drift-dur': `${star.driftDurationSec}s`,
-                  '--drift-delay': `${star.driftDelaySec}s`,
-                  '--drift-x': `${star.driftAmpPx}px`,
-                  '--star-min-opacity': '0.1',
-                  '--star-max-opacity': '0.55',
-                } as React.CSSProperties
-              }
-            />
-          );
-        })}
+        <div
+          data-star-stream="near"
+          className="atax-star-stream absolute inset-y-0 left-0 flex h-full"
+          style={{ width: `${safeWidth * 2}px`, '--stream-dur': '58s' } as React.CSSProperties}
+        >
+          {[0, 1].map((copyIdx) => (
+            <div key={`near-copy-${copyIdx}`} className="relative h-full shrink-0" style={{ width: `${safeWidth}px` }}>
+              {skyLayout.nearStars.map((star) => {
+                const size = Math.max(1.8, Math.min(3.6, Math.round(star.r * 1.65 * 10) / 10));
+                const isForest = skin.skinId === 'forest';
+                return (
+                  <span
+                    key={`${star.id}-${copyIdx}`}
+                    data-star-layer="near"
+                    className={`${isForest ? 'atax-spore-drift' : 'atax-star-twinkle-soft'} absolute rounded-full`}
+                    style={
+                      {
+                        left: `${star.x}px`,
+                        top: `${star.y}px`,
+                        width: `${size}px`,
+                        height: `${size}px`,
+                        marginLeft: `${-size / 2}px`,
+                        marginTop: `${-size / 2}px`,
+                        backgroundColor: skin.ambientStarColor,
+                        boxShadow: `0 0 ${size * 2.2}px ${skin.ambientStarColor}44`,
+                        '--star-dur': `${Math.max(4.5, star.twinkleDurationSec * 1.4)}s`,
+                        '--star-delay': `${star.twinkleDelaySec}s`,
+                        '--drift-dur': `${star.driftDurationSec}s`,
+                        '--drift-delay': `${star.driftDelaySec}s`,
+                        '--drift-x': `${star.driftAmpPx}px`,
+                        '--star-min-opacity': '0.1',
+                        '--star-max-opacity': '0.55',
+                      } as React.CSSProperties
+                    }
+                  />
+                );
+              })}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

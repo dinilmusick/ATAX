@@ -8,6 +8,7 @@ import {
 } from '../utils/ataxRequestTracker';
 import type { ActiveTab } from '../types/substrate';
 import type { ConstellationNodeShape } from '../utils/constellationThemes';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 export interface MiniRequestNodeGraphProps {
   nodeShape?: ConstellationNodeShape;
@@ -98,7 +99,9 @@ export function MiniRequestNodeGraph({
   const selectedNode = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
 
   return (
-    <section
+    <BaseTransparentWidget
+      as="section"
+      variant="seamless"
       aria-label="Live request node graph"
       data-testid="mini-request-graph"
       className="w-[348px] max-w-[calc(100vw-2rem)] text-slate-100 transition-opacity select-none"
@@ -284,6 +287,6 @@ export function MiniRequestNodeGraph({
           </div>
         </div>
       )}
-    </section>
+    </BaseTransparentWidget>
   );
 }

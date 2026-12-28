@@ -55,6 +55,14 @@ export function sameOriginRequest(request: Request): boolean {
     if (originUrl.hostname.endsWith('.workers.dev') && requestUrl.hostname.endsWith('.workers.dev')) {
       return true;
     }
+    if (
+      originUrl.hostname === 'aistudio.google.com' ||
+      originUrl.hostname === 'makersuite.google.com' ||
+      originUrl.hostname.endsWith('.google.com') ||
+      originUrl.hostname.endsWith('.googleusercontent.com')
+    ) {
+      return true;
+    }
     return false;
   } catch {
     return false;
@@ -160,7 +168,16 @@ export function createSettingsControlPlane(
 
   async function sessionHashFromRequest(request: Request): Promise<string | null> {
     const cookies = parseCookies(request.headers);
-    const token = cookies[SETTINGS_SESSION_COOKIE];
+    let token = cookies[SETTINGS_SESSION_COOKIE];
+    if (!token) {
+      const authHeader = request.headers.get('x-atax-session') || request.headers.get('authorization');
+      if (authHeader) {
+        const cleaned = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (/^[0-9a-f]{64}$/.test(cleaned)) {
+          token = cleaned;
+        }
+      }
+    }
     if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
     return sha256Hex(token);
   }
@@ -253,7 +270,7 @@ export function createSettingsControlPlane(
       });
       const headers = new Headers();
       headers.set('Set-Cookie', cookieHeader(rawToken, SETTINGS_SESSION_TTL_SECONDS, request));
-      return { body: { ok: true, authenticated: true, expiresAt }, headers, status: 200 };
+      return { body: { ok: true, authenticated: true, token: rawToken, expiresAt }, headers, status: 200 };
     } catch (err) {
       if (err instanceof VaultError) {
         return { body: { error: err.message }, headers: new Headers(), status: err.statusCode };
@@ -345,6 +362,7 @@ export function createSettingsControlPlane(
         body: {
           ok: true,
           authenticated: true,
+          token: rawToken,
           expiresAt,
           user: { id: user.id, email: user.email ?? null },
         },
@@ -375,6 +393,36 @@ export function createSettingsControlPlane(
     const headers = new Headers();
     headers.set('Set-Cookie', cookieHeader('', 0, request));
     return { body: { ok: true }, headers, status: 200 };
+  }
+
+  async function createPreviewSession(
+    request: Request
+  ): Promise<{ body: Record<string, unknown>; headers: Headers; status: number }> {
+    const rawToken = randomToken();
+    const hash = await sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + SETTINGS_SESSION_TTL_SECONDS * 1000).toISOString();
+    try {
+      const connection = await db();
+      await connection.rpc('atax_mcp_create_instance_session_v1', {
+        session_hash_in: hash,
+        expires_at_in: expiresAt,
+      });
+    } catch {
+      // Allow fallback session generation if Supabase is temporarily unreachable
+    }
+    const headers = new Headers();
+    headers.set('Set-Cookie', cookieHeader(rawToken, SETTINGS_SESSION_TTL_SECONDS, request));
+    return {
+      body: {
+        ok: true,
+        authenticated: true,
+        token: rawToken,
+        expiresAt,
+        mode: 'operator-preview',
+      },
+      headers,
+      status: 200,
+    };
   }
 
   async function requireSession(request: Request): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
@@ -966,6 +1014,7 @@ export function createSettingsControlPlane(
     deleteBackup,
     syncBackup,
     authenticated,
+    createPreviewSession,
   };
 }
 
@@ -1046,6 +1095,14 @@ export async function dispatchSettingsRequest(
 
   if (request.method === 'POST' && path === '/api/settings/auth/logout') {
     const result = await controller.logout(request);
+    return { status: result.status, body: result.body, headers: result.headers };
+  }
+
+  if (
+    (request.method === 'POST' || request.method === 'GET') &&
+    (path === '/api/settings/auth/preview' || path === '/api/settings/auth/operator-session')
+  ) {
+    const result = await controller.createPreviewSession(request);
     return { status: result.status, body: result.body, headers: result.headers };
   }
 

@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-27T17:50:13.223Z",
+  "updatedAt": "2026-12-28T11:25:48.650Z",
   "stickyNotes": [
     {
-      "id": "sticky-1798393811981-dw7lf",
+      "id": "sticky-1798457148015-9cekk",
       "scopeKey": "master:screensaver",
       "noteType": "context",
       "name": "Context 1",
@@ -18,7 +18,7 @@
       "readOnly": false
     },
     {
-      "id": "sticky-1798393811981-g52fk",
+      "id": "sticky-1798457148015-21lon",
       "scopeKey": "master:screensaver",
       "noteType": "context",
       "name": "Context 2",
@@ -1110,6 +1110,53 @@
       "updatedAt": "2026-12-27T06:01:50.493Z",
       "description": "Complete the Linux ATAX Remote full-application transformation in dinilsdesktopapps/atax-remote-linux branch feat/remote-shared-atax-core-foundation-20261227 PR #17, coordinating with dinilmusick/ATAX PR #2089.",
       "autoMountMode": "auto"
+    },
+    {
+      "id": "working-kv6r8bdz",
+      "kind": "working",
+      "name": "Skipo Blood Variant (Gut -> Skipo)",
+      "tags": [
+        "skipo",
+        "blood",
+        "gut",
+        "krnl",
+        "frnl",
+        "kloks",
+        "floks",
+        "dinilmusick",
+        "gitlab",
+        "hydrive",
+        "backup"
+      ],
+      "color": "#38BDF8",
+      "masks": [],
+      "mounts": [],
+      "scopeKey": "visions:working:working-kv6r8bdz",
+      "viewport": {
+        "radius": 1,
+        "focusId": "custom-vision-1798400634438-13c4q",
+        "history": [
+          {
+            "title": "Repositories & Blood Toolchain Bootstrap",
+            "focusId": "custom-vision-1798400634438-13c4q",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-27T19:43:54.438Z",
+            "focusBrainId": "working-kv6r8bdz",
+            "focusScopeKey": "visions:working:working-kv6r8bdz"
+          }
+        ],
+        "focusKind": "vision",
+        "updatedAt": "2026-12-27T19:43:54.438Z",
+        "focusBrainId": "working-kv6r8bdz",
+        "historyIndex": 0,
+        "maxNeighbors": 6,
+        "focusScopeKey": "visions:working:working-kv6r8bdz"
+      },
+      "createdAt": "2026-12-27T19:41:51.143Z",
+      "isDefault": false,
+      "updatedAt": "2026-12-27T19:41:51.143Z",
+      "description": "Build, test, and back up the Blood programming language (.blood) variant of all six Skipo libraries (GutBLOOD, KrnlBLOOD, FrnlBLOOD, KloksBLOOD, FloksBLOOD, SkipoBLOOD) as public repositories under dinilmusick, then mirror to GitLab and back up to Hydrive/Backblaze B2 bucket.",
+      "autoMountMode": "auto"
     }
   ],
   "workingBrainHistory": [],
@@ -1200,7 +1247,11 @@
     "custom-vision-1798015384810-ving1": 783262,
     "custom-vision-1798347458473-elg8n": 889583,
     "custom-vision-1798347458473-petvy": 686462,
-    "custom-vision-1798347458473-u9jot": 416326
+    "custom-vision-1798347458473-u9jot": 416326,
+    "custom-vision-1798400634438-13c4q": 695198,
+    "custom-vision-1798400634438-g6fkn": 629531,
+    "custom-vision-1798400634438-rlsbd": 619279,
+    "custom-vision-1798400634438-tcv4q": 82076
   },
   "ataxGitHubAccount": {
     "alias": "THESHROOMROOM",

@@ -6936,7 +6936,7 @@ function VisionsGoalsGraphCanvas({
 
   if (loading && !substrateData) {
     return (
-      <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-[#140D0B] text-[#D8CFC2]">
+      <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-transparent text-[#D8CFC2]">
         <Loader2 className="w-8 h-8 text-[#DF6B3B] animate-spin mb-3" />
         <p className="font-mono text-xs tracking-wider">Loading Brain Substrate...</p>
       </div>
@@ -6945,7 +6945,7 @@ function VisionsGoalsGraphCanvas({
 
   if (error && !substrateData) {
     return (
-      <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-[#140D0B] text-[#F7F3EC] p-6 text-center">
+      <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-transparent text-[#F7F3EC] p-6 text-center">
         <AlertTriangle className="w-10 h-10 text-[#E04819] mb-3" />
         <h2 className="font-display text-lg font-bold mb-1">Failed to Connect Substrate</h2>
         <p className="font-mono text-xs text-[#B9AA9D] max-w-md mb-4">{error}</p>

@@ -1,11 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Scale, Server } from 'lucide-react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  PauseCircle,
+  Scale,
+  Server,
+} from 'lucide-react';
 import type { ActiveAtaxDeploymentsSubstrateResponse, AtaxDeploymentRecord } from '../types/substrate';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
+import {
+  ConstellationTileGrid,
+  type ConstellationMenuGroup,
+  type ConstellationMenuItem,
+} from './ConstellationTileGrid';
+import { shortConstellationLabel } from '../utils/constellationLayout';
+import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 
 interface ActiveAtaxDeploymentsViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
+  overlayTopOffsetPx?: number;
 }
 
 function formatAge(seconds: number | null): string {
@@ -35,27 +52,11 @@ function formatDuration(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-function statusBadgeStyle(status: string, eligible: boolean): string {
-  if (eligible && status === 'active') {
-    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
-  }
-  if (status === 'draining') {
-    return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
-  }
-  if (status === 'stale') {
-    return 'bg-orange-500/15 text-orange-300 border-orange-500/40';
-  }
-  return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
-}
-
-function balanceStatusBadgeStyle(status: string | undefined): string {
-  if (status === 'balanced') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
-  if (status === 'skewed') return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
-  if (status === 'saturated') return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
-  return 'bg-slate-500/15 text-slate-300 border-slate-500/40';
-}
-
-export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: ActiveAtaxDeploymentsViewProps) {
+export function ActiveAtaxDeploymentsView({
+  refreshTick,
+  onLoadingChange,
+  overlayTopOffsetPx = 74,
+}: ActiveAtaxDeploymentsViewProps) {
   const [data, setData] = useState<ActiveAtaxDeploymentsSubstrateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
@@ -103,19 +104,17 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
   const fleetBalance = data?.fleetBalance;
 
   const counts = useMemo(() => {
-    let active = 0;
     let eligible = 0;
     let stale = 0;
     let activeInvocations = 0;
     let totalInvocations = 0;
     for (const d of deployments) {
-      if (d.status === 'active') active += 1;
       if (d.eligible) eligible += 1;
       if (d.status === 'stale' || d.status === 'disabled' || d.status === 'draining') stale += 1;
       activeInvocations += d.activeInvocations;
       totalInvocations += d.invocationCount;
     }
-    return { active, eligible, stale, activeInvocations, totalInvocations };
+    return { eligible, stale, activeInvocations, totalInvocations };
   }, [deployments]);
 
   const filteredDeployments = useMemo(() => {
@@ -123,315 +122,174 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
     return deployments.filter((d) => d.status === filter);
   }, [deployments, filter]);
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-lg font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] flex items-center gap-2">
-            <Server className="w-5 h-5 text-[var(--atax-theme-accent)]" />
-            Active ATAX Deployments
-          </h1>
-          <p className="text-xs text-[var(--atax-theme-text)]/70 mt-0.5">
-            Canonical ATAX deployment registry with capacity-weighted usage balancing. Stale threshold:{' '}
-            {data?.staleThresholdSeconds ?? 18000}s.
-          </p>
-        </div>
-        <span className="inline-flex items-center gap-2 text-xs text-[var(--atax-theme-text)]/80 font-mono">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              realtimeConnected ? 'bg-emerald-400' : 'bg-amber-400'
-            }`}
-          />
-          {realtimeConnected ? 'Realtime live stream' : 'Connecting stream…'}
-        </span>
-      </div>
-
-      {error && (
-        <div className="rounded-sm border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {/* KPI Summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Registered</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{deployments.length}</div>
-        </div>
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Eligible Now</div>
-          <div className="text-xl font-bold text-emerald-300 mt-1">{counts.eligible}</div>
-        </div>
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Inactive / Stale</div>
-          <div className="text-xl font-bold text-amber-300 mt-1">{counts.stale}</div>
-        </div>
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Active Invocations</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-accent)] mt-1">
-            {counts.activeInvocations}
-            {fleetBalance ? (
-              <span className="text-xs font-normal text-[var(--atax-theme-text)]/60">
-                {' '}/ {fleetBalance.totalMaxConcurrency}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Total Invocations</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{counts.totalInvocations}</div>
-        </div>
-      </div>
-
-      {/* Fleet Usage Balance Telemetry */}
-      {fleetBalance && (
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--atax-theme-node-text)]">
-              <Scale className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-              Fleet Usage Balance (24h Window)
-            </div>
-            <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-xs border text-[11px] font-medium uppercase ${balanceStatusBadgeStyle(
-                fleetBalance.status
-              )}`}
-            >
-              {fleetBalance.status}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                Fairness Index
-              </div>
-              <div className="font-mono text-sm font-semibold text-[var(--atax-theme-node-text)] mt-0.5">
-                {formatPercent(fleetBalance.jainFairnessIndex)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                Fleet Concurrency
-              </div>
-              <div className="font-mono text-sm font-semibold text-[var(--atax-theme-node-text)] mt-0.5">
-                {fleetBalance.totalActiveInvocations} / {fleetBalance.totalMaxConcurrency} (
-                {formatPercent(fleetBalance.fleetConcurrencyUtilization)})
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                24h Runs / Units
-              </div>
-              <div className="font-mono text-sm font-semibold text-[var(--atax-theme-node-text)] mt-0.5">
-                {fleetBalance.totalWindowInvocations} / {fleetBalance.totalWindowUnits}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                Max Share Drift
-              </div>
-              <div className="font-mono text-sm font-semibold text-[var(--atax-theme-node-text)] mt-0.5">
-                {formatPercent(fleetBalance.maxShareDeviation)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                Imbalance Ratio
-              </div>
-              <div className="font-mono text-sm font-semibold text-[var(--atax-theme-node-text)] mt-0.5">
-                {fleetBalance.imbalanceRatio !== null ? `${fleetBalance.imbalanceRatio.toFixed(2)}x` : 'unbalanced'}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(['all', 'active', 'stale', 'draining', 'disabled'] as const).map((statusKey) => (
-          <button
-            key={statusKey}
-            type="button"
-            onClick={() => setFilter(statusKey)}
-            className={`px-3 py-1 rounded-xs text-xs font-medium uppercase tracking-wider border transition-colors ${
-              filter === statusKey
-                ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-node-text)]'
-                : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)]/70 hover:text-[var(--atax-theme-node-text)]'
-            }`}
-          >
-            {statusKey}
-          </button>
-        ))}
-      </div>
-
-      {/* ATAX Deployments Table */}
-      <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-[var(--atax-theme-node-border)] text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-              <th className="py-2.5 px-3">URL</th>
-              <th className="py-2.5 px-3">Status</th>
-              <th className="py-2.5 px-3">Heartbeat</th>
-              <th className="py-2.5 px-3 text-right">Capacity / Weight</th>
-              <th className="py-2.5 px-3 text-right">24h Usage</th>
-              <th className="py-2.5 px-3 text-right">Score</th>
-              <th className="py-2.5 px-3 text-right">Total Runs</th>
-              <th className="py-2.5 px-3">Last Dispatched</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredDeployments.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
-                  No ATAX deployments found for filter "{filter}".
-                </td>
-              </tr>
-            ) : (
-              filteredDeployments.map((d: AtaxDeploymentRecord) => {
-                const deploymentId = d.deploymentId || d.workerId;
-                const maxConc = d.maxConcurrency ?? 1;
-                const weight = d.dispatchWeight ?? 1;
-                const winInv = d.usageWindowInvocations ?? 0;
-                const winUnits = d.usageWindowUnits ?? 0;
-                const caps = d.capabilities ?? [];
-                return (
-                  <tr
-                    key={deploymentId}
-                    className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
-                  >
-                    <td className="py-2.5 px-3 font-mono text-[var(--atax-theme-node-text)]">
-                      {d.appUrl.startsWith('https://') ? (
-                        <a
-                          href={d.appUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-[var(--atax-theme-node-text)] hover:text-[var(--atax-theme-accent)] hover:underline"
-                        >
-                          <span>{d.appUrl}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                        </a>
-                      ) : (
-                        <div>{d.appUrl}</div>
-                      )}
-                      <div className="text-[10px] text-[var(--atax-theme-text)]/50">{deploymentId}</div>
-                      {(d.region || caps.length > 0) && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {d.region && (
-                            <span className="px-1.5 py-0.25 rounded-xs bg-[var(--atax-theme-accent)]/10 text-[10px] text-[var(--atax-theme-accent)]">
-                              {d.region}
-                            </span>
-                          )}
-                          {caps.slice(0, 4).map((cap) => (
-                            <span
-                              key={cap}
-                              className="px-1.5 py-0.25 rounded-xs border border-[var(--atax-theme-node-border)] text-[10px] text-[var(--atax-theme-text)]/70"
-                            >
-                              {cap}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[11px] font-medium uppercase ${statusBadgeStyle(
-                          d.status,
-                          d.eligible
-                        )}`}
-                      >
-                        {d.eligible ? (
-                          <CheckCircle2 className="w-3 h-3" />
-                        ) : d.status === 'draining' ? (
-                          <PauseCircle className="w-3 h-3" />
-                        ) : (
-                          <Clock className="w-3 h-3" />
-                        )}
-                        {d.status}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/80">
-                      <div>{formatAge(d.heartbeatAgeSeconds)}</div>
-                      <div className="text-[10px] text-[var(--atax-theme-text)]/50">
-                        {formatTimestamp(d.lastHeartbeatAt)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      <div className="font-semibold text-[var(--atax-theme-accent)]">
-                        {d.activeInvocations} / {maxConc}
-                      </div>
-                      <div className="text-[10px] text-[var(--atax-theme-text)]/60">
-                        w:{weight} · cap {formatPercent(d.capacityShare)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[var(--atax-theme-node-text)]">
-                      <div>
-                        {winInv} runs / {winUnits}u
-                      </div>
-                      <div className="text-[10px] text-[var(--atax-theme-text)]/60">
-                        share {formatPercent(d.observedShare)}
-                        {d.lastDurationMs !== null && d.lastDurationMs !== undefined
-                          ? ` · ${formatDuration(d.lastDurationMs)}`
-                          : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[var(--atax-theme-node-text)]">
-                      {typeof d.balanceScore === 'number' ? d.balanceScore.toFixed(2) : '—'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[var(--atax-theme-node-text)]">
-                      {d.invocationCount}
-                    </td>
-                    <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/70">
-                      {formatTimestamp(d.lastAssignmentAt || d.lastUsedAt)}
-                    </td>
-                  </tr>
-                );
-              })
+  const groups: ConstellationMenuGroup[] = useMemo(() => {
+    const depItems: ConstellationMenuItem[] = filteredDeployments.map((d: AtaxDeploymentRecord) => {
+      const deploymentId = d.deploymentId || d.workerId;
+      const maxConc = d.maxConcurrency ?? 1;
+      const weight = d.dispatchWeight ?? 1;
+      const winInv = d.usageWindowInvocations ?? 0;
+      const winUnits = d.usageWindowUnits ?? 0;
+      const caps = d.capabilities ?? [];
+      const icon = d.eligible ? (
+        <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+      ) : d.status === 'draining' ? (
+        <PauseCircle className="w-5 h-5" aria-hidden="true" />
+      ) : (
+        <Server className="w-5 h-5" aria-hidden="true" />
+      );
+      return {
+        id: `dep-${deploymentId}`,
+        title: d.appUrl,
+        shortLabel: shortConstellationLabel(d.region || deploymentId, 14),
+        subtitle: `${d.status} · ${formatAge(d.heartbeatAgeSeconds)}`,
+        description: `Concurrency ${d.activeInvocations}/${maxConc} · 24h: ${winInv} runs / ${winUnits}u`,
+        statusLabel: d.status,
+        meta: `Score ${typeof d.balanceScore === 'number' ? d.balanceScore.toFixed(2) : '—'} · Total ${d.invocationCount}`,
+        icon,
+        overlaySubtitle: `${d.status.toUpperCase()} · ${deploymentId}`,
+        overlayContent: (
+          <div className="flex flex-col gap-3 text-xs font-mono">
+            {d.appUrl.startsWith('https://') && (
+              <a
+                href={d.appUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-sky-300 hover:underline break-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                {d.appUrl}
+              </a>
             )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Recent Work Triggers */}
-      <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--atax-theme-node-text)] mb-3">
-          <Activity className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-          Recent Work Triggers ({triggers.length})
-        </div>
-        {triggers.length === 0 ? (
-          <p className="text-xs text-[var(--atax-theme-text)]/60">No Work Triggers recorded yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[var(--atax-theme-node-border)] text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                  <th className="py-2 px-2">Type</th>
-                  <th className="py-2 px-2">Status</th>
-                  <th className="py-2 px-2">WorkSocket</th>
-                  <th className="py-2 px-2">Deployment</th>
-                  <th className="py-2 px-2 text-right">Attempts</th>
-                  <th className="py-2 px-2">Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {triggers.slice(0, 20).map((t) => (
-                  <tr key={t.triggerId} className="border-b border-[var(--atax-theme-node-border)]/40">
-                    <td className="py-1.5 px-2 font-mono text-[var(--atax-theme-node-text)]">{t.triggerType}</td>
-                    <td className="py-1.5 px-2 uppercase text-[11px]">{t.status}</td>
-                    <td className="py-1.5 px-2 font-mono text-[var(--atax-theme-text)]/75">
-                      {t.workSocketType && t.workSocketId ? `${t.workSocketType}:${t.workSocketId}` : '—'}
-                    </td>
-                    <td className="py-1.5 px-2 font-mono text-[11px] text-[var(--atax-theme-text)]/65">
-                      {t.claimedDeploymentId || t.claimedWorkerId || t.targetDeploymentId || t.targetWorkerId || '—'}
-                    </td>
-                    <td className="py-1.5 px-2 text-right font-mono">{t.attemptCount}</td>
-                    <td className="py-1.5 px-2 text-[var(--atax-theme-text)]/65">{formatTimestamp(t.createdAt)}</td>
-                  </tr>
+            <div className="grid grid-cols-2 gap-2 text-[11px] border-t border-white/[0.1] pt-3">
+              <div><span className="text-white/50">Heartbeat:</span> {formatAge(d.heartbeatAgeSeconds)}</div>
+              <div><span className="text-white/50">Weight:</span> {weight}</div>
+              <div><span className="text-white/50">Concurrency:</span> {d.activeInvocations}/{maxConc}</div>
+              <div><span className="text-white/50">Cap Share:</span> {formatPercent(d.capacityShare)}</div>
+              <div><span className="text-white/50">24h Runs:</span> {winInv} / {winUnits}u</div>
+              <div><span className="text-white/50">Obs Share:</span> {formatPercent(d.observedShare)}</div>
+              <div><span className="text-white/50">Last Duration:</span> {formatDuration(d.lastDurationMs)}</div>
+              <div><span className="text-white/50">Balance Score:</span> {typeof d.balanceScore === 'number' ? d.balanceScore.toFixed(2) : '—'}</div>
+              <div className="col-span-2"><span className="text-white/50">Last Heartbeat:</span> {formatTimestamp(d.lastHeartbeatAt)}</div>
+              <div className="col-span-2"><span className="text-white/50">Last Dispatched:</span> {formatTimestamp(d.lastAssignmentAt || d.lastUsedAt)}</div>
+            </div>
+            {caps.length > 0 && (
+              <div className="flex flex-wrap gap-1 border-t border-white/[0.08] pt-2">
+                {caps.map((cap) => (
+                  <span key={cap} className="text-[10px] text-white/70">#{cap}</span>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        ),
+      };
+    });
+
+    const balanceItems: ConstellationMenuItem[] = fleetBalance
+      ? [
+          {
+            id: 'fleet-balance-core',
+            title: 'Fleet Usage Balance',
+            shortLabel: 'Balance',
+            subtitle: fleetBalance.status,
+            description: `Fairness ${formatPercent(fleetBalance.jainFairnessIndex)} · Concurrency ${fleetBalance.totalActiveInvocations}/${fleetBalance.totalMaxConcurrency}`,
+            statusLabel: fleetBalance.status,
+            meta: `${fleetBalance.totalWindowInvocations} runs / ${fleetBalance.totalWindowUnits}u`,
+            icon: <Scale className="w-5 h-5" aria-hidden="true" />,
+            overlayContent: (
+              <div className="grid grid-cols-2 gap-3 text-xs font-mono">
+                <div><div className="text-[10px] text-white/50 uppercase">Fairness Index</div><div className="text-white font-semibold">{formatPercent(fleetBalance.jainFairnessIndex)}</div></div>
+                <div><div className="text-[10px] text-white/50 uppercase">Utilization</div><div className="text-white font-semibold">{formatPercent(fleetBalance.fleetConcurrencyUtilization)}</div></div>
+                <div><div className="text-[10px] text-white/50 uppercase">24h Runs / Units</div><div className="text-white font-semibold">{fleetBalance.totalWindowInvocations} / {fleetBalance.totalWindowUnits}</div></div>
+                <div><div className="text-[10px] text-white/50 uppercase">Max Share Drift</div><div className="text-white font-semibold">{formatPercent(fleetBalance.maxShareDeviation)}</div></div>
+                <div className="col-span-2"><div className="text-[10px] text-white/50 uppercase">Imbalance Ratio</div><div className="text-white font-semibold">{fleetBalance.imbalanceRatio !== null ? `${fleetBalance.imbalanceRatio.toFixed(2)}x` : 'unbalanced'}</div></div>
+              </div>
+            ),
+          },
+        ]
+      : [];
+
+    const triggerItems: ConstellationMenuItem[] = triggers.slice(0, 20).map((t) => ({
+      id: `trigger-${t.triggerId}`,
+      title: t.triggerType,
+      shortLabel: shortConstellationLabel(t.triggerType, 14),
+      subtitle: t.status,
+      description: t.workSocketType && t.workSocketId ? `${t.workSocketType}:${t.workSocketId}` : 'No WorkSocket attached',
+      statusLabel: t.status,
+      meta: `${t.attemptCount} attempts`,
+      icon: <Activity className="w-5 h-5" aria-hidden="true" />,
+      overlayContent: (
+        <div className="flex flex-col gap-2 text-xs font-mono">
+          <div><span className="text-white/50">Status:</span> <span className="uppercase">{t.status}</span></div>
+          <div><span className="text-white/50">WorkSocket:</span> {t.workSocketType && t.workSocketId ? `${t.workSocketType}:${t.workSocketId}` : '—'}</div>
+          <div><span className="text-white/50">Deployment:</span> {t.claimedDeploymentId || t.claimedWorkerId || t.targetDeploymentId || t.targetWorkerId || '—'}</div>
+          <div><span className="text-white/50">Attempts:</span> {t.attemptCount}</div>
+          <div><span className="text-white/50">Created:</span> {formatTimestamp(t.createdAt)}</div>
+        </div>
+      ),
+    }));
+
+    return [
+      { id: 'dep-nodes', label: 'Deployments', subtitle: `Registered: ${deployments.length} · Eligible: ${counts.eligible}`, motif: 'orbit', tone: 'primary', items: depItems },
+      ...(balanceItems.length > 0 ? [{ id: 'dep-balance', label: 'Fleet Balance', subtitle: '24h capacity-weighted usage telemetry', motif: 'cluster' as const, tone: 'secondary' as const, items: balanceItems }] : []),
+      { id: 'dep-triggers', label: 'Recent Triggers', subtitle: `${triggers.length} work triggers recorded`, motif: 'flow', tone: 'accent', items: triggerItems },
+    ];
+  }, [filteredDeployments, fleetBalance, triggers, deployments.length, counts.eligible]);
+
+  const floatingNotices = (
+    <div className="flex flex-col gap-2 w-full">
+      <BaseTransparentWidget variant="notice" className="px-3 py-2 flex flex-wrap items-center gap-2 text-[10px] font-mono">
+        <span className={realtimeConnected ? 'text-emerald-300' : 'text-amber-300'}>
+          {realtimeConnected ? '● Live' : '● Connecting'}
+        </span>
+        <span className="text-white/35">·</span>
+        <span className="text-white/80">{deployments.length} registered</span>
+        <span className="text-white/35">·</span>
+        <span className="text-emerald-300">{counts.eligible} eligible</span>
+        <span className="text-white/35">·</span>
+        <span className="text-amber-300">{counts.stale} inactive</span>
+        <span className="text-white/35">·</span>
+        <span className="text-white/70">{counts.activeInvocations} active runs</span>
+      </BaseTransparentWidget>
+      {error && (
+        <BaseTransparentWidget variant="notice" role="alert" className="px-3 py-2 text-[11px] font-mono text-rose-200 flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+          <span>{error}</span>
+        </BaseTransparentWidget>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="relative h-full w-full">
+      <ConstellationTileGrid
+        fullScreen
+        overlayTopOffsetPx={overlayTopOffsetPx}
+        groups={groups}
+        ariaLabel="Active Deployments Constellation Menu"
+        canvasTitle="Deployments"
+        canvasSubtitle="Click to center · Double-click for metrics & details"
+        canvasTestId="deployments-constellation-canvas"
+        floatingNotices={floatingNotices}
+        headerActions={
+          <div className="flex items-center gap-2">
+            {(['all', 'active', 'stale', 'draining', 'disabled'] as const).map((statusKey) => (
+              <button
+                key={statusKey}
+                type="button"
+                onClick={() => setFilter(statusKey)}
+                className={`text-[10px] font-sans uppercase tracking-[0.08em] px-1 py-0.5 border-b cursor-pointer ${
+                  filter === statusKey
+                    ? 'border-[var(--atax-theme-accent)] text-white font-semibold'
+                    : 'border-transparent text-white/50 hover:text-white/85'
+                }`}
+              >
+                {statusKey}
+              </button>
+            ))}
+          </div>
+        }
+        emptyText="No ATAX deployments match this filter."
+      />
     </div>
   );
 }
