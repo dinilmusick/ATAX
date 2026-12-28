@@ -305,11 +305,14 @@ export function computeFocusPanToLeftNode(
   options?: { leftRatio?: number; minLeftPx?: number; maxLeftPx?: number; targetYRatio?: number },
 ): CameraFocusPan {
   const safeZoom = clampZoom(zoom);
-  const leftRatio = options?.leftRatio ?? 0.22;
-  const minLeftPx = options?.minLeftPx ?? 140;
-  const maxLeftPx = options?.maxLeftPx ?? 290;
-  const targetX = Math.max(minLeftPx, Math.min(maxLeftPx, pageWidth * leftRatio));
-  const targetY = pageHeight * (options?.targetYRatio ?? 0.5);
+  const isNarrow = pageWidth < 640;
+  const leftRatio = options?.leftRatio ?? (isNarrow ? 0.5 : 0.22);
+  const minLeftPx = options?.minLeftPx ?? (isNarrow ? Math.min(pageWidth * 0.5, 48) : 140);
+  const maxLeftPx = options?.maxLeftPx ?? (isNarrow ? Math.max(48, pageWidth - 48) : 290);
+  const targetX = isNarrow
+    ? pageWidth * 0.5
+    : Math.max(minLeftPx, Math.min(maxLeftPx, pageWidth * leftRatio));
+  const targetY = pageHeight * (options?.targetYRatio ?? (isNarrow ? 0.24 : 0.5));
   return {
     x: Math.round((targetX - node.x) * safeZoom * 10) / 10,
     y: Math.round((targetY - node.y) * safeZoom * 10) / 10,
@@ -443,15 +446,17 @@ export function computePaginatedConstellationLayout(
   groups: ConstellationLayoutGroupInput[],
   options?: { width?: number; height?: number; compact?: boolean; fullScreen?: boolean },
 ): PaginatedConstellationLayout {
-  const pageWidth = Math.max(760, Math.round(options?.width ?? 1280));
+  const pageWidth = Math.max(280, Math.round(options?.width ?? 1280));
+  const isMobile = pageWidth < 640;
+  const isCompactViewport = pageWidth < 900;
   const nonEmpty = groups.filter((g) => g.items.length > 0 || g.hasAddSlot);
   const maxItems = nonEmpty.reduce((acc, g) => Math.max(acc, g.items.length), 1);
 
   const pageHeight = options?.height
-    ? Math.max(460, Math.round(options.height))
+    ? Math.max(320, Math.round(options.height))
     : options?.compact
-      ? Math.max(400, Math.min(460, 380 + Math.ceil(Math.sqrt(maxItems)) * 22))
-      : Math.max(500, Math.min(600, 440 + Math.ceil(Math.sqrt(maxItems)) * 34));
+      ? Math.max(340, Math.min(460, 340 + Math.ceil(Math.sqrt(maxItems)) * 22))
+      : Math.max(380, Math.min(600, 380 + Math.ceil(Math.sqrt(maxItems)) * 34));
 
   const pages: PaginatedConstellationPage[] = nonEmpty.map((group, index) => {
     const tone: ConstellationTone =
@@ -479,21 +484,34 @@ export function computePaginatedConstellationLayout(
     const sourceNodes = positioned?.nodes ?? [];
 
     // Re-center horizontally/vertically onto the exact card page viewport.
-    const topSafePad = options?.fullScreen ? 150 : 92;
-    const bottomSafePad = options?.fullScreen ? 156 : 134;
+    const sidePad = isMobile
+      ? Math.max(44, Math.min(68, Math.round(pageWidth * 0.14)))
+      : isCompactViewport
+        ? 80
+        : 108;
+    const topSafePad = options?.fullScreen ? (isMobile ? 96 : 150) : isMobile ? 76 : 92;
+    const bottomSafePad = options?.fullScreen ? (isMobile ? 128 : 156) : isMobile ? 116 : 134;
     const cx = Math.round(pageWidth * 0.5);
     const cy = Math.round(
       options?.fullScreen
-        ? topSafePad + (pageHeight - topSafePad - bottomSafePad) * 0.5
+        ? topSafePad + Math.max(80, pageHeight - topSafePad - bottomSafePad) * 0.5
         : pageHeight * 0.45,
     );
-    const rx = Math.round(Math.min(pageWidth * 0.36, Math.max(195, Math.sqrt(Math.max(1, group.items.length)) * 140)));
-    const ry = Math.round(
-      Math.min(
-        (pageHeight - topSafePad - bottomSafePad) * 0.44,
-        Math.max(106, Math.sqrt(Math.max(1, group.items.length)) * 68),
-      ),
-    );
+    const maxRx = Math.max(56, Math.round((pageWidth - sidePad * 2) * 0.48));
+    const rx = isMobile
+      ? maxRx
+      : Math.round(
+          Math.min(pageWidth * 0.36, Math.max(195, Math.sqrt(Math.max(1, group.items.length)) * 140)),
+        );
+    const availH = Math.max(120, pageHeight - topSafePad - bottomSafePad);
+    const ry = isMobile
+      ? Math.max(56, Math.round(availH * 0.42))
+      : Math.round(
+          Math.min(
+            availH * 0.44,
+            Math.max(106, Math.sqrt(Math.max(1, group.items.length)) * 68),
+          ),
+        );
 
     const oldCx = positioned?.cx ?? cx;
     const oldCy = positioned?.cy ?? cy;
@@ -504,8 +522,8 @@ export function computePaginatedConstellationLayout(
       const nSeed = hashConstellationSeed(`${group.id}:${n.id}:motion`);
       const relX = (n.x - oldCx) / oldRx;
       const relY = (n.y - oldCy) / oldRy;
-      const clampedX = Math.max(108, Math.min(pageWidth - 108, cx + relX * rx));
-      const clampedY = Math.max(topSafePad, Math.min(pageHeight - bottomSafePad, cy + relY * ry));
+      const clampedX = Math.max(sidePad, Math.min(pageWidth - sidePad, cx + relX * rx));
+      const clampedY = Math.max(topSafePad, Math.min(Math.max(topSafePad, pageHeight - bottomSafePad), cy + relY * ry));
       return {
         ...n,
         index: idx,
@@ -529,13 +547,15 @@ export function computePaginatedConstellationLayout(
     });
 
     // Hard spacing constraint applied AFTER rescaling & clamping onto the page viewport.
-    const effectiveMinSpacing = Math.max(
-      96,
-      rawNodes.length > 14 ? 104 : MIN_CONSTELLATION_NODE_SPACING_PX,
-    );
+    const effectiveMinSpacing = isMobile
+      ? Math.max(64, Math.min(92, Math.round(pageWidth * 0.22)))
+      : Math.max(
+          96,
+          rawNodes.length > 14 ? 104 : MIN_CONSTELLATION_NODE_SPACING_PX,
+        );
     const nodes: PaginatedStarNode[] = enforceMinNodeSpacing(rawNodes, effectiveMinSpacing, {
-      minX: 108,
-      maxX: Math.max(108, pageWidth - 108),
+      minX: sidePad,
+      maxX: Math.max(sidePad, pageWidth - sidePad),
       minY: topSafePad,
       maxY: Math.max(topSafePad, pageHeight - bottomSafePad),
     });
@@ -544,17 +564,19 @@ export function computePaginatedConstellationLayout(
       nodes.length === 0
         ? 0
         : nodes.length === 1
-          ? Math.min(148, pageWidth * 0.14)
-          : Math.min(pageWidth * 0.28, rx * 0.88 + 46);
-    const addX = Math.round(Math.max(120, Math.min(pageWidth - 120, cx + addOffsetX)));
+          ? Math.min(148, pageWidth * 0.18)
+          : Math.min(pageWidth * 0.28, rx * 0.88 + (isMobile ? 24 : 46));
+    const addSidePad = Math.min(120, sidePad + 8);
+    const addX = Math.round(Math.max(addSidePad, Math.min(pageWidth - addSidePad, cx + addOffsetX)));
     const addY = Math.round(
-      Math.max(topSafePad + 16, Math.min(pageHeight - bottomSafePad, nodes.length <= 1 ? cy + 28 : cy + ry * 0.48)),
+      Math.max(topSafePad + 16, Math.min(Math.max(topSafePad + 16, pageHeight - bottomSafePad), nodes.length <= 1 ? cy + 28 : cy + ry * 0.48)),
     );
 
+    const ringScale = isMobile ? Math.max(0.48, Math.min(0.9, pageWidth / 640)) : 1;
     const orbitalRings: OrbitalRingSpec[] = [
       {
         id: `${group.id}-ring-inner`,
-        r: Math.round(Math.max(115, Math.min(rx, ry) * 0.88)),
+        r: Math.round(Math.max(64, Math.min(rx, ry) * 0.88) * ringScale),
         dashArray: '4 10',
         opacity: 0.26,
         durationSec: 42,
@@ -563,7 +585,7 @@ export function computePaginatedConstellationLayout(
       },
       {
         id: `${group.id}-ring-mid`,
-        r: Math.round(Math.max(168, Math.max(rx * 0.82, ry * 1.18))),
+        r: Math.round(Math.max(108, Math.max(rx * 0.82, ry * 1.18)) * ringScale),
         dashArray: '14 12 2 12',
         opacity: 0.19,
         durationSec: 68,
@@ -572,7 +594,7 @@ export function computePaginatedConstellationLayout(
       },
       {
         id: `${group.id}-ring-outer`,
-        r: Math.round(Math.max(225, rx * 1.04)),
+        r: Math.round(Math.max(148, rx * 1.04) * ringScale),
         dashArray: '2 16',
         opacity: 0.2,
         durationSec: 92,
