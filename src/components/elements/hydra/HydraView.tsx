@@ -301,6 +301,7 @@ const CATEGORY_META: Record<HydraCategory, { label: string; icon: React.Componen
 export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 74 }: HydraViewProps) {
   const [overview, setOverview] = useState<HydraOverviewPayload | null>(null);
   const [viewMode, setViewMode] = useState<'explorer' | 'visualizer'>('explorer');
+  const [newFolderPath, setNewFolderPath] = useState('');
   const [vaultAccounts, setVaultAccounts] = useState<Array<{
     accountId: string;
     vaultProvider: string;
@@ -514,6 +515,32 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       await fetchOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove shard.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCreateFolder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const logicalPath = newFolderPath.trim().replace(/^\\/+|\\/+$/g, '');
+    if (!logicalPath) return;
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const resp = await fetch('/api/hydra/folders', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ logicalPath, sensitivity: 'standard' }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || `Folder creation failed (HTTP ${resp.status}).`);
+      setNewFolderPath('');
+      setActionMessage(`Folder ${data.folder.logicalPath} created.`);
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Folder creation failed.');
     } finally {
       setActionBusy(false);
     }
@@ -951,6 +978,35 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
           </div>
         ),
       };
+    });
+    items.unshift({
+      id: 'hydra-create-folder',
+      title: 'New Folder',
+      shortLabel: 'New Folder',
+      subtitle: 'Create a logical Hydra folder',
+      description: 'Create a folder namespace. Hydra will resolve its physical storage placement independently.',
+      icon: <Plus className="w-5 h-5" aria-hidden="true" />,
+      overlayWidthClass: 'w-[min(420px,calc(100vw-32px))]',
+      overlayContent: (
+        <form onSubmit={handleCreateFolder} className="flex flex-col gap-3 text-xs font-mono">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-white/65">Folder path</span>
+            <input
+              autoFocus
+              value={newFolderPath}
+              onChange={(event) => setNewFolderPath(event.target.value)}
+              placeholder="Projects/ATAX/Source"
+              maxLength={512}
+              required
+              className="w-full rounded-xs border border-white/15 bg-white/[0.06] px-3 py-2 text-white outline-none focus:border-[var(--atax-theme-accent)]"
+            />
+          </label>
+          <p className="text-[10px] text-white/45">Use a path to create nested folders. No provider or shard is selected here.</p>
+          <button type="submit" disabled={actionBusy || !newFolderPath.trim()} className="self-start rounded-xs bg-[var(--atax-theme-accent)] px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[#140D0B] disabled:opacity-50">
+            {actionBusy ? 'Creating…' : 'Create Folder'}
+          </button>
+        </form>
+      ),
     });
     return [{
       id: 'hydra-folder-explorer',
