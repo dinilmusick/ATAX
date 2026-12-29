@@ -25,6 +25,9 @@ import {
   type HydraAssetSearchHit,
   type HydraCategory,
   HydraLayoutRole,
+  type HydraCatalogueAccountOption,
+  type HydraCatalogueBindingRecord,
+  type HydraCatalogueConnectionStatus,
   HydraShardRecord,
   HydraSyncScheduleMode,
 } from '../../../../shared/elements/hydra/contract.mjs';
@@ -263,6 +266,15 @@ interface HydraOverviewPayload {
   intraDriveSummary?: HydraIntraDriveSummaryData;
   schedulerState?: HydraSchedulerStateData | null;
   twoPlaneHealth?: HydraTwoPlaneHealthData;
+  catalogueBinding?: HydraCatalogueBindingRecord | null;
+  eligibleCatalogueAccounts?: HydraCatalogueAccountOption[];
+  catalogueStatus?: {
+    state: HydraCatalogueConnectionStatus;
+    routingActive: boolean;
+    parityVerified: boolean;
+    source: 'external_catalogue' | 'control_plane';
+    lastVerifiedAt: string | null;
+  };
 }
 
 interface HydraViewProps {
@@ -344,6 +356,10 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
   const [formTargetNamespace, setFormTargetNamespace] = useState<string>('');
   const [formBasePath, setFormBasePath] = useState<string>('');
   const [formQuotaGb, setFormQuotaGb] = useState<string>('');
+  const [catalogueProvider, setCatalogueProvider] = useState<'supabase_db' | 'neon'>('supabase_db');
+  const [catalogueAccountAlias, setCatalogueAccountAlias] = useState<string>('');
+  const [catalogueDatabaseRef, setCatalogueDatabaseRef] = useState<string>('');
+  const [catalogueBootstrapAuthorized, setCatalogueBootstrapAuthorized] = useState<boolean>(false);
 
   const fetchOverview = useCallback(async () => {
     setLoading(true);
@@ -541,6 +557,197 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       await fetchOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Folder creation failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const catalogueAccountOptions = useMemo<HydraCatalogueAccountOption[]>(() => {
+    const merged: HydraCatalogueAccountOption[] = [...(overview?.eligibleCatalogueAccounts || [])];
+    const seen = new Set(merged.map((a) => `${a.provider}:${a.accountAlias.toLowerCase()}`));
+    for (const acct of vaultAccounts) {
+      for (const hp of acct.hydraProviders || []) {
+        if (hp.provider !== 'supabase_db' && hp.provider !== 'neon') continue;
+        const key = `${hp.provider}:${acct.accountAlias.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push({
+          provider: hp.provider as 'supabase_db' | 'neon',
+          vaultProvider: hp.provider === 'neon' ? 'neon' : 'supabase',
+          accountAlias: acct.accountAlias,
+          providerAccountId: acct.accountId || null,
+          label: acct.label || `${hp.label} (${acct.accountAlias})`,
+          boundToDriveId: null,
+          availableForBinding: String(acct.status || 'active').toLowerCase() === 'active',
+        });
+      }
+    }
+    return merged;
+  }, [overview?.eligibleCatalogueAccounts, vaultAccounts]);
+
+  const handleBindCatalogue = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!catalogueAccountAlias.trim()) return;
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const matched = catalogueAccountOptions.find(
+        (a) => a.provider === catalogueProvider && a.accountAlias === catalogueAccountAlias.trim()
+      );
+      const resp = await fetch('/api/hydra/catalogue/bind', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: catalogueProvider,
+          accountAlias: catalogueAccountAlias.trim(),
+          providerAccountId: matched?.providerAccountId ?? null,
+          externalDatabaseRef: catalogueDatabaseRef.trim() || null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Catalogue account binding failed (HTTP ${resp.status}).`);
+      }
+      setCatalogueBootstrapAuthorized(false);
+      setActionMessage(`Bound ${catalogueProvider === 'neon' ? 'Neon' : 'Supabase'} account "${catalogueAccountAlias.trim()}" (status: ${data.binding?.connectionStatus || 'awaiting_database'}).`);
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalogue binding failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleBootstrapCatalogue = async () => {
+    if (!catalogueBootstrapAuthorized) {
+      setError('Check the explicit authorization box before bootstrapping an external catalogue database.');
+      return;
+    }
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const ref = (catalogueDatabaseRef.trim() || overview?.catalogueBinding?.externalDatabaseRef || '').trim();
+      const resp = await fetch('/api/hydra/catalogue/bootstrap', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorized: true,
+          externalDatabaseRef: ref || undefined,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Catalogue bootstrap failed (HTTP ${resp.status}).`);
+      }
+      setCatalogueBootstrapAuthorized(false);
+      setActionMessage(`External catalogue bootstrapped and verified (schema v${data.bootstrap?.schemaVersion ?? 1}).`);
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalogue bootstrap failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleVerifyCatalogue = async () => {
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const resp = await fetch('/api/hydra/catalogue/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Catalogue verification failed (HTTP ${resp.status}).`);
+      }
+      if (data.verification?.verified) {
+        setActionMessage(`Catalogue verified (${data.verification.counts?.folders ?? 0} folders, ${data.verification.counts?.assets ?? 0} assets).`);
+      } else {
+        setError(data.verification?.detail || 'Catalogue verification reported degraded state.');
+      }
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalogue verification failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleMigrateCatalogue = async () => {
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const resp = await fetch('/api/hydra/catalogue/migrate', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activateRouting: true }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Catalogue migration failed (HTTP ${resp.status}).`);
+      }
+      setActionMessage(`Migrated ${data.migration?.catalogueCounts?.folders ?? 0} folder(s) and ${data.migration?.catalogueCounts?.assets ?? 0} asset(s) (parity ${data.migration?.parityVerified ? 'verified' : 'warning'}).`);
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalogue migration failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRecoverCatalogue = async (mode: 'replay_to_catalogue' | 'fallback_control_plane') => {
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const resp = await fetch('/api/hydra/catalogue/recover', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, authorized: catalogueBootstrapAuthorized }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Catalogue recovery failed (HTTP ${resp.status}).`);
+      }
+      setActionMessage(data.recovery?.detail || 'Catalogue recovery completed.');
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalogue recovery failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDisableCatalogue = async () => {
+    setActionBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const resp = await fetch('/api/hydra/catalogue/disable', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Disabled by operator in Hydrive Visualizer' }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Disable catalogue failed (HTTP ${resp.status}).`);
+      }
+      setActionMessage('Catalogue binding disabled (reference preserved for recovery or re-binding).');
+      await fetchOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Disable catalogue failed.');
     } finally {
       setActionBusy(false);
     }
@@ -869,6 +1076,19 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
             </>
           )}
           <span className="text-white/35">·</span>
+          <span
+            data-testid="hydra-catalogue-status-badge"
+            className={
+              (overview.catalogueStatus?.state || 'awaiting_account') === 'connected'
+                ? 'text-emerald-300'
+                : (overview.catalogueStatus?.state || 'awaiting_account') === 'degraded'
+                  ? 'text-rose-300'
+                  : 'text-amber-300'
+            }
+          >
+            Catalogue: {(overview.catalogueStatus?.state || 'awaiting_account').replace(/_/g, ' ')}
+          </span>
+          <span className="text-white/35">·</span>
           <span className="text-white/55">Sync: {formatTimestamp(overview.drive.lastSyncAt)}</span>
         </BaseTransparentWidget>
       )}
@@ -1074,6 +1294,205 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
         ),
       });
     }
+
+    const catalogueBinding = overview.catalogueBinding ?? null;
+    const catalogueStatus = overview.catalogueStatus?.state || catalogueBinding?.connectionStatus || 'awaiting_account';
+    const routingActive = Boolean(overview.catalogueStatus?.routingActive ?? catalogueBinding?.metadata?.catalogueRoutingActive);
+    const lastCatalogueError = typeof catalogueBinding?.metadata?.lastError === 'string'
+      ? catalogueBinding.metadata.lastError
+      : null;
+    layoutItems.push({
+      id: 'hydra-catalogue-database',
+      title: 'Catalogue Database',
+      shortLabel: 'Catalogue DB',
+      subtitle: catalogueBinding
+        ? `${catalogueBinding.provider === 'neon' ? 'Neon' : 'Supabase'} · ${catalogueBinding.accountAlias}`
+        : 'Per-Hydrive external catalogue (unbound)',
+      description: catalogueBinding
+        ? `Ref: ${catalogueBinding.externalDatabaseRef || 'Awaiting database ref'} · Routing ${routingActive ? 'external' : 'control-plane'}`
+        : 'Select a Supabase or Neon Vault account to bind this Hydrive to its own independent catalogue database.',
+      statusLabel: catalogueStatus.replace(/_/g, ' '),
+      meta: catalogueBinding?.lastVerifiedAt
+        ? `Verified ${formatTimestamp(catalogueBinding.lastVerifiedAt)}`
+        : 'Not bootstrapped',
+      icon: <Database className="w-5 h-5" aria-hidden="true" />,
+      ariaLabel: 'Hydrive catalogue database infrastructure binding',
+      dataAttributes: { 'data-testid': 'hydra-tile-catalogue-db' },
+      overlayWidthClass: 'w-[min(560px,calc(100vw-32px))]',
+      overlaySubtitle: `Status: ${catalogueStatus.replace(/_/g, ' ')} · Infrastructure metadata (not a content folder)`,
+      overlayContent: (
+        <div data-testid="hydra-catalogue-panel" className="flex flex-col gap-3 text-xs font-mono">
+          <div className="grid grid-cols-2 gap-2 border-b border-white/[0.1] pb-3 text-[11px]">
+            <div>
+              <div className="text-[10px] uppercase text-white/45">Status</div>
+              <div className={catalogueStatus === 'connected' ? 'text-emerald-300 font-semibold' : catalogueStatus === 'degraded' ? 'text-rose-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                {catalogueStatus.replace(/_/g, ' ')}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-white/45">Provider / Account</div>
+              <div className="text-white/90">{catalogueBinding ? `${catalogueBinding.provider} · ${catalogueBinding.accountAlias}` : 'None bound'}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-white/45">External Database Ref</div>
+              <div className="text-white/85 break-all">{catalogueBinding?.externalDatabaseRef || 'Awaiting database ref'}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-white/45">Metadata Routing</div>
+              <div className="text-white/85">{routingActive ? 'External catalogue active' : 'Control-plane fallback'}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-white/45">Schema Version</div>
+              <div className="text-white/85">{catalogueBinding?.schemaVersion ? `v${catalogueBinding.schemaVersion}` : 'Not bootstrapped'}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-white/45">Last Verified</div>
+              <div className="text-white/85">{formatTimestamp(catalogueBinding?.lastVerifiedAt)}</div>
+            </div>
+            {lastCatalogueError && (
+              <div className="col-span-2 text-rose-300 text-[11px] bg-rose-500/10 border border-rose-500/25 px-2 py-1.5 rounded-xs">
+                {lastCatalogueError}
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleBindCatalogue} className="flex flex-col gap-2 border-b border-white/[0.1] pb-3">
+            <div className="text-[10px] uppercase tracking-wider text-white/60">1. Bind Vault Database Account</div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[11px]">
+                <span className="text-white/55">Provider</span>
+                <select
+                  aria-label="Catalogue Provider"
+                  value={catalogueProvider}
+                  onChange={(e) => {
+                    const next = e.target.value as 'supabase_db' | 'neon';
+                    setCatalogueProvider(next);
+                  }}
+                  className="px-2 py-1.5 bg-white/[0.06] border border-white/[0.14] text-white rounded-xs"
+                >
+                  <option value="supabase_db">Supabase Postgres</option>
+                  <option value="neon">Neon Postgres</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-[11px]">
+                <span className="text-white/55">Vault Account Alias</span>
+                <input
+                  type="text"
+                  list="hydra-catalogue-account-list"
+                  required
+                  value={catalogueAccountAlias}
+                  onChange={(e) => setCatalogueAccountAlias(e.target.value)}
+                  placeholder="Select or enter alias"
+                  className="px-2 py-1.5 bg-white/[0.06] border border-white/[0.14] text-white rounded-xs"
+                />
+                <datalist id="hydra-catalogue-account-list">
+                  {catalogueAccountOptions
+                    .filter((a) => a.provider === catalogueProvider)
+                    .map((a) => (
+                      <option key={`${a.provider}-${a.accountAlias}`} value={a.accountAlias}>
+                        {a.label}
+                      </option>
+                    ))}
+                </datalist>
+              </label>
+            </div>
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-white/55">
+                {catalogueProvider === 'neon'
+                  ? 'External Database Ref (Neon projectId or projectId/branchId/dbName)'
+                  : 'External Database Ref (Supabase projectRef)'}
+              </span>
+              <input
+                type="text"
+                value={catalogueDatabaseRef}
+                onChange={(e) => setCatalogueDatabaseRef(e.target.value)}
+                placeholder={catalogueProvider === 'neon' ? 'ep-hydrive-01/br-main/neondb' : 'abcdefghijklmnopqrst'}
+                className="px-2 py-1.5 bg-white/[0.06] border border-white/[0.14] text-white rounded-xs"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[10px] text-white/45">No credentials are stored; Vault resolves tokens at runtime.</span>
+              <button
+                type="submit"
+                disabled={actionBusy || !catalogueAccountAlias.trim()}
+                className="px-3 py-1.5 text-[10px] uppercase tracking-wider bg-[var(--atax-theme-accent)] text-[#140D0B] font-semibold rounded-xs cursor-pointer disabled:opacity-50"
+              >
+                Bind Account
+              </button>
+            </div>
+          </form>
+
+          <div className="flex flex-col gap-2 border-b border-white/[0.1] pb-3">
+            <div className="text-[10px] uppercase tracking-wider text-white/60">2. Explicit Bootstrap & Verification</div>
+            <label className="flex items-start gap-2 text-[11px] text-white/75 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catalogueBootstrapAuthorized}
+                onChange={(e) => setCatalogueBootstrapAuthorized(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>I explicitly authorize bootstrapping and verifying the per-Hydrive catalogue schema in the bound external database.</span>
+            </label>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                disabled={actionBusy || !catalogueBinding || !catalogueBootstrapAuthorized}
+                onClick={() => void handleBootstrapCatalogue()}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-emerald-400/50 text-emerald-200 bg-emerald-500/15 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Bootstrap & Verify
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy || !catalogueBinding?.externalDatabaseRef}
+                onClick={() => void handleVerifyCatalogue()}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-white/25 text-white/85 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Verify Connection
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy || catalogueStatus !== 'connected'}
+                onClick={() => void handleMigrateCatalogue()}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-sky-400/50 text-sky-200 bg-sky-500/15 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Migrate Metadata
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <div className="text-[10px] uppercase tracking-wider text-white/60">3. Recovery & Isolation Controls</div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={actionBusy || !catalogueBinding}
+                onClick={() => void handleRecoverCatalogue('replay_to_catalogue')}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-amber-400/40 text-amber-200 bg-amber-500/10 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Replay from Control Plane
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy || !catalogueBinding}
+                onClick={() => void handleRecoverCatalogue('fallback_control_plane')}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-white/20 text-white/75 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Fallback to Control Plane
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy || !catalogueBinding || catalogueStatus === 'disabled'}
+                onClick={() => void handleDisableCatalogue()}
+                className="px-2.5 py-1.5 text-[10px] uppercase tracking-wider border border-rose-400/40 text-rose-200 bg-rose-500/10 rounded-xs cursor-pointer disabled:opacity-40"
+              >
+                Disable Binding
+              </button>
+            </div>
+          </div>
+        </div>
+      ),
+    });
 
     const laneItems: ConstellationMenuItem[] = (overview.laneTiles || []).map((lane) => ({
       id: `hydra-lane-${lane.laneId}`,
