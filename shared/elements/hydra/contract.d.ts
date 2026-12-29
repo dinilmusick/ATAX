@@ -503,3 +503,130 @@ export declare const HYDRA_ROUTING_ENGINE: 'gravity';
 export declare const HYDRA_ROUTING_PROFILE_ID: 'hydra_storage_v1';
 
 export * from './multi-lane-contract.d.ts';
+
+export type HydraCatalogueProvider = 'supabase_db' | 'neon';
+export type HydraCatalogueConnectionStatus =
+  | 'awaiting_account'
+  | 'awaiting_database'
+  | 'connected'
+  | 'degraded'
+  | 'disabled';
+
+export interface HydraCatalogueBindingRecord {
+  bindingId: string;
+  driveId: string;
+  ownerSubject: string;
+  provider: HydraCatalogueProvider;
+  accountAlias: string;
+  providerAccountId: string | null;
+  externalDatabaseRef: string | null;
+  schemaVersion: number;
+  connectionStatus: HydraCatalogueConnectionStatus;
+  lastVerifiedAt: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HydraCatalogueAccountOption {
+  provider: HydraCatalogueProvider;
+  vaultProvider: 'supabase' | 'neon';
+  accountAlias: string;
+  providerAccountId: string | null;
+  label: string;
+  boundToDriveId: string | null;
+  availableForBinding: boolean;
+}
+
+export interface HydraCatalogueTableCounts {
+  folders: number;
+  assets: number;
+  placements: number;
+  replicas: number;
+  policies: number;
+  integrityChecks: number;
+}
+
+export interface HydraCatalogueBootstrapResult {
+  bootstrapped: boolean;
+  driveId: string;
+  provider: HydraCatalogueProvider;
+  accountAlias: string;
+  externalDatabaseRef: string;
+  schemaVersion: number;
+  tablesEnsured: string[];
+  alreadyInitialized: boolean;
+  verified: boolean;
+  verifiedAt: string;
+}
+
+export interface HydraCatalogueVerifyResult {
+  verified: boolean;
+  driveId: string;
+  provider: HydraCatalogueProvider;
+  accountAlias: string;
+  externalDatabaseRef: string;
+  schemaVersion: number | null;
+  driveIdMatches: boolean;
+  ownerMatches: boolean;
+  missingTables: string[];
+  counts: HydraCatalogueTableCounts;
+  verifiedAt: string;
+  errorCode?: string | null;
+  detail?: string | null;
+}
+
+export interface HydraCatalogueMigrationResult {
+  migrated: boolean;
+  driveId: string;
+  bindingId: string;
+  provider: HydraCatalogueProvider;
+  accountAlias: string;
+  externalDatabaseRef: string;
+  controlPlaneCounts: HydraCatalogueTableCounts;
+  catalogueCounts: HydraCatalogueTableCounts;
+  parityVerified: boolean;
+  routingActivated: boolean;
+  migratedAt: string;
+}
+
+export interface HydraCatalogueRecoveryResult {
+  recovered: boolean;
+  mode: 'replay_to_catalogue' | 'fallback_control_plane';
+  driveId: string;
+  connectionStatus: HydraCatalogueConnectionStatus;
+  replayedCounts?: HydraCatalogueTableCounts;
+  parityVerified?: boolean;
+  detail: string;
+  recoveredAt: string;
+}
+
+export interface HydraCatalogueIntegrityCheckRecord {
+  checkId: string;
+  driveId: string;
+  checkType: 'bootstrap' | 'verify' | 'migration' | 'recovery' | 'periodic';
+  status: 'passed' | 'degraded' | 'failed';
+  detail: string;
+  counts: HydraCatalogueTableCounts;
+  checkedAt: string;
+}
+
+export declare const HYDRA_CATALOGUE_PROVIDERS: readonly HydraCatalogueProvider[];
+export declare const HYDRA_CATALOGUE_CONNECTION_STATUSES: readonly HydraCatalogueConnectionStatus[];
+export declare const HYDRA_CATALOGUE_SCHEMA_VERSION: number;
+export declare const HYDRA_CATALOGUE_REQUIRED_TABLES: readonly string[];
+export declare function normalizeHydraCatalogueProvider(rawProvider: unknown): HydraCatalogueProvider | '';
+export declare function buildHydraCatalogueTargetKey(
+  provider: unknown,
+  accountAlias: unknown,
+  externalDatabaseRef: unknown
+): string | null;
+export declare function validateHydraCatalogueBindingInput(input: unknown): {
+  valid: boolean;
+  errors: string[];
+  normalized?: {
+    provider: HydraCatalogueProvider;
+    accountAlias: string;
+    externalDatabaseRef: string | null;
+  } | null;
+};
