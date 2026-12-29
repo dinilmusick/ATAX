@@ -165,6 +165,7 @@ export function mapEndpointToRemoteOp(node) {
   if (ep === 'atax_remote_mcp_discover' || ep === 'atax_compute_remote_local_mcp_discover') return 'mcp.discover';
   if (ep === 'atax_remote_mcp_call' || ep === 'atax_compute_remote_local_mcp_call') return 'mcp.call';
   if (ep === 'atax_compute_remote_job_submit' || ep === 'atax_compute_local_job_submit') return 'command';
+  if (ep === 'atax_compute_remote_native_app_launch') return 'native_app.launch';
   if (ep === 'atax_compute_remote_android_apps_list') return 'android.list_apps';
   if (ep === 'atax_compute_remote_android_app_launch') return 'android.launch_app';
   if (ep === 'atax_compute_remote_android_open_url') return 'android.open_url';
