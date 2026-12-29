@@ -1157,3 +1157,491 @@ export class NeonCatalogueAdapter extends SqlHydraCatalogueAdapter {
     return [];
   }
 }
+
+// ── Deterministic In-Memory External Catalogue Cluster (Tests & Local Dev) ──
+
+export interface InMemoryCatalogueFaultConfig {
+  offline?: boolean;
+  failRead?: boolean;
+  failWrite?: boolean;
+  authError?: boolean;
+  missingTables?: string[];
+  corruptDriveId?: string;
+  corruptOwnerSubject?: string;
+}
+
+interface InMemoryCatalogueDatabase {
+  meta: {
+    driveId: string;
+    ownerSubject: string;
+    schemaVersion: number;
+    bootstrappedAt: string;
+  } | null;
+  tables: Set<string>;
+  folders: Map<string, HydraCatalogueFolderRow>;
+  assets: Map<string, HydraCatalogueAssetRow>;
+  placements: Map<string, HydraCataloguePlacementRow>;
+  replicas: Map<string, HydraCatalogueReplicaRow>;
+  policies: Map<string, HydraCataloguePolicyRow>;
+  integrityChecks: Map<string, HydraCatalogueIntegrityCheckRecord>;
+}
+
+export class InMemoryHydraCatalogueCluster {
+  private readonly databases = new Map<string, InMemoryCatalogueDatabase>();
+  private readonly faults = new Map<string, InMemoryCatalogueFaultConfig>();
+  readonly operationLog: Array<{ op: string; targetKey: string; driveId?: string; at: string }> = [];
+
+  keyFor(target: HydraCatalogueTarget): string {
+    const k = buildHydraCatalogueTargetKey(target.provider, target.accountAlias, target.externalDatabaseRef);
+    if (!k) {
+      throw new HydraAdapterError('Invalid external catalogue target.', 'INVALID_DATABASE_REF', {
+        retryable: false,
+        statusCode: 400,
+      });
+    }
+    return k;
+  }
+
+  setFault(target: HydraCatalogueTarget, fault: InMemoryCatalogueFaultConfig | null): void {
+    const k = this.keyFor(target);
+    if (!fault) this.faults.delete(k);
+    else this.faults.set(k, fault);
+  }
+
+  getFault(target: HydraCatalogueTarget): InMemoryCatalogueFaultConfig {
+    return this.faults.get(this.keyFor(target)) || {};
+  }
+
+  getOrCreateDb(target: HydraCatalogueTarget): InMemoryCatalogueDatabase {
+    const k = this.keyFor(target);
+    let db = this.databases.get(k);
+    if (!db) {
+      db = {
+        meta: null,
+        tables: new Set<string>(),
+        folders: new Map(),
+        assets: new Map(),
+        placements: new Map(),
+        replicas: new Map(),
+        policies: new Map(),
+        integrityChecks: new Map(),
+      };
+      this.databases.set(k, db);
+    }
+    return db;
+  }
+
+  getDb(target: HydraCatalogueTarget): InMemoryCatalogueDatabase | null {
+    return this.databases.get(this.keyFor(target)) || null;
+  }
+
+  recordOp(op: string, target: HydraCatalogueTarget, driveId?: string): void {
+    this.operationLog.push({ op, targetKey: this.keyFor(target), driveId, at: new Date().toISOString() });
+  }
+}
+
+export class InMemoryHydraCatalogueAdapter implements HydraCatalogueAdapter {
+  readonly provider: HydraCatalogueProvider;
+  readonly cluster: InMemoryHydraCatalogueCluster;
+
+  constructor(provider: HydraCatalogueProvider, cluster: InMemoryHydraCatalogueCluster = new InMemoryHydraCatalogueCluster()) {
+    this.provider = provider;
+    this.cluster = cluster;
+  }
+
+  private assertAvailable(target: HydraCatalogueTarget, mode: 'read' | 'write'): void {
+    const fault = this.cluster.getFault(target);
+    if (fault.authError) {
+      throw new HydraAdapterError(
+        `Authentication rejected for ${this.provider} account "${target.accountAlias}".`,
+        'CREDENTIAL_UNAUTHORIZED',
+        { retryable: false, statusCode: 401 }
+      );
+    }
+    if (fault.offline) {
+      throw new HydraAdapterError(
+        `External ${this.provider} catalogue "${target.externalDatabaseRef}" is unreachable.`,
+        'PROVIDER_OUTAGE',
+        { retryable: true, statusCode: 503 }
+      );
+    }
+    if (mode === 'read' && fault.failRead) {
+      throw new HydraAdapterError(
+        `Read failed on external ${this.provider} catalogue "${target.externalDatabaseRef}".`,
+        'CATALOGUE_READ_FAILED',
+        { retryable: true, statusCode: 502 }
+      );
+    }
+    if (mode === 'write' && fault.failWrite) {
+      throw new HydraAdapterError(
+        `Write failed on external ${this.provider} catalogue "${target.externalDatabaseRef}".`,
+        'CATALOGUE_WRITE_FAILED',
+        { retryable: true, statusCode: 502 }
+      );
+    }
+  }
+
+  async bootstrapSchema(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    ownerSubject: string,
+    options: { schemaVersion?: number } = {}
+  ): Promise<HydraCatalogueBootstrapResult> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('bootstrapSchema', target, driveId);
+    const db = this.cluster.getOrCreateDb(target);
+    const schemaVersion = options.schemaVersion ?? HYDRA_CATALOGUE_SCHEMA_VERSION;
+    const alreadyInitialized = Boolean(db.meta);
+
+    if (db.meta && (db.meta.driveId !== driveId || db.meta.ownerSubject !== ownerSubject)) {
+      throw new HydraAdapterError(
+        `External catalogue "${target.externalDatabaseRef}" is already bound to Hydrive "${db.meta.driveId}".`,
+        'FOREIGN_DRIVE_CATALOGUE',
+        { retryable: false, statusCode: 409 }
+      );
+    }
+
+    for (const table of HYDRA_CATALOGUE_REQUIRED_TABLES) {
+      db.tables.add(table);
+    }
+    if (!db.meta) {
+      db.meta = {
+        driveId,
+        ownerSubject,
+        schemaVersion,
+        bootstrappedAt: new Date().toISOString(),
+      };
+    }
+
+    const verification = await this.verifyCatalogue(target, driveId, ownerSubject);
+    if (!verification.verified) {
+      throw new HydraAdapterError(
+        verification.detail || 'Catalogue bootstrap verification failed.',
+        verification.errorCode || 'CATALOGUE_VERIFICATION_FAILED',
+        { retryable: false, statusCode: 502 }
+      );
+    }
+
+    return {
+      bootstrapped: true,
+      driveId,
+      provider: this.provider,
+      accountAlias: target.accountAlias,
+      externalDatabaseRef: target.externalDatabaseRef,
+      schemaVersion: db.meta.schemaVersion,
+      tablesEnsured: [...HYDRA_CATALOGUE_REQUIRED_TABLES],
+      alreadyInitialized,
+      verified: true,
+      verifiedAt: verification.verifiedAt,
+    };
+  }
+
+  async verifyCatalogue(
+    target: HydraCatalogueTarget,
+    expectedDriveId: string,
+    expectedOwnerSubject: string
+  ): Promise<HydraCatalogueVerifyResult> {
+    this.assertAvailable(target, 'read');
+    this.cluster.recordOp('verifyCatalogue', target, expectedDriveId);
+    const now = new Date().toISOString();
+    const db = this.cluster.getDb(target);
+    const fault = this.cluster.getFault(target);
+
+    const missingTables = HYDRA_CATALOGUE_REQUIRED_TABLES.filter(
+      (t) => !db?.tables.has(t) || fault.missingTables?.includes(t)
+    );
+    if (!db || missingTables.length > 0) {
+      return {
+        verified: false,
+        driveId: expectedDriveId,
+        provider: this.provider,
+        accountAlias: target.accountAlias,
+        externalDatabaseRef: target.externalDatabaseRef,
+        schemaVersion: null,
+        driveIdMatches: false,
+        ownerMatches: false,
+        missingTables,
+        counts: emptyCounts(),
+        verifiedAt: now,
+        errorCode: 'MISSING_CATALOGUE_TABLES',
+        detail: `Catalogue is missing required table(s): ${missingTables.join(', ')}.`,
+      };
+    }
+    if (!db.meta) {
+      return {
+        verified: false,
+        driveId: expectedDriveId,
+        provider: this.provider,
+        accountAlias: target.accountAlias,
+        externalDatabaseRef: target.externalDatabaseRef,
+        schemaVersion: null,
+        driveIdMatches: false,
+        ownerMatches: false,
+        missingTables: [],
+        counts: emptyCounts(),
+        verifiedAt: now,
+        errorCode: 'MISSING_CATALOGUE_META',
+        detail: 'Catalogue meta record missing.',
+      };
+    }
+
+    const stampedDriveId = fault.corruptDriveId || db.meta.driveId;
+    const stampedOwner = fault.corruptOwnerSubject || db.meta.ownerSubject;
+    const driveIdMatches = stampedDriveId === expectedDriveId;
+    const ownerMatches = stampedOwner === expectedOwnerSubject;
+    if (!driveIdMatches || !ownerMatches) {
+      return {
+        verified: false,
+        driveId: expectedDriveId,
+        provider: this.provider,
+        accountAlias: target.accountAlias,
+        externalDatabaseRef: target.externalDatabaseRef,
+        schemaVersion: db.meta.schemaVersion,
+        driveIdMatches,
+        ownerMatches,
+        missingTables: [],
+        counts: emptyCounts(),
+        verifiedAt: now,
+        errorCode: 'FOREIGN_DRIVE_CATALOGUE',
+        detail: 'External database is stamped for a different Hydrive or owner.',
+      };
+    }
+
+    const counts = await this.getTableCounts(target, expectedDriveId);
+    return {
+      verified: true,
+      driveId: expectedDriveId,
+      provider: this.provider,
+      accountAlias: target.accountAlias,
+      externalDatabaseRef: target.externalDatabaseRef,
+      schemaVersion: db.meta.schemaVersion,
+      driveIdMatches: true,
+      ownerMatches: true,
+      missingTables: [],
+      counts,
+      verifiedAt: now,
+      errorCode: null,
+      detail: 'Catalogue schema, ownership stamp, and read connectivity verified.',
+    };
+  }
+
+  private requireBootstrappedDb(target: HydraCatalogueTarget, driveId: string): InMemoryCatalogueDatabase {
+    const db = this.cluster.getDb(target);
+    if (!db || !db.meta) {
+      throw new HydraAdapterError(
+        `External catalogue "${target.externalDatabaseRef}" is not bootstrapped.`,
+        'CATALOGUE_NOT_BOOTSTRAPPED',
+        { retryable: false, statusCode: 409 }
+      );
+    }
+    if (db.meta.driveId !== driveId) {
+      throw new HydraAdapterError(
+        `External catalogue "${target.externalDatabaseRef}" belongs to a different Hydrive.`,
+        'FOREIGN_DRIVE_CATALOGUE',
+        { retryable: false, statusCode: 409 }
+      );
+    }
+    return db;
+  }
+
+  async listFolders(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueFolderRow[]> {
+    this.assertAvailable(target, 'read');
+    this.cluster.recordOp('listFolders', target, driveId);
+    const db = this.requireBootstrappedDb(target, driveId);
+    return [...db.folders.values()]
+      .filter((f) => f.driveId === driveId)
+      .sort((a, b) => a.logicalPath.localeCompare(b.logicalPath))
+      .map((f) => ({ ...f, backendNamespaceMap: { ...f.backendNamespaceMap } }));
+  }
+
+  async upsertFolder(target: HydraCatalogueTarget, folder: HydraCatalogueFolderRow): Promise<HydraCatalogueFolderRow> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('upsertFolder', target, folder.driveId);
+    const db = this.requireBootstrappedDb(target, folder.driveId);
+    const key = `${folder.driveId}::${folder.logicalPath}`;
+    const existing = db.folders.get(key);
+    const saved: HydraCatalogueFolderRow = {
+      ...folder,
+      folderId: existing?.folderId || folder.folderId,
+      createdAt: existing?.createdAt || folder.createdAt,
+      backendNamespaceMap: { ...folder.backendNamespaceMap },
+    };
+    db.folders.set(key, saved);
+    return { ...saved };
+  }
+
+  async listAssets(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueAssetRow[]> {
+    this.assertAvailable(target, 'read');
+    this.cluster.recordOp('listAssets', target, driveId);
+    const db = this.requireBootstrappedDb(target, driveId);
+    return [...db.assets.values()]
+      .filter((a) => a.driveId === driveId)
+      .sort((a, b) => a.logicalPath.localeCompare(b.logicalPath))
+      .map((a) => ({ ...a, metadata: { ...a.metadata } }));
+  }
+
+  async getAsset(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    assetId: string
+  ): Promise<HydraCatalogueAssetRow | null> {
+    this.assertAvailable(target, 'read');
+    const db = this.requireBootstrappedDb(target, driveId);
+    const found = db.assets.get(assetId);
+    if (!found || found.driveId !== driveId) return null;
+    return { ...found, metadata: { ...found.metadata } };
+  }
+
+  async getAssetByPath(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    logicalPath: string
+  ): Promise<HydraCatalogueAssetRow | null> {
+    this.assertAvailable(target, 'read');
+    const db = this.requireBootstrappedDb(target, driveId);
+    for (const a of db.assets.values()) {
+      if (a.driveId === driveId && a.logicalPath === logicalPath) {
+        return { ...a, metadata: { ...a.metadata } };
+      }
+    }
+    return null;
+  }
+
+  async upsertAsset(target: HydraCatalogueTarget, asset: HydraCatalogueAssetRow): Promise<HydraCatalogueAssetRow> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('upsertAsset', target, asset.driveId);
+    const db = this.requireBootstrappedDb(target, asset.driveId);
+    const saved: HydraCatalogueAssetRow = { ...asset, metadata: { ...asset.metadata } };
+    db.assets.set(asset.assetId, saved);
+    return { ...saved };
+  }
+
+  async upsertPlacements(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    placements: HydraCataloguePlacementRow[]
+  ): Promise<number> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('upsertPlacements', target, driveId);
+    const db = this.requireBootstrappedDb(target, driveId);
+    for (const p of placements) {
+      db.placements.set(p.placementId, { ...p, driveId });
+    }
+    return placements.length;
+  }
+
+  async upsertReplicas(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    replicas: HydraCatalogueReplicaRow[]
+  ): Promise<number> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('upsertReplicas', target, driveId);
+    const db = this.requireBootstrappedDb(target, driveId);
+    for (const r of replicas) {
+      db.replicas.set(r.replicaId, { ...r, driveId });
+    }
+    return replicas.length;
+  }
+
+  async upsertPolicies(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    policies: HydraCataloguePolicyRow[]
+  ): Promise<number> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('upsertPolicies', target, driveId);
+    const db = this.requireBootstrappedDb(target, driveId);
+    for (const p of policies) {
+      db.policies.set(p.policyId, { ...p, driveId, config: { ...p.config } });
+    }
+    return policies.length;
+  }
+
+  async recordIntegrityCheck(
+    target: HydraCatalogueTarget,
+    check: HydraCatalogueIntegrityCheckRecord
+  ): Promise<HydraCatalogueIntegrityCheckRecord> {
+    this.assertAvailable(target, 'write');
+    this.cluster.recordOp('recordIntegrityCheck', target, check.driveId);
+    const db = this.requireBootstrappedDb(target, check.driveId);
+    const saved = { ...check, counts: { ...check.counts } };
+    db.integrityChecks.set(check.checkId, saved);
+    return { ...saved };
+  }
+
+  async listIntegrityChecks(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    limit = 20
+  ): Promise<HydraCatalogueIntegrityCheckRecord[]> {
+    this.assertAvailable(target, 'read');
+    const db = this.requireBootstrappedDb(target, driveId);
+    return [...db.integrityChecks.values()]
+      .filter((c) => c.driveId === driveId)
+      .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))
+      .slice(0, limit)
+      .map((c) => ({ ...c, counts: { ...c.counts } }));
+  }
+
+  async getTableCounts(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueTableCounts> {
+    this.assertAvailable(target, 'read');
+    const db = this.requireBootstrappedDb(target, driveId);
+    return {
+      folders: [...db.folders.values()].filter((r) => r.driveId === driveId).length,
+      assets: [...db.assets.values()].filter((r) => r.driveId === driveId).length,
+      placements: [...db.placements.values()].filter((r) => r.driveId === driveId).length,
+      replicas: [...db.replicas.values()].filter((r) => r.driveId === driveId).length,
+      policies: [...db.policies.values()].filter((r) => r.driveId === driveId).length,
+      integrityChecks: [...db.integrityChecks.values()].filter((r) => r.driveId === driveId).length,
+    };
+  }
+}
+
+// ── Catalogue Adapter Registry ──────────────────────────────────────────────
+
+export interface HydraCatalogueAdapterRegistry {
+  supabase_db: HydraCatalogueAdapter;
+  neon: HydraCatalogueAdapter;
+  get(provider: HydraCatalogueProvider): HydraCatalogueAdapter;
+}
+
+export function createHydraCatalogueAdapterRegistry(
+  overrides: Partial<Record<HydraCatalogueProvider, HydraCatalogueAdapter>> = {},
+  sharedCluster?: InMemoryHydraCatalogueCluster
+): HydraCatalogueAdapterRegistry {
+  const cluster = sharedCluster || new InMemoryHydraCatalogueCluster();
+  const supabase_db = overrides.supabase_db || new InMemoryHydraCatalogueAdapter('supabase_db', cluster);
+  const neon = overrides.neon || new InMemoryHydraCatalogueAdapter('neon', cluster);
+  return {
+    supabase_db,
+    neon,
+    get(provider: HydraCatalogueProvider) {
+      return provider === 'neon' ? neon : supabase_db;
+    },
+  };
+}
+
+export function createProductionHydraCatalogueAdapterRegistry(options: {
+  env: Record<string, string | undefined>;
+  fetchImpl?: typeof fetch;
+  tokenResolver?: LiveGitTokenResolver;
+}): HydraCatalogueAdapterRegistry {
+  const supabase_db = new SupabaseCatalogueAdapter(
+    options.env,
+    options.fetchImpl || fetch,
+    options.tokenResolver || resolveVaultTokenFromEnv
+  );
+  const neon = new NeonCatalogueAdapter(
+    options.env,
+    options.fetchImpl || fetch,
+    options.tokenResolver || resolveVaultTokenFromEnv
+  );
+  return {
+    supabase_db,
+    neon,
+    get(provider: HydraCatalogueProvider) {
+      return provider === 'neon' ? neon : supabase_db;
+    },
+  };
+}
