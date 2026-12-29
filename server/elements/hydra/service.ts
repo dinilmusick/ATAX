@@ -50,8 +50,30 @@ import {
   type HydraMandatoryMirrorCompliance,
   type HydraSensitivity,
   type HydraShardRecord,
+  buildHydraCatalogueTargetKey,
+  HYDRA_CATALOGUE_SCHEMA_VERSION,
+  normalizeHydraCatalogueProvider,
+  validateHydraCatalogueBindingInput,
+  type HydraCatalogueAccountOption,
+  type HydraCatalogueBindingRecord,
+  type HydraCatalogueBootstrapResult,
+  type HydraCatalogueConnectionStatus,
+  type HydraCatalogueMigrationResult,
+  type HydraCatalogueProvider,
+  type HydraCatalogueRecoveryResult,
+  type HydraCatalogueTableCounts,
+  type HydraCatalogueVerifyResult,
   type HydraSyncScheduleMode,
 } from '../../../shared/elements/hydra/contract.mjs';
+import {
+  createHydraCatalogueAdapterRegistry,
+  createProductionHydraCatalogueAdapterRegistry,
+  type HydraCatalogueAdapterRegistry,
+  type HydraCataloguePlacementRow,
+  type HydraCataloguePolicyRow,
+  type HydraCatalogueReplicaRow,
+  type HydraCatalogueTarget,
+} from './catalogue-adapters.ts';
 import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 import {
   createHydraAdapterRegistry,
@@ -378,6 +400,15 @@ export interface HydraOverview {
   };
   schedulerState?: HydraSchedulerCheckpointRecord | null;
   twoPlaneHealth?: HydraTwoPlaneHealthSummary;
+  catalogueBinding?: HydraCatalogueBindingRecord | null;
+  eligibleCatalogueAccounts?: HydraCatalogueAccountOption[];
+  catalogueStatus?: {
+    state: HydraCatalogueConnectionStatus;
+    routingActive: boolean;
+    parityVerified: boolean;
+    lastVerifiedAt: string | null;
+    source: 'external_catalogue' | 'control_plane';
+  };
 }
 
 export class HydraServiceError extends Error {
@@ -422,6 +453,9 @@ export interface HydraPersistenceStore {
   listShardLinks?(driveId: string): Promise<HydraShardLinkRecord[]>;
   saveShardLink?(link: HydraShardLinkRecord): Promise<HydraShardLinkRecord>;
   deleteShardLink?(driveId: string, linkId: string): Promise<boolean>;
+  getCatalogueBinding?(driveId: string): Promise<HydraCatalogueBindingRecord | null>;
+  listCatalogueBindings?(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]>;
+  saveCatalogueBinding?(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord>;
 }
 
 function makeId(prefix: string): string {
@@ -440,6 +474,7 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
   private readonly tombstones = new Map<string, HydraTombstoneRecord>();
   private readonly syncRuns = new Map<string, HydraSyncRunRecord>();
   private readonly shardLinks = new Map<string, HydraShardLinkRecord>();
+  private readonly catalogueBindings = new Map<string, HydraCatalogueBindingRecord>();
 
   async getDriveByOwner(ownerSubject: string): Promise<HydraDriveRecord | null> {
     for (const d of this.drives.values()) {
@@ -579,6 +614,23 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
     const existing = this.shardLinks.get(linkId);
     if (!existing || existing.driveId !== driveId) return false;
     return this.shardLinks.delete(linkId);
+  }
+
+  async getCatalogueBinding(driveId: string): Promise<HydraCatalogueBindingRecord | null> {
+    const found = this.catalogueBindings.get(driveId);
+    return found ? { ...found, metadata: { ...found.metadata } } : null;
+  }
+
+  async listCatalogueBindings(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]> {
+    return [...this.catalogueBindings.values()]
+      .filter((b) => !ownerSubject || b.ownerSubject === ownerSubject)
+      .map((b) => ({ ...b, metadata: { ...b.metadata } }));
+  }
+
+  async saveCatalogueBinding(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord> {
+    const copy: HydraCatalogueBindingRecord = { ...binding, metadata: { ...binding.metadata } };
+    this.catalogueBindings.set(binding.driveId, copy);
+    return { ...copy, metadata: { ...copy.metadata } };
   }
 }
 
@@ -1008,6 +1060,44 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
     });
     return rows.length > 0;
   }
+
+  async getCatalogueBinding(driveId: string): Promise<HydraCatalogueBindingRecord | null> {
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&limit=1`,
+    });
+    return rows[0] ? mapCatalogueBindingRow(rows[0]) : null;
+  }
+
+  async listCatalogueBindings(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]> {
+    const query = ownerSubject
+      ? `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=created_at.asc`
+      : 'order=created_at.asc';
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', { query });
+    return rows.map(mapCatalogueBindingRow);
+  }
+
+  async saveCatalogueBinding(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        binding_id: binding.bindingId,
+        drive_id: binding.driveId,
+        owner_subject: binding.ownerSubject,
+        provider: binding.provider,
+        account_alias: binding.accountAlias,
+        provider_account_id: binding.providerAccountId,
+        external_database_ref: binding.externalDatabaseRef,
+        schema_version: binding.schemaVersion,
+        connection_status: binding.connectionStatus,
+        last_verified_at: binding.lastVerifiedAt,
+        metadata: binding.metadata,
+        created_at: binding.createdAt,
+        updated_at: binding.updatedAt,
+      },
+    });
+    return rows[0] ? mapCatalogueBindingRow(rows[0]) : binding;
+  }
 }
 
 function mapShardLinkRow(r: Record<string, any>): HydraShardLinkRecord {
@@ -1248,12 +1338,31 @@ function mapSyncRunRow(r: Record<string, any>): HydraSyncRunRecord {
   };
 }
 
+function mapCatalogueBindingRow(r: Record<string, any>): HydraCatalogueBindingRecord {
+  return {
+    bindingId: String(r.binding_id),
+    driveId: String(r.drive_id),
+    ownerSubject: String(r.owner_subject),
+    provider: String(r.provider) as HydraCatalogueProvider,
+    accountAlias: String(r.account_alias),
+    providerAccountId: r.provider_account_id ?? null,
+    externalDatabaseRef: r.external_database_ref ?? null,
+    schemaVersion: Number(r.schema_version ?? HYDRA_CATALOGUE_SCHEMA_VERSION),
+    connectionStatus: (r.connection_status || 'awaiting_account') as HydraCatalogueConnectionStatus,
+    lastVerifiedAt: r.last_verified_at ?? null,
+    metadata: r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {},
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
 export interface HydraServiceOptions {
   store?: HydraPersistenceStore;
   multiLaneStore?: HydraMultiLaneStore;
   inventoryStore?: HydraInventoryStore;
   inventoryEnumerator?: HydraAccountInventoryEnumerator;
   adapters?: HydraAdapterRegistry;
+  catalogueAdapters?: HydraCatalogueAdapterRegistry;
   remoteVolumeClient?: RemoteVolumeClient;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -1275,6 +1384,7 @@ export interface HydraReplicaEntry {
 export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
+  readonly catalogueAdapters: HydraCatalogueAdapterRegistry;
   readonly onboarding: HydraMultiLaneOnboardingEngine;
   readonly inventoryStore: HydraInventoryStore;
   readonly inventory: HydraAccountInventoryEngine;
@@ -1312,6 +1422,11 @@ export class HydraService {
       (isProduction
         ? createProductionHydraAdapterRegistry({ env: this.env, remoteVolumeClient: defaultRemoteVolumeClient })
         : createHydraAdapterRegistry());
+    this.catalogueAdapters =
+      options.catalogueAdapters ||
+      (isProduction
+        ? createProductionHydraCatalogueAdapterRegistry({ env: this.env })
+        : createHydraCatalogueAdapterRegistry());
 
     this.onboarding = new HydraMultiLaneOnboardingEngine(
       {
@@ -1862,7 +1977,7 @@ export class HydraService {
 
   async getOverview(ownerSubject: string): Promise<HydraOverview> {
     const { drive, primaryLayout, mirrorLayout, physicalMirrorLayout } = await this.ensureDrive(ownerSubject);
-    const [allShards, folders, assets, tombstones, recentSyncRuns, connectedAccounts, remoteWorkers] =
+    const [allShards, controlPlaneFolders, controlPlaneAssets, tombstones, recentSyncRuns, connectedAccounts, remoteWorkers, existingBinding] =
       await Promise.all([
         this.store.listShards(drive.driveId),
         this.store.listFolders(drive.driveId),
@@ -1871,7 +1986,38 @@ export class HydraService {
         this.store.listSyncRuns(drive.driveId, 15),
         this.discoverAccounts(),
         this.discoverWorkers(),
+        this.store.getCatalogueBinding ? this.store.getCatalogueBinding(drive.driveId).catch(() => null) : Promise.resolve(null),
       ]);
+
+    let catalogueBinding = existingBinding;
+    let folders = controlPlaneFolders;
+    let assets = controlPlaneAssets;
+    let catalogueSource: 'external_catalogue' | 'control_plane' = 'control_plane';
+    const catalogueRoutingActive = Boolean(
+      catalogueBinding &&
+        catalogueBinding.connectionStatus === 'connected' &&
+        catalogueBinding.externalDatabaseRef &&
+        catalogueBinding.metadata?.catalogueRoutingActive === true
+    );
+    if (catalogueRoutingActive && catalogueBinding && catalogueBinding.externalDatabaseRef) {
+      try {
+        const target = this.buildCatalogueTarget(catalogueBinding);
+        const adapter = this.catalogueAdapters.get(catalogueBinding.provider);
+        const [extFolders, extAssets] = await Promise.all([
+          adapter.listFolders(target, drive.driveId),
+          adapter.listAssets(target, drive.driveId),
+        ]);
+        folders = extFolders as HydraFolderRecord[];
+        assets = extAssets as unknown as HydraAssetRecord[];
+        catalogueSource = 'external_catalogue';
+      } catch (err) {
+        catalogueBinding = await this.markCatalogueDegraded(
+          catalogueBinding,
+          err instanceof Error ? err.message : 'External catalogue read failed; using control-plane fallback.'
+        );
+      }
+    }
+    const eligibleCatalogueAccounts = await this.listEligibleCatalogueAccounts(ownerSubject, connectedAccounts);
 
     const primaryShards = allShards.filter((s) => s.role === 'primary');
     const mirrorShards = allShards.filter((s) => s.role === 'mirror');
@@ -2029,6 +2175,15 @@ export class HydraService {
               },
               schedulerState,
               twoPlaneHealth,
+              catalogueBinding,
+              eligibleCatalogueAccounts,
+              catalogueStatus: {
+                state: catalogueBinding?.connectionStatus ?? 'awaiting_account',
+                routingActive: catalogueSource === 'external_catalogue',
+                parityVerified: Boolean(catalogueBinding?.metadata?.parityVerified),
+                lastVerifiedAt: catalogueBinding?.lastVerifiedAt ?? null,
+                source: catalogueSource,
+              },
             };
           })()),
         };
@@ -2328,7 +2483,7 @@ export class HydraService {
     }
 
     const now = this.nowIso();
-    return this.store.saveFolder({
+    const savedFolder = await this.store.saveFolder({
       folderId: existing?.folderId || makeId('hfld'),
       driveId: drive.driveId,
       ownerSubject,
@@ -2339,6 +2494,8 @@ export class HydraService {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     });
+    await this.syncFolderToExternalCatalogueIfActive(drive.driveId, savedFolder);
+    return savedFolder;
   }
 
   private findMatchingFolderRule(logicalPath: string, folders: HydraFolderRecord[]): HydraFolderRecord | null {
@@ -2870,6 +3027,7 @@ export class HydraService {
       finalProtected = multiLaneRes.protectionStatus === 'protected';
     }
 
+    await this.syncAssetToExternalCatalogueIfActive(drive.driveId, finalAsset, verifiedReplicas);
     return {
       asset: finalAsset,
       protected: finalProtected,
