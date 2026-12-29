@@ -2049,3 +2049,5 @@ export function validateHydraCatalogueBindingInput(input) {
       : null,
   };
 }
+
+export * from './folder-head-shard-contract.mjs';
