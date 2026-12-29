@@ -630,3 +630,5 @@ export declare function validateHydraCatalogueBindingInput(input: unknown): {
     externalDatabaseRef: string | null;
   } | null;
 };
+
+export * from './folder-head-shard-contract.mjs';
