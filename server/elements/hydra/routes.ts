@@ -24,6 +24,7 @@ import {
   HydraServiceError,
 } from './service.ts';
 import { HydraAdapterError } from './adapters.ts';
+import { handleHydraFolderHeadShardRoute } from './folder-head-shard-service.ts';
 import { sameOriginRequest } from '../../settingsControlPlane.ts';
 
 export interface HydraRouteAuthResult {
@@ -198,6 +199,11 @@ export async function dispatchHydraRequest(
   }
 
   try {
+    const fhsResult = await handleHydraFolderHeadShardRoute(request, owner);
+    if (fhsResult) {
+      return safeResponse(fhsResult.status, fhsResult.body);
+    }
+
     if (url.pathname === '/api/hydra/overview' && method === 'GET') {
       const overview = await runtime.service.getOverview(owner);
       return safeResponse(200, { ok: true, overview });
