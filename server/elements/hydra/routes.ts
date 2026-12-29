@@ -24,6 +24,7 @@ import {
   HydraServiceError,
 } from './service.ts';
 import { HydraAdapterError } from './adapters.ts';
+import { handleHydraFolderHeadShardRoute } from './folder-head-shard-service.ts';
 import { sameOriginRequest } from '../../settingsControlPlane.ts';
 
 export interface HydraRouteAuthResult {
@@ -198,6 +199,11 @@ export async function dispatchHydraRequest(
   }
 
   try {
+    const fhsResult = await handleHydraFolderHeadShardRoute(request, owner);
+    if (fhsResult) {
+      return safeResponse(fhsResult.status, fhsResult.body);
+    }
+
     if (url.pathname === '/api/hydra/overview' && method === 'GET') {
       const overview = await runtime.service.getOverview(owner);
       return safeResponse(200, { ok: true, overview });
@@ -585,6 +591,103 @@ export async function dispatchHydraRequest(
     if (url.pathname === '/api/hydra/scheduler' && method === 'GET') {
       const checkpoint = await runtime.service.getSchedulerState(owner);
       return safeResponse(200, { ok: true, scheduler: checkpoint });
+    }
+
+    // ── Per-Hydrive External Database Catalogue Lifecycle ──────────────────
+    if (url.pathname === '/api/hydra/catalogue/binding' && method === 'GET') {
+      const binding = await runtime.service.getCatalogueBinding(owner);
+      return safeResponse(200, {
+        ok: true,
+        binding,
+        status: binding ? binding.connectionStatus : 'awaiting_account',
+      });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/accounts' && method === 'GET') {
+      const fromService = await runtime.service.listEligibleCatalogueAccounts(owner);
+      const merged = [...fromService];
+      const seen = new Set(merged.map((a) => `${a.provider}:${a.accountAlias.toLowerCase()}`));
+      if (runtime.listConnectedStorageAccounts) {
+        const connected = await runtime.listConnectedStorageAccounts();
+        for (const acct of connected) {
+          for (const hp of acct.hydraProviders || []) {
+            if (hp.provider !== 'supabase_db' && hp.provider !== 'neon') continue;
+            const key = `${hp.provider}:${acct.accountAlias.toLowerCase()}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push({
+              provider: hp.provider as 'supabase_db' | 'neon',
+              vaultProvider: hp.provider === 'neon' ? 'neon' : 'supabase',
+              accountAlias: acct.accountAlias,
+              providerAccountId: acct.accountId || null,
+              label: acct.label || `${hp.label} (${acct.accountAlias})`,
+              boundToDriveId: null,
+              availableForBinding: String(acct.status || 'active').toLowerCase() === 'active',
+            });
+          }
+        }
+      }
+      return safeResponse(200, { ok: true, accounts: merged });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/bind' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra catalogue bind request');
+      const binding = await runtime.service.bindCatalogueAccount(owner, {
+        provider: String(body.provider || ''),
+        accountAlias: String(body.accountAlias || ''),
+        providerAccountId: typeof body.providerAccountId === 'string' ? body.providerAccountId : null,
+        externalDatabaseRef: typeof body.externalDatabaseRef === 'string' ? body.externalDatabaseRef : null,
+      });
+      return safeResponse(200, { ok: true, binding });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/bootstrap' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra catalogue bootstrap request');
+      const result = await runtime.service.bootstrapCatalogue(owner, {
+        authorized: body.authorized === true,
+        externalDatabaseRef: typeof body.externalDatabaseRef === 'string' ? body.externalDatabaseRef : undefined,
+        schemaVersion: body.schemaVersion !== undefined ? Number(body.schemaVersion) : undefined,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/verify' && method === 'POST') {
+      const result = await runtime.service.verifyCatalogue(owner);
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/migrate' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra catalogue migrate request');
+      const result = await runtime.service.migrateCatalogueMetadata(owner, {
+        activateRouting: body.activateRouting !== false,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/recover' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra catalogue recover request');
+      const mode =
+        body.mode === 'fallback_control_plane' || body.mode === 'replay_to_catalogue'
+          ? body.mode
+          : 'replay_to_catalogue';
+      const result = await runtime.service.recoverCatalogueFromControlPlane(owner, {
+        mode,
+        authorized: body.authorized === true,
+      });
+      return safeResponse(200, { ok: true, ...result });
+    }
+
+    if (url.pathname === '/api/hydra/catalogue/disable' && method === 'POST') {
+      const body = await parseJsonBody(request);
+      assertNoHydraCredentials(body, 'Hydra catalogue disable request');
+      const binding = await runtime.service.disableCatalogueBinding(owner, {
+        reason: typeof body.reason === 'string' ? body.reason : undefined,
+      });
+      return safeResponse(200, { ok: true, binding });
     }
 
     return safeResponse(404, { error: 'Hydra endpoint not found.', code: 'NOT_FOUND' });

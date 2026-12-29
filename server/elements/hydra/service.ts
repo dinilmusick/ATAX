@@ -50,8 +50,30 @@ import {
   type HydraMandatoryMirrorCompliance,
   type HydraSensitivity,
   type HydraShardRecord,
+  buildHydraCatalogueTargetKey,
+  HYDRA_CATALOGUE_SCHEMA_VERSION,
+  normalizeHydraCatalogueProvider,
+  validateHydraCatalogueBindingInput,
+  type HydraCatalogueAccountOption,
+  type HydraCatalogueBindingRecord,
+  type HydraCatalogueBootstrapResult,
+  type HydraCatalogueConnectionStatus,
+  type HydraCatalogueMigrationResult,
+  type HydraCatalogueProvider,
+  type HydraCatalogueRecoveryResult,
+  type HydraCatalogueTableCounts,
+  type HydraCatalogueVerifyResult,
   type HydraSyncScheduleMode,
 } from '../../../shared/elements/hydra/contract.mjs';
+import {
+  createHydraCatalogueAdapterRegistry,
+  createProductionHydraCatalogueAdapterRegistry,
+  type HydraCatalogueAdapterRegistry,
+  type HydraCataloguePlacementRow,
+  type HydraCataloguePolicyRow,
+  type HydraCatalogueReplicaRow,
+  type HydraCatalogueTarget,
+} from './catalogue-adapters.ts';
 import { normalizeVolumePath } from '../../../shared/storage-volume-contract.mjs';
 import {
   createHydraAdapterRegistry,
@@ -378,6 +400,15 @@ export interface HydraOverview {
   };
   schedulerState?: HydraSchedulerCheckpointRecord | null;
   twoPlaneHealth?: HydraTwoPlaneHealthSummary;
+  catalogueBinding?: HydraCatalogueBindingRecord | null;
+  eligibleCatalogueAccounts?: HydraCatalogueAccountOption[];
+  catalogueStatus?: {
+    state: HydraCatalogueConnectionStatus;
+    routingActive: boolean;
+    parityVerified: boolean;
+    lastVerifiedAt: string | null;
+    source: 'external_catalogue' | 'control_plane';
+  };
 }
 
 export class HydraServiceError extends Error {
@@ -422,6 +453,9 @@ export interface HydraPersistenceStore {
   listShardLinks?(driveId: string): Promise<HydraShardLinkRecord[]>;
   saveShardLink?(link: HydraShardLinkRecord): Promise<HydraShardLinkRecord>;
   deleteShardLink?(driveId: string, linkId: string): Promise<boolean>;
+  getCatalogueBinding?(driveId: string): Promise<HydraCatalogueBindingRecord | null>;
+  listCatalogueBindings?(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]>;
+  saveCatalogueBinding?(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord>;
 }
 
 function makeId(prefix: string): string {
@@ -440,6 +474,7 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
   private readonly tombstones = new Map<string, HydraTombstoneRecord>();
   private readonly syncRuns = new Map<string, HydraSyncRunRecord>();
   private readonly shardLinks = new Map<string, HydraShardLinkRecord>();
+  private readonly catalogueBindings = new Map<string, HydraCatalogueBindingRecord>();
 
   async getDriveByOwner(ownerSubject: string): Promise<HydraDriveRecord | null> {
     for (const d of this.drives.values()) {
@@ -579,6 +614,23 @@ export class InMemoryHydraStore implements HydraPersistenceStore {
     const existing = this.shardLinks.get(linkId);
     if (!existing || existing.driveId !== driveId) return false;
     return this.shardLinks.delete(linkId);
+  }
+
+  async getCatalogueBinding(driveId: string): Promise<HydraCatalogueBindingRecord | null> {
+    const found = this.catalogueBindings.get(driveId);
+    return found ? { ...found, metadata: { ...found.metadata } } : null;
+  }
+
+  async listCatalogueBindings(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]> {
+    return [...this.catalogueBindings.values()]
+      .filter((b) => !ownerSubject || b.ownerSubject === ownerSubject)
+      .map((b) => ({ ...b, metadata: { ...b.metadata } }));
+  }
+
+  async saveCatalogueBinding(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord> {
+    const copy: HydraCatalogueBindingRecord = { ...binding, metadata: { ...binding.metadata } };
+    this.catalogueBindings.set(binding.driveId, copy);
+    return { ...copy, metadata: { ...copy.metadata } };
   }
 }
 
@@ -1008,6 +1060,44 @@ export class SupabaseHydraStore implements HydraPersistenceStore {
     });
     return rows.length > 0;
   }
+
+  async getCatalogueBinding(driveId: string): Promise<HydraCatalogueBindingRecord | null> {
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', {
+      query: `drive_id=eq.${encodeURIComponent(driveId)}&limit=1`,
+    });
+    return rows[0] ? mapCatalogueBindingRow(rows[0]) : null;
+  }
+
+  async listCatalogueBindings(ownerSubject?: string): Promise<HydraCatalogueBindingRecord[]> {
+    const query = ownerSubject
+      ? `owner_subject=eq.${encodeURIComponent(ownerSubject)}&order=created_at.asc`
+      : 'order=created_at.asc';
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', { query });
+    return rows.map(mapCatalogueBindingRow);
+  }
+
+  async saveCatalogueBinding(binding: HydraCatalogueBindingRecord): Promise<HydraCatalogueBindingRecord> {
+    const rows = await this.request<Record<string, any>[]>('hydra_catalogue_bindings', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        binding_id: binding.bindingId,
+        drive_id: binding.driveId,
+        owner_subject: binding.ownerSubject,
+        provider: binding.provider,
+        account_alias: binding.accountAlias,
+        provider_account_id: binding.providerAccountId,
+        external_database_ref: binding.externalDatabaseRef,
+        schema_version: binding.schemaVersion,
+        connection_status: binding.connectionStatus,
+        last_verified_at: binding.lastVerifiedAt,
+        metadata: binding.metadata,
+        created_at: binding.createdAt,
+        updated_at: binding.updatedAt,
+      },
+    });
+    return rows[0] ? mapCatalogueBindingRow(rows[0]) : binding;
+  }
 }
 
 function mapShardLinkRow(r: Record<string, any>): HydraShardLinkRecord {
@@ -1248,12 +1338,31 @@ function mapSyncRunRow(r: Record<string, any>): HydraSyncRunRecord {
   };
 }
 
+function mapCatalogueBindingRow(r: Record<string, any>): HydraCatalogueBindingRecord {
+  return {
+    bindingId: String(r.binding_id),
+    driveId: String(r.drive_id),
+    ownerSubject: String(r.owner_subject),
+    provider: String(r.provider) as HydraCatalogueProvider,
+    accountAlias: String(r.account_alias),
+    providerAccountId: r.provider_account_id ?? null,
+    externalDatabaseRef: r.external_database_ref ?? null,
+    schemaVersion: Number(r.schema_version ?? HYDRA_CATALOGUE_SCHEMA_VERSION),
+    connectionStatus: (r.connection_status || 'awaiting_account') as HydraCatalogueConnectionStatus,
+    lastVerifiedAt: r.last_verified_at ?? null,
+    metadata: r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : {},
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
 export interface HydraServiceOptions {
   store?: HydraPersistenceStore;
   multiLaneStore?: HydraMultiLaneStore;
   inventoryStore?: HydraInventoryStore;
   inventoryEnumerator?: HydraAccountInventoryEnumerator;
   adapters?: HydraAdapterRegistry;
+  catalogueAdapters?: HydraCatalogueAdapterRegistry;
   remoteVolumeClient?: RemoteVolumeClient;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -1275,6 +1384,7 @@ export interface HydraReplicaEntry {
 export class HydraService {
   readonly store: HydraPersistenceStore;
   readonly adapters: HydraAdapterRegistry;
+  readonly catalogueAdapters: HydraCatalogueAdapterRegistry;
   readonly onboarding: HydraMultiLaneOnboardingEngine;
   readonly inventoryStore: HydraInventoryStore;
   readonly inventory: HydraAccountInventoryEngine;
@@ -1312,6 +1422,11 @@ export class HydraService {
       (isProduction
         ? createProductionHydraAdapterRegistry({ env: this.env, remoteVolumeClient: defaultRemoteVolumeClient })
         : createHydraAdapterRegistry());
+    this.catalogueAdapters =
+      options.catalogueAdapters ||
+      (isProduction
+        ? createProductionHydraCatalogueAdapterRegistry({ env: this.env })
+        : createHydraCatalogueAdapterRegistry());
 
     this.onboarding = new HydraMultiLaneOnboardingEngine(
       {
@@ -1862,7 +1977,7 @@ export class HydraService {
 
   async getOverview(ownerSubject: string): Promise<HydraOverview> {
     const { drive, primaryLayout, mirrorLayout, physicalMirrorLayout } = await this.ensureDrive(ownerSubject);
-    const [allShards, folders, assets, tombstones, recentSyncRuns, connectedAccounts, remoteWorkers] =
+    const [allShards, controlPlaneFolders, controlPlaneAssets, tombstones, recentSyncRuns, connectedAccounts, remoteWorkers, existingBinding] =
       await Promise.all([
         this.store.listShards(drive.driveId),
         this.store.listFolders(drive.driveId),
@@ -1871,7 +1986,38 @@ export class HydraService {
         this.store.listSyncRuns(drive.driveId, 15),
         this.discoverAccounts(),
         this.discoverWorkers(),
+        this.store.getCatalogueBinding ? this.store.getCatalogueBinding(drive.driveId).catch(() => null) : Promise.resolve(null),
       ]);
+
+    let catalogueBinding = existingBinding;
+    let folders = controlPlaneFolders;
+    let assets = controlPlaneAssets;
+    let catalogueSource: 'external_catalogue' | 'control_plane' = 'control_plane';
+    const catalogueRoutingActive = Boolean(
+      catalogueBinding &&
+        catalogueBinding.connectionStatus === 'connected' &&
+        catalogueBinding.externalDatabaseRef &&
+        catalogueBinding.metadata?.catalogueRoutingActive === true
+    );
+    if (catalogueRoutingActive && catalogueBinding && catalogueBinding.externalDatabaseRef) {
+      try {
+        const target = this.buildCatalogueTarget(catalogueBinding);
+        const adapter = this.catalogueAdapters.get(catalogueBinding.provider);
+        const [extFolders, extAssets] = await Promise.all([
+          adapter.listFolders(target, drive.driveId),
+          adapter.listAssets(target, drive.driveId),
+        ]);
+        folders = extFolders as HydraFolderRecord[];
+        assets = extAssets as unknown as HydraAssetRecord[];
+        catalogueSource = 'external_catalogue';
+      } catch (err) {
+        catalogueBinding = await this.markCatalogueDegraded(
+          catalogueBinding,
+          err instanceof Error ? err.message : 'External catalogue read failed; using control-plane fallback.'
+        );
+      }
+    }
+    const eligibleCatalogueAccounts = await this.listEligibleCatalogueAccounts(ownerSubject, connectedAccounts);
 
     const primaryShards = allShards.filter((s) => s.role === 'primary');
     const mirrorShards = allShards.filter((s) => s.role === 'mirror');
@@ -2029,6 +2175,15 @@ export class HydraService {
               },
               schedulerState,
               twoPlaneHealth,
+              catalogueBinding,
+              eligibleCatalogueAccounts,
+              catalogueStatus: {
+                state: catalogueBinding?.connectionStatus ?? 'awaiting_account',
+                routingActive: catalogueSource === 'external_catalogue',
+                parityVerified: Boolean(catalogueBinding?.metadata?.parityVerified),
+                lastVerifiedAt: catalogueBinding?.lastVerifiedAt ?? null,
+                source: catalogueSource,
+              },
             };
           })()),
         };
@@ -2328,7 +2483,7 @@ export class HydraService {
     }
 
     const now = this.nowIso();
-    return this.store.saveFolder({
+    const savedFolder = await this.store.saveFolder({
       folderId: existing?.folderId || makeId('hfld'),
       driveId: drive.driveId,
       ownerSubject,
@@ -2339,6 +2494,8 @@ export class HydraService {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     });
+    await this.syncFolderToExternalCatalogueIfActive(drive.driveId, savedFolder);
+    return savedFolder;
   }
 
   private findMatchingFolderRule(logicalPath: string, folders: HydraFolderRecord[]): HydraFolderRecord | null {
@@ -2870,6 +3027,7 @@ export class HydraService {
       finalProtected = multiLaneRes.protectionStatus === 'protected';
     }
 
+    await this.syncAssetToExternalCatalogueIfActive(drive.driveId, finalAsset, verifiedReplicas);
     return {
       asset: finalAsset,
       protected: finalProtected,
@@ -4696,6 +4854,784 @@ export class HydraService {
       scheduleMode: drive.syncScheduleMode,
       intervalMinutes: drive.syncIntervalMinutes,
     });
+  }
+
+
+  // ── Per-Hydrive External Database Catalogue Lifecycle ─────────────────────
+
+  private buildCatalogueTarget(binding: HydraCatalogueBindingRecord): HydraCatalogueTarget {
+    if (!binding.externalDatabaseRef) {
+      throw new HydraServiceError(
+        'No external database target is configured on this Hydrive catalogue binding.',
+        'CATALOGUE_DATABASE_REF_REQUIRED',
+        400
+      );
+    }
+    return {
+      provider: binding.provider,
+      accountAlias: binding.accountAlias,
+      externalDatabaseRef: binding.externalDatabaseRef,
+    };
+  }
+
+  private async markCatalogueDegraded(
+    binding: HydraCatalogueBindingRecord,
+    reason: string
+  ): Promise<HydraCatalogueBindingRecord> {
+    const now = this.nowIso();
+    const updated: HydraCatalogueBindingRecord = {
+      ...binding,
+      connectionStatus: 'degraded',
+      metadata: {
+        ...binding.metadata,
+        lastError: reason.slice(0, 240),
+        degradedAt: now,
+      },
+      updatedAt: now,
+    };
+    if (this.store.saveCatalogueBinding) {
+      return this.store.saveCatalogueBinding(updated);
+    }
+    return updated;
+  }
+
+  private async syncFolderToExternalCatalogueIfActive(driveId: string, folder: HydraFolderRecord): Promise<void> {
+    if (!this.store.getCatalogueBinding) return;
+    const binding = await this.store.getCatalogueBinding(driveId);
+    if (
+      !binding ||
+      binding.connectionStatus !== 'connected' ||
+      !binding.externalDatabaseRef ||
+      binding.metadata?.catalogueRoutingActive !== true
+    ) {
+      return;
+    }
+    try {
+      const adapter = this.catalogueAdapters.get(binding.provider);
+      await adapter.upsertFolder(this.buildCatalogueTarget(binding), folder);
+    } catch (err) {
+      await this.markCatalogueDegraded(
+        binding,
+        err instanceof Error ? err.message : 'External catalogue folder write failed.'
+      );
+    }
+  }
+
+  private async syncAssetToExternalCatalogueIfActive(
+    driveId: string,
+    asset: HydraAssetRecord,
+    replicas: HydraReplicaEntry[]
+  ): Promise<void> {
+    if (!this.store.getCatalogueBinding) return;
+    const binding = await this.store.getCatalogueBinding(driveId);
+    if (
+      !binding ||
+      binding.connectionStatus !== 'connected' ||
+      !binding.externalDatabaseRef ||
+      binding.metadata?.catalogueRoutingActive !== true
+    ) {
+      return;
+    }
+    try {
+      const target = this.buildCatalogueTarget(binding);
+      const adapter = this.catalogueAdapters.get(binding.provider);
+      const now = this.nowIso();
+      await adapter.upsertAsset(target, { ...asset, deletedAt: (asset as any).deletedAt ?? null });
+      await adapter.upsertPlacements(target, driveId, [
+        {
+          placementId: `pl_${asset.assetId}`,
+          driveId,
+          assetId: asset.assetId,
+          primaryShardId: asset.primaryShardId,
+          primaryObjectKey: asset.primaryObjectKey,
+          mirrorShardId: asset.mirrorShardId,
+          mirrorObjectKey: asset.mirrorObjectKey,
+          desiredMirrorShardId: asset.desiredMirrorShardId ?? asset.mirrorShardId ?? null,
+          placementState: asset.placementState ?? (asset.protectionStatus === 'protected' ? 'aligned' : 'degraded'),
+          placementVersion: asset.placementVersion ?? 1,
+          updatedAt: now,
+        },
+      ]);
+      if (replicas.length > 0) {
+        await adapter.upsertReplicas(
+          target,
+          driveId,
+          replicas.map((r) => ({
+            replicaId: `rep_${asset.assetId}_${r.shardId}`,
+            driveId,
+            assetId: asset.assetId,
+            shardId: r.shardId,
+            role: r.role,
+            provider: r.provider,
+            objectKey: r.objectKey,
+            sha256Checksum: r.sha256Checksum,
+            sizeBytes: r.sizeBytes,
+            verifiedAt: r.verifiedAt,
+            status: 'verified',
+            updatedAt: now,
+          }))
+        );
+      }
+    } catch (err) {
+      await this.markCatalogueDegraded(
+        binding,
+        err instanceof Error ? err.message : 'External catalogue asset write failed.'
+      );
+    }
+  }
+
+  async getCatalogueBinding(ownerSubject: string): Promise<{
+    driveId: string;
+    connectionStatus: HydraCatalogueConnectionStatus;
+    binding: HydraCatalogueBindingRecord | null;
+    routingActive: boolean;
+    parityVerified: boolean;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const binding = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    return {
+      driveId: drive.driveId,
+      connectionStatus: binding?.connectionStatus ?? 'awaiting_account',
+      binding,
+      routingActive: Boolean(binding?.connectionStatus === 'connected' && binding.metadata?.catalogueRoutingActive === true),
+      parityVerified: Boolean(binding?.metadata?.parityVerified),
+    };
+  }
+
+  async listEligibleCatalogueAccounts(
+    ownerSubject: string,
+    preloadedConnectedAccounts?: HydraConnectedAccountOption[]
+  ): Promise<HydraCatalogueAccountOption[]> {
+    const connected = preloadedConnectedAccounts ?? (await this.discoverAccounts());
+    const allBindings = this.store.listCatalogueBindings
+      ? await this.store.listCatalogueBindings()
+      : [];
+    const ownerDrive = await this.store.getDriveByOwner(ownerSubject);
+    const options: HydraCatalogueAccountOption[] = [];
+    const seen = new Set<string>();
+
+    for (const acc of connected) {
+      const normProvider = normalizeHydraCatalogueProvider(acc.provider);
+      if (!normProvider) continue;
+      const alias = String(acc.accountAlias || '').trim();
+      if (!alias) continue;
+      const key = `${normProvider}::${alias.toUpperCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const bound = allBindings.find(
+        (b) =>
+          b.provider === normProvider &&
+          b.accountAlias.toUpperCase() === alias.toUpperCase() &&
+          b.connectionStatus !== 'disabled'
+      );
+      options.push({
+        provider: normProvider,
+        vaultProvider: normProvider === 'neon' ? 'neon' : 'supabase',
+        accountAlias: alias,
+        providerAccountId: (acc as any).providerAccountId ?? null,
+        label: acc.label || `${normProvider === 'neon' ? 'Neon' : 'Supabase'} (${alias})`,
+        boundToDriveId: bound?.driveId ?? null,
+        availableForBinding: !bound || (ownerDrive ? bound.driveId === ownerDrive.driveId : false),
+      });
+    }
+    return options;
+  }
+
+  async bindCatalogueAccount(
+    ownerSubject: string,
+    input: {
+      provider: HydraCatalogueProvider | string;
+      accountAlias: string;
+      providerAccountId?: string | null;
+      externalDatabaseRef?: string | null;
+    }
+  ): Promise<HydraCatalogueBindingRecord> {
+    assertNoHydraCredentials(input, 'Hydra catalogue binding');
+    const validation = validateHydraCatalogueBindingInput(input);
+    if (!validation.valid || !validation.normalized) {
+      throw new HydraServiceError(
+        validation.errors.join(' '),
+        'INVALID_CATALOGUE_BINDING',
+        400,
+        { errors: validation.errors }
+      );
+    }
+
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const { provider, accountAlias, externalDatabaseRef } = validation.normalized;
+
+    // Validate against connected Vault accounts when account discovery is available
+    const connected = await this.discoverAccounts();
+    if (connected.length > 0) {
+      const matched = connected.find(
+        (acc) =>
+          normalizeHydraCatalogueProvider(acc.provider) === provider &&
+          acc.accountAlias.trim().toUpperCase() === accountAlias.toUpperCase()
+      );
+      if (!matched) {
+        throw new HydraServiceError(
+          `No connected ${provider} Vault account found for alias "${accountAlias}". Add the account in Vault first.`,
+          'CATALOGUE_ACCOUNT_NOT_FOUND',
+          404
+        );
+      }
+    }
+
+    // Enforce strict per-Hydrive isolation: no two Hydrives may share one external DB target
+    const allBindings = this.store.listCatalogueBindings
+      ? await this.store.listCatalogueBindings()
+      : [];
+    const targetKey = externalDatabaseRef
+      ? buildHydraCatalogueTargetKey(provider, accountAlias, externalDatabaseRef)
+      : null;
+
+    for (const other of allBindings) {
+      if (other.driveId === drive.driveId) continue;
+      if (targetKey && other.externalDatabaseRef) {
+        const otherKey = buildHydraCatalogueTargetKey(other.provider, other.accountAlias, other.externalDatabaseRef);
+        if (otherKey === targetKey) {
+          throw new HydraServiceError(
+            `External database "${externalDatabaseRef}" on ${provider} (${accountAlias}) is already bound to another Hydrive. Each Hydrive requires an independent catalogue database.`,
+            'CATALOGUE_TARGET_ALREADY_BOUND',
+            409
+          );
+        }
+      }
+    }
+
+    const existing = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    const now = this.nowIso();
+    const nextBinding: HydraCatalogueBindingRecord = {
+      bindingId: existing?.bindingId || makeId('hcat'),
+      driveId: drive.driveId,
+      ownerSubject,
+      provider,
+      accountAlias,
+      providerAccountId: input.providerAccountId ?? existing?.providerAccountId ?? null,
+      externalDatabaseRef: externalDatabaseRef ?? null,
+      schemaVersion: existing?.schemaVersion ?? HYDRA_CATALOGUE_SCHEMA_VERSION,
+      // Explicitly advance to awaiting_database; NEVER auto-bootstrap or mark connected on bind!
+      connectionStatus: 'awaiting_database',
+      lastVerifiedAt: null,
+      metadata: {
+        ...(existing?.metadata || {}),
+        boundAt: now,
+        catalogueRoutingActive: false,
+        parityVerified: false,
+        reboundFrom: existing
+          ? {
+              provider: existing.provider,
+              accountAlias: existing.accountAlias,
+              externalDatabaseRef: existing.externalDatabaseRef,
+              reboundAt: now,
+            }
+          : null,
+      },
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    if (!this.store.saveCatalogueBinding) {
+      throw new HydraServiceError('Persistence store does not support catalogue bindings.', 'STORE_UNSUPPORTED', 501);
+    }
+    return this.store.saveCatalogueBinding(nextBinding);
+  }
+
+  async bootstrapCatalogue(
+    ownerSubject: string,
+    input: {
+      authorized: boolean;
+      externalDatabaseRef?: string | null;
+      schemaVersion?: number;
+    }
+  ): Promise<{ binding: HydraCatalogueBindingRecord; bootstrap: HydraCatalogueBootstrapResult }> {
+    assertNoHydraCredentials(input, 'Hydra catalogue bootstrap');
+    if (input?.authorized !== true) {
+      throw new HydraServiceError(
+        'Explicit authorization (authorized: true) is required to bootstrap an external Hydrive catalogue database.',
+        'CATALOGUE_BOOTSTRAP_AUTHORIZATION_REQUIRED',
+        403
+      );
+    }
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const existing = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    if (!existing) {
+      throw new HydraServiceError(
+        'Hydrive has no bound catalogue account (status: awaiting_account). Bind a Supabase or Neon account first.',
+        'CATALOGUE_AWAITING_ACCOUNT',
+        409
+      );
+    }
+
+    const effectiveRef = (input.externalDatabaseRef ?? existing.externalDatabaseRef ?? '').trim();
+    if (!effectiveRef) {
+      throw new HydraServiceError(
+        'externalDatabaseRef is required before bootstrapping the external Hydrive catalogue.',
+        'CATALOGUE_DATABASE_REF_REQUIRED',
+        400
+      );
+    }
+
+    // Re-check uniqueness if externalDatabaseRef was supplied on bootstrap
+    const allBindings = this.store.listCatalogueBindings
+      ? await this.store.listCatalogueBindings()
+      : [];
+    const targetKey = buildHydraCatalogueTargetKey(existing.provider, existing.accountAlias, effectiveRef);
+    for (const other of allBindings) {
+      if (other.driveId === drive.driveId || !other.externalDatabaseRef) continue;
+      const otherKey = buildHydraCatalogueTargetKey(other.provider, other.accountAlias, other.externalDatabaseRef);
+      if (targetKey && otherKey === targetKey) {
+        throw new HydraServiceError(
+          `External database "${effectiveRef}" is already bound to another Hydrive.`,
+          'CATALOGUE_TARGET_ALREADY_BOUND',
+          409
+        );
+      }
+    }
+
+    const target: HydraCatalogueTarget = {
+      provider: existing.provider,
+      accountAlias: existing.accountAlias,
+      externalDatabaseRef: effectiveRef,
+    };
+    const adapter = this.catalogueAdapters.get(existing.provider);
+    let bootstrap: HydraCatalogueBootstrapResult;
+    try {
+      bootstrap = await adapter.bootstrapSchema(target, drive.driveId, ownerSubject, {
+        schemaVersion: input.schemaVersion ?? existing.schemaVersion ?? HYDRA_CATALOGUE_SCHEMA_VERSION,
+      });
+      await adapter.recordIntegrityCheck(target, {
+        checkId: makeId('hcik'),
+        driveId: drive.driveId,
+        checkType: 'bootstrap',
+        status: 'passed',
+        detail: 'Explicitly authorized schema bootstrap and independent verification succeeded.',
+        counts: await adapter.getTableCounts(target, drive.driveId),
+        checkedAt: bootstrap.verifiedAt,
+      });
+    } catch (err) {
+      const code = (err as any)?.code || 'CATALOGUE_BOOTSTRAP_FAILED';
+      const statusCode = (err as any)?.statusCode || 502;
+      throw new HydraServiceError(
+        err instanceof Error ? err.message : 'External catalogue bootstrap failed.',
+        code,
+        statusCode
+      );
+    }
+
+    const now = this.nowIso();
+    const updated: HydraCatalogueBindingRecord = {
+      ...existing,
+      externalDatabaseRef: effectiveRef,
+      schemaVersion: bootstrap.schemaVersion,
+      connectionStatus: 'connected',
+      lastVerifiedAt: bootstrap.verifiedAt,
+      metadata: {
+        ...existing.metadata,
+        bootstrappedAt: now,
+        lastError: null,
+      },
+      updatedAt: now,
+    };
+    const saved = this.store.saveCatalogueBinding
+      ? await this.store.saveCatalogueBinding(updated)
+      : updated;
+    return { binding: saved, bootstrap };
+  }
+
+  async verifyCatalogue(ownerSubject: string): Promise<{
+    binding: HydraCatalogueBindingRecord;
+    verification: HydraCatalogueVerifyResult;
+  }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const existing = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    if (!existing) {
+      throw new HydraServiceError(
+        'Hydrive has no bound catalogue account (status: awaiting_account).',
+        'CATALOGUE_AWAITING_ACCOUNT',
+        409
+      );
+    }
+    if (!existing.externalDatabaseRef) {
+      throw new HydraServiceError(
+        'Hydrive catalogue binding has no externalDatabaseRef yet (status: awaiting_database).',
+        'CATALOGUE_DATABASE_REF_REQUIRED',
+        409
+      );
+    }
+
+    const target = this.buildCatalogueTarget(existing);
+    const adapter = this.catalogueAdapters.get(existing.provider);
+    let verification: HydraCatalogueVerifyResult;
+    try {
+      verification = await adapter.verifyCatalogue(target, drive.driveId, ownerSubject);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'External catalogue unreachable during verification.';
+      const degraded = await this.markCatalogueDegraded(existing, detail);
+      return {
+        binding: degraded,
+        verification: {
+          verified: false,
+          driveId: drive.driveId,
+          provider: existing.provider,
+          accountAlias: existing.accountAlias,
+          externalDatabaseRef: existing.externalDatabaseRef,
+          schemaVersion: null,
+          driveIdMatches: false,
+          ownerMatches: false,
+          missingTables: [],
+          counts: { folders: 0, assets: 0, placements: 0, replicas: 0, policies: 0, integrityChecks: 0 },
+          verifiedAt: this.nowIso(),
+          errorCode: (err as any)?.code || 'PROVIDER_OUTAGE',
+          detail,
+        },
+      };
+    }
+
+    const now = this.nowIso();
+    if (!verification.verified) {
+      const degraded = await this.markCatalogueDegraded(
+        existing,
+        verification.detail || 'Catalogue verification failed.'
+      );
+      return { binding: degraded, verification };
+    }
+
+    await adapter.recordIntegrityCheck(target, {
+      checkId: makeId('hcik'),
+      driveId: drive.driveId,
+      checkType: 'verify',
+      status: 'passed',
+      detail: verification.detail || 'Independent catalogue verification passed.',
+      counts: verification.counts,
+      checkedAt: verification.verifiedAt,
+    }).catch(() => {});
+
+    const updated: HydraCatalogueBindingRecord = {
+      ...existing,
+      schemaVersion: verification.schemaVersion ?? existing.schemaVersion,
+      connectionStatus: 'connected',
+      lastVerifiedAt: verification.verifiedAt,
+      metadata: {
+        ...existing.metadata,
+        lastError: null,
+      },
+      updatedAt: now,
+    };
+    const saved = this.store.saveCatalogueBinding
+      ? await this.store.saveCatalogueBinding(updated)
+      : updated;
+    return { binding: saved, verification };
+  }
+
+  private async collectControlPlaneCatalogueEntities(driveId: string): Promise<{
+    folders: HydraFolderRecord[];
+    assets: HydraAssetRecord[];
+    placements: HydraCataloguePlacementRow[];
+    replicas: HydraCatalogueReplicaRow[];
+    policies: HydraCataloguePolicyRow[];
+  }> {
+    const [folders, assets, shards] = await Promise.all([
+      this.store.listFolders(driveId),
+      this.store.listAssets(driveId),
+      this.store.listShards(driveId),
+    ]);
+    const now = this.nowIso();
+    const placements: HydraCataloguePlacementRow[] = assets.map((a) => ({
+      placementId: `pl_${a.assetId}`,
+      driveId,
+      assetId: a.assetId,
+      primaryShardId: a.primaryShardId,
+      primaryObjectKey: a.primaryObjectKey,
+      mirrorShardId: a.mirrorShardId,
+      mirrorObjectKey: a.mirrorObjectKey,
+      desiredMirrorShardId: a.desiredMirrorShardId ?? a.mirrorShardId ?? null,
+      placementState: a.placementState ?? (a.protectionStatus === 'protected' ? 'aligned' : 'degraded'),
+      placementVersion: a.placementVersion ?? 1,
+      updatedAt: a.placementUpdatedAt ?? a.updatedAt ?? now,
+    }));
+
+    const replicas: HydraCatalogueReplicaRow[] = [];
+    for (const a of assets) {
+      const extracted = this.extractReplicas(a);
+      if (extracted.length > 0) {
+        for (const r of extracted) {
+          replicas.push({
+            replicaId: `rep_${a.assetId}_${r.shardId}`,
+            driveId,
+            assetId: a.assetId,
+            shardId: r.shardId,
+            role: r.role,
+            provider: r.provider,
+            objectKey: r.objectKey,
+            sha256Checksum: r.sha256Checksum,
+            sizeBytes: r.sizeBytes,
+            verifiedAt: r.verifiedAt,
+            status: 'verified',
+            updatedAt: a.updatedAt ?? now,
+          });
+        }
+      } else {
+        if (a.primaryShardId && a.primaryObjectKey) {
+          const shard = shards.find((s) => s.shardId === a.primaryShardId);
+          replicas.push({
+            replicaId: `rep_${a.assetId}_${a.primaryShardId}`,
+            driveId,
+            assetId: a.assetId,
+            shardId: a.primaryShardId,
+            role: 'primary',
+            provider: shard?.provider || 'unknown',
+            objectKey: a.primaryObjectKey,
+            sha256Checksum: a.sha256Checksum,
+            sizeBytes: a.sizeBytes,
+            verifiedAt: a.primaryVerifiedAt,
+            status: a.primaryVerifiedAt ? 'verified' : 'pending',
+            updatedAt: a.updatedAt ?? now,
+          });
+        }
+        if (a.mirrorShardId && a.mirrorObjectKey) {
+          const shard = shards.find((s) => s.shardId === a.mirrorShardId);
+          replicas.push({
+            replicaId: `rep_${a.assetId}_${a.mirrorShardId}`,
+            driveId,
+            assetId: a.assetId,
+            shardId: a.mirrorShardId,
+            role: 'mirror',
+            provider: shard?.provider || 'unknown',
+            objectKey: a.mirrorObjectKey,
+            sha256Checksum: a.sha256Checksum,
+            sizeBytes: a.sizeBytes,
+            verifiedAt: a.mirrorVerifiedAt,
+            status: a.mirrorVerifiedAt ? 'verified' : 'pending',
+            updatedAt: a.updatedAt ?? now,
+          });
+        }
+      }
+    }
+
+    const policies: HydraCataloguePolicyRow[] = folders.map((f) => ({
+      policyId: `pol_folder_${f.folderId}`,
+      driveId,
+      policyKind: 'folder_default',
+      scopeKey: f.logicalPath,
+      config: {
+        defaultCategory: f.defaultCategory,
+        sensitivity: f.sensitivity,
+      },
+      updatedAt: f.updatedAt ?? now,
+    }));
+
+    return { folders, assets, placements, replicas, policies };
+  }
+
+  async migrateCatalogueMetadata(
+    ownerSubject: string,
+    options: { activateRouting?: boolean } = {}
+  ): Promise<{ binding: HydraCatalogueBindingRecord; migration: HydraCatalogueMigrationResult }> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const verifyRes = await this.verifyCatalogue(ownerSubject);
+    if (!verifyRes.verification.verified || verifyRes.binding.connectionStatus !== 'connected') {
+      throw new HydraServiceError(
+        verifyRes.verification.detail ||
+          'External catalogue must be bootstrapped and verified before migrating metadata.',
+        verifyRes.verification.errorCode || 'CATALOGUE_NOT_VERIFIED',
+        409
+      );
+    }
+
+    const binding = verifyRes.binding;
+    const target = this.buildCatalogueTarget(binding);
+    const adapter = this.catalogueAdapters.get(binding.provider);
+    const entities = await this.collectControlPlaneCatalogueEntities(drive.driveId);
+
+    for (const folder of entities.folders) {
+      await adapter.upsertFolder(target, folder);
+    }
+    for (const asset of entities.assets) {
+      await adapter.upsertAsset(target, { ...asset, deletedAt: (asset as any).deletedAt ?? null });
+    }
+    await adapter.upsertPlacements(target, drive.driveId, entities.placements);
+    await adapter.upsertReplicas(target, drive.driveId, entities.replicas);
+    await adapter.upsertPolicies(target, drive.driveId, entities.policies);
+
+    const catalogueCounts = await adapter.getTableCounts(target, drive.driveId);
+    const controlPlaneCounts: HydraCatalogueTableCounts = {
+      folders: entities.folders.length,
+      assets: entities.assets.length,
+      placements: entities.placements.length,
+      replicas: entities.replicas.length,
+      policies: entities.policies.length,
+      integrityChecks: catalogueCounts.integrityChecks,
+    };
+    const parityVerified =
+      catalogueCounts.folders >= controlPlaneCounts.folders &&
+      catalogueCounts.assets >= controlPlaneCounts.assets &&
+      catalogueCounts.placements >= controlPlaneCounts.placements &&
+      catalogueCounts.replicas >= controlPlaneCounts.replicas &&
+      catalogueCounts.policies >= controlPlaneCounts.policies;
+
+    const now = this.nowIso();
+    await adapter.recordIntegrityCheck(target, {
+      checkId: makeId('hcik'),
+      driveId: drive.driveId,
+      checkType: 'migration',
+      status: parityVerified ? 'passed' : 'degraded',
+      detail: parityVerified
+        ? 'Control-plane metadata migrated and row-count parity verified.'
+        : 'Metadata migrated with parity discrepancy.',
+      counts: catalogueCounts,
+      checkedAt: now,
+    });
+
+    const routingActivated = parityVerified && options.activateRouting !== false;
+    const updated: HydraCatalogueBindingRecord = {
+      ...binding,
+      connectionStatus: parityVerified ? 'connected' : 'degraded',
+      lastVerifiedAt: now,
+      metadata: {
+        ...binding.metadata,
+        migratedAt: now,
+        parityVerified,
+        catalogueRoutingActive: routingActivated,
+        lastMigrationCounts: catalogueCounts,
+        lastError: parityVerified ? null : 'Parity mismatch after migration.',
+      },
+      updatedAt: now,
+    };
+    const saved = this.store.saveCatalogueBinding
+      ? await this.store.saveCatalogueBinding(updated)
+      : updated;
+
+    return {
+      binding: saved,
+      migration: {
+        migrated: true,
+        driveId: drive.driveId,
+        bindingId: saved.bindingId,
+        provider: saved.provider,
+        accountAlias: saved.accountAlias,
+        externalDatabaseRef: saved.externalDatabaseRef || '',
+        controlPlaneCounts,
+        catalogueCounts,
+        parityVerified,
+        routingActivated,
+        migratedAt: now,
+      },
+    };
+  }
+
+  async recoverCatalogueFromControlPlane(
+    ownerSubject: string,
+    input: {
+      mode?: 'replay_to_catalogue' | 'fallback_control_plane';
+      authorized?: boolean;
+    } = {}
+  ): Promise<{ binding: HydraCatalogueBindingRecord; recovery: HydraCatalogueRecoveryResult }> {
+    const mode = input.mode || 'replay_to_catalogue';
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const existing = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    if (!existing) {
+      throw new HydraServiceError(
+        'No catalogue binding exists for this Hydrive.',
+        'CATALOGUE_AWAITING_ACCOUNT',
+        409
+      );
+    }
+
+    const now = this.nowIso();
+    if (mode === 'fallback_control_plane') {
+      const updated: HydraCatalogueBindingRecord = {
+        ...existing,
+        connectionStatus: existing.connectionStatus === 'disabled' ? 'disabled' : 'degraded',
+        metadata: {
+          ...existing.metadata,
+          catalogueRoutingActive: false,
+          fallbackToControlPlaneAt: now,
+        },
+        updatedAt: now,
+      };
+      const saved = this.store.saveCatalogueBinding
+        ? await this.store.saveCatalogueBinding(updated)
+        : updated;
+      return {
+        binding: saved,
+        recovery: {
+          recovered: true,
+          mode,
+          driveId: drive.driveId,
+          connectionStatus: saved.connectionStatus,
+          detail: 'Safely switched catalogue reads/writes back to control-plane metadata while preserving binding reference.',
+          recoveredAt: now,
+        },
+      };
+    }
+
+    // Replay control-plane metadata into the bound external catalogue (optionally re-bootstrapping if authorized)
+    if (input.authorized === true) {
+      await this.bootstrapCatalogue(ownerSubject, {
+        authorized: true,
+        externalDatabaseRef: existing.externalDatabaseRef,
+      });
+    }
+    const { binding, migration } = await this.migrateCatalogueMetadata(ownerSubject, { activateRouting: true });
+    return {
+      binding,
+      recovery: {
+        recovered: migration.parityVerified,
+        mode,
+        driveId: drive.driveId,
+        connectionStatus: binding.connectionStatus,
+        replayedCounts: migration.catalogueCounts,
+        parityVerified: migration.parityVerified,
+        detail: migration.parityVerified
+          ? 'Replayed control-plane metadata into external catalogue and restored verified connected routing.'
+          : 'Replay completed with parity warning.',
+        recoveredAt: now,
+      },
+    };
+  }
+
+  async disableCatalogueBinding(
+    ownerSubject: string,
+    input: { reason?: string } = {}
+  ): Promise<HydraCatalogueBindingRecord> {
+    const { drive } = await this.ensureDrive(ownerSubject);
+    const existing = this.store.getCatalogueBinding
+      ? await this.store.getCatalogueBinding(drive.driveId)
+      : null;
+    if (!existing) {
+      throw new HydraServiceError(
+        'No catalogue binding exists for this Hydrive.',
+        'CATALOGUE_AWAITING_ACCOUNT',
+        404
+      );
+    }
+    const now = this.nowIso();
+    const updated: HydraCatalogueBindingRecord = {
+      ...existing,
+      connectionStatus: 'disabled',
+      metadata: {
+        ...existing.metadata,
+        catalogueRoutingActive: false,
+        disabledAt: now,
+        disabledReason: input.reason ? String(input.reason).slice(0, 200) : 'Disabled by owner',
+      },
+      updatedAt: now,
+    };
+    return this.store.saveCatalogueBinding
+      ? this.store.saveCatalogueBinding(updated)
+      : updated;
   }
 
   async runDurableScheduledCycle(

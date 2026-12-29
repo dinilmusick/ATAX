@@ -513,6 +513,56 @@ test('HTTP Control Plane enforces authentication, CSRF same-origin, H1/H3, and s
   assert.equal(ov?.body.ok, true);
 });
 
+test('Folder Explorer API creates owner-scoped logical folders without provisioning storage', async () => {
+  const { service } = buildConfiguredService();
+  const runtime = createHydraRouteRuntime({}, {
+    service,
+    authenticate: async (req) => ({
+      authenticated: req.headers.get('x-test-auth') === 'valid',
+      ownerSubject: req.headers.get('x-test-owner') || 'owner-1',
+    }),
+  });
+
+  const created = await dispatchHydraRequest(
+    new Request('https://atax.test/api/hydra/folders', {
+      method: 'POST',
+      headers: {
+        'x-test-auth': 'valid',
+        'x-test-owner': 'owner-1',
+        origin: 'https://atax.test',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ logicalPath: 'Projects/ATAX/Source', sensitivity: 'standard' }),
+    }),
+    runtime
+  );
+  assert.equal(created?.status, 201);
+  assert.equal(created?.body.ok, true);
+  assert.equal((created?.body.folder as any).logicalPath, 'Projects/ATAX/Source');
+
+  const ownerOverview = await service.getOverview('owner-1');
+  assert.equal(ownerOverview.folders.some((folder) => folder.logicalPath === 'Projects/ATAX/Source'), true);
+
+  const otherOwnerOverview = await service.getOverview('owner-2');
+  assert.equal(otherOwnerOverview.folders.some((folder) => folder.logicalPath === 'Projects/ATAX/Source'), false);
+  assert.equal(ownerOverview.shards.primary.length, 0, 'folder creation must not initialize or provision storage shards');
+});
+
+test('Hydra catalogue migration adds database category support and defers external provisioning', () => {
+  const migrationPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/20261229100000_hydra_catalogue_bindings.sql'
+  );
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /hydra_catalogue_bindings/);
+  assert.match(sql, /UNIQUE REFERENCES public\.hydra_drives/);
+  assert.match(sql, /'supabase_db', 'neon'/);
+  assert.match(sql, /'git', 'bucket', 'database', 'physical'/);
+  assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
+  assert.doesNotMatch(sql, /CREATE DATABASE|CREATE SCHEMA|CREATE PROJECT/i);
+  assert.doesNotMatch(sql, /password|connection_string|api_key|secret_key/i);
+});
+
 test('Supabase migration enforces RLS on all 8 Hydra tables and contains zero raw credential columns', () => {
   const migrationPath = path.resolve(
     process.cwd(),
