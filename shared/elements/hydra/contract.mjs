@@ -2049,3 +2049,84 @@ export function validateHydraCatalogueBindingInput(input) {
       : null,
   };
 }
+
+// ── Per-Hydrive External Database Catalogue Contract ────────────────────────
+
+export const HYDRA_CATALOGUE_PROVIDERS = Object.freeze(['supabase_db', 'neon']);
+
+export const HYDRA_CATALOGUE_CONNECTION_STATUSES = Object.freeze([
+  'awaiting_account',
+  'awaiting_database',
+  'connected',
+  'degraded',
+  'disabled',
+]);
+
+export const HYDRA_CATALOGUE_SCHEMA_VERSION = 1;
+
+export const HYDRA_CATALOGUE_REQUIRED_TABLES = Object.freeze([
+  'hydra_catalogue_meta',
+  'hydra_catalogue_folders',
+  'hydra_catalogue_assets',
+  'hydra_catalogue_placements',
+  'hydra_catalogue_replicas',
+  'hydra_catalogue_policies',
+  'hydra_catalogue_integrity_checks',
+]);
+
+export function normalizeHydraCatalogueProvider(rawProvider) {
+  const norm = String(rawProvider || '').trim().toLowerCase();
+  if (norm === 'supabase' || norm === 'supabase_db' || norm === 'supabase_postgres') {
+    return 'supabase_db';
+  }
+  if (norm === 'neon' || norm === 'neon_db' || norm === 'neon_postgres') {
+    return 'neon';
+  }
+  return '';
+}
+
+export function buildHydraCatalogueTargetKey(provider, accountAlias, externalDatabaseRef) {
+  const p = normalizeHydraCatalogueProvider(provider);
+  const a = String(accountAlias || '').trim().toUpperCase();
+  const r = String(externalDatabaseRef || '').trim().toLowerCase();
+  if (!p || !a || !r) return null;
+  return `${p}::${a}::${r}`;
+}
+
+export function validateHydraCatalogueBindingInput(input) {
+  const errors = [];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { valid: false, errors: ['Catalogue binding payload must be an object.'] };
+  }
+  if (hasForbiddenHydraCredentials(input)) {
+    errors.push('Catalogue binding must not contain raw credentials, passwords, connection strings, or API keys.');
+  }
+  const provider = normalizeHydraCatalogueProvider(input.provider);
+  if (!provider || !HYDRA_CATALOGUE_PROVIDERS.includes(provider)) {
+    errors.push('Catalogue provider must be "supabase_db" or "neon".');
+  }
+  const accountAlias = String(input.accountAlias || '').trim();
+  if (!accountAlias || accountAlias.length > 120) {
+    errors.push('accountAlias is required and must be 1..120 characters.');
+  }
+  if (input.externalDatabaseRef !== undefined && input.externalDatabaseRef !== null) {
+    const ref = String(input.externalDatabaseRef).trim();
+    if (!ref || ref.length > 512) {
+      errors.push('externalDatabaseRef must be 1..512 characters when provided.');
+    }
+    if (/postgres(?:ql)?:\/\//i.test(ref) || /password=/i.test(ref) || /\bsbp_|\bneon_api_/i.test(ref)) {
+      errors.push('externalDatabaseRef must be a non-secret database/project identifier, never a connection URI or secret.');
+    }
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    normalized: errors.length === 0
+      ? {
+          provider,
+          accountAlias,
+          externalDatabaseRef: input.externalDatabaseRef != null ? String(input.externalDatabaseRef).trim() : null,
+        }
+      : null,
+  };
+}
