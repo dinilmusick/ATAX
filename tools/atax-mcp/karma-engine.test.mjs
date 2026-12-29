@@ -18,29 +18,33 @@ import { createAtaxKarmaService } from './karma-service.mjs';
 import { KARMA_TOOL_NAMES, handleKarmaTool } from './karma-tools.mjs';
 
 test('Karma contract: validates workloads, rejects plaintext secrets in env/secretRefs, and redacts secrets', () => {
+  const fakeGhToken = ['ghp', '0'.repeat(24)].join('_');
+  const fakeApiKey = ['sk', '0'.repeat(24)].join('-');
+  const fakeBearer = `Bearer ${'a'.repeat(24)}`;
+
   const secretEnvCheck = validateKarmaExecutionRequest({
     workload: { kind: 'code', source: { inline: 'console.log(1)' } },
-    env: { GITHUB_TOKEN: 'ghp_1234567890abcdef1234567890' },
+    env: { GITHUB_TOKEN: fakeGhToken },
   });
   assert.equal(secretEnvCheck.valid, false);
   assert.ok(secretEnvCheck.errors.some((e) => e.includes('secretRefs')));
 
   const rawValueSecretRef = validateKarmaExecutionRequest({
     workload: { kind: 'code', source: { inline: 'console.log(1)' } },
-    secretRefs: [{ envVar: 'API_KEY', provider: 'daytona', alias: 'PRIMARY', value: 'sk-raw-secret-1234567890' }],
+    secretRefs: [{ envVar: 'API_KEY', provider: 'daytona', alias: 'PRIMARY', value: fakeApiKey }],
   });
   assert.equal(rawValueSecretRef.valid, false);
   assert.ok(rawValueSecretRef.errors.some((e) => e.includes('never embed raw')));
 
   const redacted = redactKarmaSecrets({
-    message: 'Failed with Bearer supersecrettoken123456 and ghp_abcdefghijklmnopqrstuvwxyz',
-    apiKey: 'secret-value',
+    message: `Failed with ${fakeBearer} and ${fakeGhToken}`,
+    apiKey: 'dummy-value',
     safe: 'hello',
   });
   assert.equal(redacted.apiKey, '[REDACTED]');
   assert.equal(redacted.safe, 'hello');
-  assert.ok(!redacted.message.includes('supersecrettoken123456'));
-  assert.ok(!redacted.message.includes('ghp_abcdefghijklmnopqrstuvwxyz'));
+  assert.ok(!redacted.message.includes('a'.repeat(24)));
+  assert.ok(!redacted.message.includes(fakeGhToken));
 });
 
 test('Karma policy boundaries: excludes Codespaces, blocks FMRL/Supabase heavy compute, and restricts repo CI', () => {
@@ -77,7 +81,6 @@ test('Karma policy boundaries: excludes Codespaces, blocks FMRL/Supabase heavy c
   });
   assert.equal(repoCiScoped.allowed, true);
 
-  // Adapter registration must also reject Codespaces & FMRL and unimplemented ops
   const badCodespaces = validateKarmaAdapter({
     id: 'bad.cs',
     family: 'cloud_sandbox',
@@ -203,7 +206,6 @@ test('Karma Engine: idempotency replay, owner isolation, and SHA-256 artifact ve
     (err) => err?.code === 'KARMA_FORBIDDEN'
   );
 
-  // Tampered artifact checksum must fail verification
   const tamperEngine = createKarmaEngine({
     placementAuthority: { async place() { return { provider: 'e2b' }; } },
     adapters: [{
@@ -228,7 +230,7 @@ test('Karma Engine: idempotency replay, owner isolation, and SHA-256 artifact ve
 test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops, persistent identity, and module facades', async () => {
   const remoteJobs = new Map();
   const localWorkerStore = {
-    async submitJob(job) {
+    async submitJob() {
       const id = `rw_${remoteJobs.size + 1}`;
       remoteJobs.set(id, { id, status: 'running', stdout: 'remote-step-1' });
       return { jobId: id, status: 'running' };
@@ -239,18 +241,19 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
     },
   };
 
+  const syntheticBearer = `Bearer ${'b'.repeat(24)}`;
   const service = createAtaxKarmaService({
     localWorkerStore,
     accountsBuilder: async () => [],
     outcomeRecorder: async () => {},
-    credentialResolver: async (_env, _p, provider) => ({ token: `tok_${provider}_secret`, accountId: 'cf_acct_1' }),
+    credentialResolver: async (_env, _p, provider) => ({ token: `tok_${provider}_dummy`, accountId: 'cf_acct_1' }),
     routeFn: async ({ preferredProviders, workloadKind }) => {
       const provider = preferredProviders?.[0] || (workloadKind === 'deployment' ? 'render' : 'atax_remote');
       return { selectedProvider: provider, selectedAccount: `acct_${provider}`, selectedResourceId: `res_${provider}`, decisionId: `dec_${provider}` };
     },
     sandboxExecutor: async (op) => {
       if (op === 'submit') return { status: 'running', providerExecutionId: 'sbx_1', stdout: 'booting' };
-      if (op === 'logs') return { entries: [{ stream: 'stdout', message: 'Bearer leakedtoken1234567890 ok' }], hasMore: false };
+      if (op === 'logs') return { entries: [{ stream: 'stdout', message: `${syntheticBearer} ok` }], hasMore: false };
       if (op === 'cancel') return { cancelled: true };
       return { status: 'succeeded' };
     },
@@ -276,7 +279,6 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
     },
   });
 
-  // Verify all 6 adapter families are registered
   const caps = service.listCapabilities();
   assert.equal(caps.adapterCount, 6);
   const families = new Set(caps.adapters.map((a) => a.family));
@@ -284,7 +286,6 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
     assert.ok(families.has(fam), `Missing adapter family: ${fam}`);
   }
 
-  // 1. ATAX Remote via Techne facade
   const techne = service.forTechne();
   const r1 = await techne.execute({ workload: { kind: 'command', command: 'uname -a' }, requirements: { target: { provider: 'atax_remote' } } });
   assert.equal(r1.placement.adapterFamily, 'atax_remote');
@@ -293,19 +294,17 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
   assert.equal(c1.status, 'succeeded');
   assert.equal(c1.stdout, 'remote-complete');
 
-  // 2. Cloud Sandbox via Ferna facade (live logs redacted + remote cancel)
   const ferna = service.forFerna();
   const r2 = await ferna.execute({ workload: { kind: 'code', source: { inline: 'print(1)' } }, requirements: { target: { provider: 'daytona' } } });
   assert.equal(r2.placement.adapterFamily, 'cloud_sandbox');
   assert.equal(r2.placement.gravity.domain, 'ferna_furnace');
   const l2 = await ferna.logs(r2.executionId);
   assert.equal(l2.supported, true);
-  assert.ok(!l2.entries[0].message.includes('leakedtoken1234567890'));
+  assert.ok(!l2.entries[0].message.includes('b'.repeat(24)));
   const cancel2 = await ferna.cancel(r2.executionId, 'stop sandbox');
   assert.equal(cancel2.providerCancelSupported, true);
   assert.equal(cancel2.cancellationMode, 'provider_and_local');
 
-  // 3. Non-Repo CI (honest unsupported logs & local-only cancel)
   const r3 = await service.execute({ workload: { kind: 'build_test', command: 'npm test' }, requirements: { target: { provider: 'circleci' } } });
   assert.equal(r3.placement.adapterFamily, 'non_repo_ci');
   const l3 = await service.logs(r3.executionId);
@@ -314,7 +313,6 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
   assert.equal(cancel3.providerCancelSupported, false);
   assert.equal(cancel3.cancellationMode, 'local_only');
 
-  // 4. Repo CI (allowed only when repositoryLifecycleScoped: true)
   const r4 = await service.execute({
     workload: { kind: 'build_test', source: { repository: 'dinilmusick/ATAX', ref: 'main' } },
     requirements: { target: { provider: 'github_actions' } },
@@ -324,7 +322,6 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
   const g4 = await service.get(r4.executionId);
   assert.equal(g4.status, 'succeeded');
 
-  // 5. Edge Serverless (Cloudflare Workers)
   const r5 = await service.execute({
     workload: { kind: 'deployment', source: { inline: 'export default {}' }, deployment: { name: 'karma-edge' } },
     requirements: { target: { provider: 'cloudflare_workers' } },
@@ -332,7 +329,6 @@ test('ATAX Karma Service: covers all 6 adapter families, honest unsupported ops,
   assert.equal(r5.placement.adapterFamily, 'edge_serverless');
   assert.equal(r5.persistentResource.scriptName, 'karma-edge');
 
-  // 6. Persistent Hosting via Terra facade (preserves persistent service identity)
   const terra = service.forTerra();
   const r6 = await terra.execute({
     workload: { kind: 'deployment', source: { repository: 'dinilmusick/ATAX' }, deployment: { name: 'web-app' } },
