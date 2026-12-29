@@ -1399,6 +1399,43 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
     ];
   })() : [];
 
+  const renderCapacityBar = (role: 'primary' | 'mirror') => {
+    if (!overview) return null;
+    const shards = overview.shards[role] || [];
+    const categories = (['git', 'bucket', 'database', 'physical'] as const).map((category) => {
+      const matching = shards.filter((shard) => shard.category === category && shard.capacityStatus === 'verified');
+      const total = matching.reduce((sum, shard) => sum + (typeof shard.quotaTotalBytes === 'number' ? shard.quotaTotalBytes : 0), 0);
+      const used = matching.reduce((sum, shard) => {
+        if (typeof shard.quotaUsedBytes === 'number') return sum + shard.quotaUsedBytes;
+        if (typeof shard.quotaTotalBytes === 'number' && typeof shard.quotaAvailableBytes === 'number') {
+          return sum + Math.max(0, shard.quotaTotalBytes - shard.quotaAvailableBytes);
+        }
+        return sum;
+      }, 0);
+      return { category, total, used };
+    }).filter((entry) => entry.total > 0);
+    const totalBytes = categories.reduce((sum, entry) => sum + entry.total, 0);
+    const usedBytes = categories.reduce((sum, entry) => sum + entry.used, 0);
+    return (
+      <div className="min-w-[150px] max-w-[210px] flex flex-col gap-1" data-testid={`hydra-capacity-bar-${role}`}>
+        <div className="flex items-center justify-between gap-2 text-[9px] uppercase tracking-wider text-white/55">
+          <span>{role === 'primary' ? 'Primary' : 'Mirror'}</span>
+          <span>{totalBytes > 0 ? `${formatBytes(usedBytes)} / ${formatBytes(totalBytes)}` : 'Unverified'}</span>
+        </div>
+        <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/10" aria-label={`${role} verified used capacity`}>
+          {categories.map((entry) => (
+            <div
+              key={entry.category}
+              className={entry.category === 'git' ? 'bg-sky-400' : entry.category === 'bucket' ? 'bg-violet-400' : entry.category === 'database' ? 'bg-amber-300' : 'bg-emerald-400'}
+              style={{ width: totalBytes > 0 ? `${(entry.used / totalBytes) * 100}%` : '0%' }}
+              title={`${entry.category}: ${formatBytes(entry.used)} used of ${formatBytes(entry.total)}`}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div data-testid="hydra-view" className="relative h-full w-full">
       <ConstellationTileGrid
@@ -1412,6 +1449,12 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
         floatingNotices={floatingNotices}
         headerActions={
           <div className="flex items-center gap-3">
+            {viewMode === 'visualizer' && overview && (
+              <div className="hidden xl:flex items-center gap-3 border-r border-white/10 pr-3">
+                {renderCapacityBar('primary')}
+                {renderCapacityBar('mirror')}
+              </div>
+            )}
             <div className="inline-flex items-center rounded-xs border border-white/15 p-0.5">
               <button type="button" aria-pressed={viewMode === 'explorer'} onClick={() => setViewMode('explorer')} className={`px-2 py-1 text-[10px] uppercase tracking-wider rounded-xs cursor-pointer ${viewMode === 'explorer' ? 'bg-white/15 text-white' : 'text-white/55'}`}>Folder Explorer</button>
               <button type="button" aria-pressed={viewMode === 'visualizer'} onClick={() => setViewMode('visualizer')} className={`px-2 py-1 text-[10px] uppercase tracking-wider rounded-xs cursor-pointer ${viewMode === 'visualizer' ? 'bg-white/15 text-white' : 'text-white/55'}`}>Hydrive Visualizer</button>
