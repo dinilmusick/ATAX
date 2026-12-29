@@ -40,6 +40,14 @@ A folder is a logical namespace, not a provider-specific directory. Git reposito
 
 Folder policy supplies defaults; actual asset placements and verified replicas remain explicit because one folder may contain mixed content. The folder explorer must not infer that a replica exists merely because a policy requests one.
 
+## Current PR implementation
+
+- HydraView now defaults to Folder Explorer and reads folder/asset metadata from the existing authenticated Hydra overview response.
+- Users can create logical folders through the existing authenticated `POST /api/hydra/folders` route; this only writes the current Hydra metadata store and does not provision a provider directory or database.
+- Folder nodes reuse `ConstellationTileGrid`, preserve parent-child links, and open a detail overlay with contents, current primary/mirror placement references, protection status and backend namespace metadata.
+- Hydrive Visualizer is an alternate mode in the same Hydra component. It retains primary/mirror/third-mirror shard nodes and adds verified primary/mirror capacity bars; unknown capacity remains unverified.
+- The catalogue-binding migration aligns the existing shard, folder-default and asset-classification category constraints with the shared contract's `database` category.
+
 ## UI acceptance criteria
 
 1. Folder Explorer is the default Hydra view and uses ConstellationTileGrid.
@@ -49,6 +57,14 @@ Folder policy supplies defaults; actual asset placements and verified replicas r
 5. Capacity bars distinguish verified total, used and available capacity; unknown values remain unknown rather than becoming zero.
 6. Primary and all configured mirror layouts are represented without assuming a fixed mirror count.
 7. Database catalogue binding state is infrastructure metadata, not a user-created content folder.
+
+## Remaining implementation after accounts are added
+
+- Add runtime account binding and validation against the user's two explicitly selected Supabase/Neon Vault accounts.
+- Implement a provider-backed catalogue adapter for the external per-Hydrive PostgreSQL databases.
+- Add an explicit, separately authorized bootstrap/verification operation. It must not run on deploy, account discovery, or ordinary folder creation.
+- Route folder, asset, placement, replica, policy and integrity catalogue reads/writes through the bound Hydrive database only after verified bootstrap, with safe control-plane recovery.
+- Add integration tests for owner isolation, per-drive database isolation, unbound-drive behavior, database-shard availability, and rollback/rebind.
 
 ## Rollout sequence
 
