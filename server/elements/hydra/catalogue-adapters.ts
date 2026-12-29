@@ -584,4 +584,576 @@ abstract class SqlHydraCatalogueAdapter implements HydraCatalogueAdapter {
       detail: 'Catalogue schema, ownership stamp, and read connectivity verified.',
     };
   }
+
+  async listFolders(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueFolderRow[]> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `SELECT * FROM ${schema}.hydra_catalogue_folders WHERE drive_id = ${sqlString(driveId)} ORDER BY logical_path ASC;`,
+      { readOnly: true }
+    );
+    return rows.map(mapSqlFolderRow);
+  }
+
+  async upsertFolder(target: HydraCatalogueTarget, folder: HydraCatalogueFolderRow): Promise<HydraCatalogueFolderRow> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `INSERT INTO ${schema}.hydra_catalogue_folders
+        (folder_id, drive_id, owner_subject, logical_path, default_category, sensitivity, backend_namespace_map, created_at, updated_at)
+       VALUES
+        (${sqlString(folder.folderId)}, ${sqlString(folder.driveId)}, ${sqlString(folder.ownerSubject)}, ${sqlString(folder.logicalPath)},
+         ${sqlString(folder.defaultCategory)}, ${sqlString(folder.sensitivity)}, ${sqlJsonb(folder.backendNamespaceMap)},
+         ${sqlTimestamptz(folder.createdAt)}, ${sqlTimestamptz(folder.updatedAt)})
+       ON CONFLICT (drive_id, logical_path) DO UPDATE SET
+        default_category = EXCLUDED.default_category,
+        sensitivity = EXCLUDED.sensitivity,
+        backend_namespace_map = EXCLUDED.backend_namespace_map,
+        updated_at = EXCLUDED.updated_at
+       RETURNING *;`,
+      { readOnly: false }
+    );
+    return rows[0] ? mapSqlFolderRow(rows[0]) : { ...folder };
+  }
+
+  async listAssets(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueAssetRow[]> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `SELECT * FROM ${schema}.hydra_catalogue_assets WHERE drive_id = ${sqlString(driveId)} ORDER BY logical_path ASC;`,
+      { readOnly: true }
+    );
+    return rows.map(mapSqlAssetRow);
+  }
+
+  async getAsset(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    assetId: string
+  ): Promise<HydraCatalogueAssetRow | null> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `SELECT * FROM ${schema}.hydra_catalogue_assets WHERE drive_id = ${sqlString(driveId)} AND asset_id = ${sqlString(assetId)} LIMIT 1;`,
+      { readOnly: true }
+    );
+    return rows[0] ? mapSqlAssetRow(rows[0]) : null;
+  }
+
+  async getAssetByPath(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    logicalPath: string
+  ): Promise<HydraCatalogueAssetRow | null> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `SELECT * FROM ${schema}.hydra_catalogue_assets WHERE drive_id = ${sqlString(driveId)} AND logical_path = ${sqlString(logicalPath)} LIMIT 1;`,
+      { readOnly: true }
+    );
+    return rows[0] ? mapSqlAssetRow(rows[0]) : null;
+  }
+
+  async upsertAsset(target: HydraCatalogueTarget, asset: HydraCatalogueAssetRow): Promise<HydraCatalogueAssetRow> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `INSERT INTO ${schema}.hydra_catalogue_assets (
+        asset_id, drive_id, owner_subject, logical_path, folder_path, filename, mime_type,
+        size_bytes, sha256_checksum, classification_category, classification_reason, sensitivity,
+        protection_status, primary_shard_id, primary_object_key, primary_verified_at,
+        mirror_shard_id, mirror_object_key, mirror_verified_at, desired_mirror_shard_id,
+        placement_state, placement_version, placement_updated_at, migration_target_shard_id,
+        migration_target_object_key, retry_count, last_error, deleted_at, metadata, created_at, updated_at
+      ) VALUES (
+        ${sqlString(asset.assetId)}, ${sqlString(asset.driveId)}, ${sqlString(asset.ownerSubject)},
+        ${sqlString(asset.logicalPath)}, ${sqlString(asset.folderPath)}, ${sqlString(asset.filename)},
+        ${sqlString(asset.mimeType)}, ${sqlInt(asset.sizeBytes, 0)}, ${sqlString(asset.sha256Checksum)},
+        ${sqlString(asset.classificationCategory)}, ${sqlString(asset.classificationReason)}, ${sqlString(asset.sensitivity)},
+        ${sqlString(asset.protectionStatus)}, ${sqlString(asset.primaryShardId)}, ${sqlString(asset.primaryObjectKey)},
+        ${sqlTimestamptz(asset.primaryVerifiedAt)}, ${sqlString(asset.mirrorShardId)}, ${sqlString(asset.mirrorObjectKey)},
+        ${sqlTimestamptz(asset.mirrorVerifiedAt)}, ${sqlString(asset.desiredMirrorShardId ?? null)},
+        ${sqlString(asset.placementState ?? 'aligned')}, ${sqlInt(asset.placementVersion ?? 1, 1)},
+        ${sqlTimestamptz(asset.placementUpdatedAt ?? asset.updatedAt)}, ${sqlString(asset.migrationTargetShardId ?? null)},
+        ${sqlString(asset.migrationTargetObjectKey ?? null)}, ${sqlInt(asset.retryCount ?? 0, 0)},
+        ${sqlString(asset.lastError ?? null)}, ${sqlTimestamptz(asset.deletedAt)}, ${sqlJsonb(asset.metadata)},
+        ${sqlTimestamptz(asset.createdAt)}, ${sqlTimestamptz(asset.updatedAt)}
+      )
+      ON CONFLICT (asset_id) DO UPDATE SET
+        logical_path = EXCLUDED.logical_path,
+        folder_path = EXCLUDED.folder_path,
+        filename = EXCLUDED.filename,
+        mime_type = EXCLUDED.mime_type,
+        size_bytes = EXCLUDED.size_bytes,
+        sha256_checksum = EXCLUDED.sha256_checksum,
+        classification_category = EXCLUDED.classification_category,
+        classification_reason = EXCLUDED.classification_reason,
+        sensitivity = EXCLUDED.sensitivity,
+        protection_status = EXCLUDED.protection_status,
+        primary_shard_id = EXCLUDED.primary_shard_id,
+        primary_object_key = EXCLUDED.primary_object_key,
+        primary_verified_at = EXCLUDED.primary_verified_at,
+        mirror_shard_id = EXCLUDED.mirror_shard_id,
+        mirror_object_key = EXCLUDED.mirror_object_key,
+        mirror_verified_at = EXCLUDED.mirror_verified_at,
+        desired_mirror_shard_id = EXCLUDED.desired_mirror_shard_id,
+        placement_state = EXCLUDED.placement_state,
+        placement_version = EXCLUDED.placement_version,
+        placement_updated_at = EXCLUDED.placement_updated_at,
+        migration_target_shard_id = EXCLUDED.migration_target_shard_id,
+        migration_target_object_key = EXCLUDED.migration_target_object_key,
+        retry_count = EXCLUDED.retry_count,
+        last_error = EXCLUDED.last_error,
+        deleted_at = EXCLUDED.deleted_at,
+        metadata = EXCLUDED.metadata,
+        updated_at = EXCLUDED.updated_at
+      RETURNING *;`,
+      { readOnly: false }
+    );
+    return rows[0] ? mapSqlAssetRow(rows[0]) : { ...asset };
+  }
+
+  async upsertPlacements(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    placements: HydraCataloguePlacementRow[]
+  ): Promise<number> {
+    if (placements.length === 0) return 0;
+    const schema = this.resolveSchemaName(target);
+    const statements = placements.map(
+      (p) => `INSERT INTO ${schema}.hydra_catalogue_placements
+        (placement_id, drive_id, asset_id, primary_shard_id, primary_object_key, mirror_shard_id, mirror_object_key, desired_mirror_shard_id, placement_state, placement_version, updated_at)
+       VALUES
+        (${sqlString(p.placementId)}, ${sqlString(driveId)}, ${sqlString(p.assetId)}, ${sqlString(p.primaryShardId)},
+         ${sqlString(p.primaryObjectKey)}, ${sqlString(p.mirrorShardId)}, ${sqlString(p.mirrorObjectKey)},
+         ${sqlString(p.desiredMirrorShardId)}, ${sqlString(p.placementState)}, ${sqlInt(p.placementVersion, 1)}, ${sqlTimestamptz(p.updatedAt)})
+       ON CONFLICT (placement_id) DO UPDATE SET
+        primary_shard_id = EXCLUDED.primary_shard_id,
+        primary_object_key = EXCLUDED.primary_object_key,
+        mirror_shard_id = EXCLUDED.mirror_shard_id,
+        mirror_object_key = EXCLUDED.mirror_object_key,
+        desired_mirror_shard_id = EXCLUDED.desired_mirror_shard_id,
+        placement_state = EXCLUDED.placement_state,
+        placement_version = EXCLUDED.placement_version,
+        updated_at = EXCLUDED.updated_at;`
+    );
+    await this.executeSql(target, statements.join('\n'), { readOnly: false });
+    return placements.length;
+  }
+
+  async upsertReplicas(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    replicas: HydraCatalogueReplicaRow[]
+  ): Promise<number> {
+    if (replicas.length === 0) return 0;
+    const schema = this.resolveSchemaName(target);
+    const statements = replicas.map(
+      (r) => `INSERT INTO ${schema}.hydra_catalogue_replicas
+        (replica_id, drive_id, asset_id, shard_id, role, provider, object_key, sha256_checksum, size_bytes, verified_at, status, updated_at)
+       VALUES
+        (${sqlString(r.replicaId)}, ${sqlString(driveId)}, ${sqlString(r.assetId)}, ${sqlString(r.shardId)},
+         ${sqlString(r.role)}, ${sqlString(r.provider)}, ${sqlString(r.objectKey)}, ${sqlString(r.sha256Checksum)},
+         ${sqlInt(r.sizeBytes, 0)}, ${sqlTimestamptz(r.verifiedAt)}, ${sqlString(r.status)}, ${sqlTimestamptz(r.updatedAt)})
+       ON CONFLICT (replica_id) DO UPDATE SET
+        shard_id = EXCLUDED.shard_id,
+        role = EXCLUDED.role,
+        provider = EXCLUDED.provider,
+        object_key = EXCLUDED.object_key,
+        sha256_checksum = EXCLUDED.sha256_checksum,
+        size_bytes = EXCLUDED.size_bytes,
+        verified_at = EXCLUDED.verified_at,
+        status = EXCLUDED.status,
+        updated_at = EXCLUDED.updated_at;`
+    );
+    await this.executeSql(target, statements.join('\n'), { readOnly: false });
+    return replicas.length;
+  }
+
+  async upsertPolicies(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    policies: HydraCataloguePolicyRow[]
+  ): Promise<number> {
+    if (policies.length === 0) return 0;
+    const schema = this.resolveSchemaName(target);
+    const statements = policies.map(
+      (p) => `INSERT INTO ${schema}.hydra_catalogue_policies
+        (policy_id, drive_id, policy_kind, scope_key, config, updated_at)
+       VALUES
+        (${sqlString(p.policyId)}, ${sqlString(driveId)}, ${sqlString(p.policyKind)}, ${sqlString(p.scopeKey)},
+         ${sqlJsonb(p.config)}, ${sqlTimestamptz(p.updatedAt)})
+       ON CONFLICT (policy_id) DO UPDATE SET
+        policy_kind = EXCLUDED.policy_kind,
+        scope_key = EXCLUDED.scope_key,
+        config = EXCLUDED.config,
+        updated_at = EXCLUDED.updated_at;`
+    );
+    await this.executeSql(target, statements.join('\n'), { readOnly: false });
+    return policies.length;
+  }
+
+  async recordIntegrityCheck(
+    target: HydraCatalogueTarget,
+    check: HydraCatalogueIntegrityCheckRecord
+  ): Promise<HydraCatalogueIntegrityCheckRecord> {
+    const schema = this.resolveSchemaName(target);
+    const rows = await this.executeSql(
+      target,
+      `INSERT INTO ${schema}.hydra_catalogue_integrity_checks
+        (check_id, drive_id, check_type, status, detail, counts, checked_at)
+       VALUES
+        (${sqlString(check.checkId)}, ${sqlString(check.driveId)}, ${sqlString(check.checkType)},
+         ${sqlString(check.status)}, ${sqlString(check.detail)}, ${sqlJsonb(check.counts)}, ${sqlTimestamptz(check.checkedAt)})
+       ON CONFLICT (check_id) DO UPDATE SET
+        status = EXCLUDED.status,
+        detail = EXCLUDED.detail,
+        counts = EXCLUDED.counts,
+        checked_at = EXCLUDED.checked_at
+       RETURNING *;`,
+      { readOnly: false }
+    );
+    return rows[0] ? mapSqlIntegrityRow(rows[0]) : { ...check };
+  }
+
+  async listIntegrityChecks(
+    target: HydraCatalogueTarget,
+    driveId: string,
+    limit = 20
+  ): Promise<HydraCatalogueIntegrityCheckRecord[]> {
+    const schema = this.resolveSchemaName(target);
+    const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const rows = await this.executeSql(
+      target,
+      `SELECT * FROM ${schema}.hydra_catalogue_integrity_checks WHERE drive_id = ${sqlString(driveId)} ORDER BY checked_at DESC LIMIT ${safeLimit};`,
+      { readOnly: true }
+    );
+    return rows.map(mapSqlIntegrityRow);
+  }
+
+  async getTableCounts(target: HydraCatalogueTarget, driveId: string): Promise<HydraCatalogueTableCounts> {
+    const schema = this.resolveSchemaName(target);
+    const d = sqlString(driveId);
+    const rows = await this.executeSql(
+      target,
+      `SELECT
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_folders WHERE drive_id = ${d}) AS folders,
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_assets WHERE drive_id = ${d}) AS assets,
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_placements WHERE drive_id = ${d}) AS placements,
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_replicas WHERE drive_id = ${d}) AS replicas,
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_policies WHERE drive_id = ${d}) AS policies,
+        (SELECT COUNT(*)::int FROM ${schema}.hydra_catalogue_integrity_checks WHERE drive_id = ${d}) AS integrity_checks;`,
+      { readOnly: true }
+    );
+    const r = rows[0] || {};
+    return {
+      folders: Number(r.folders ?? 0),
+      assets: Number(r.assets ?? 0),
+      placements: Number(r.placements ?? 0),
+      replicas: Number(r.replicas ?? 0),
+      policies: Number(r.policies ?? 0),
+      integrityChecks: Number(r.integrity_checks ?? 0),
+    };
+  }
+}
+
+// ── Live Supabase Postgres Catalogue Adapter ────────────────────────────────
+
+export interface SupabaseCatalogueTargetRef {
+  projectRef: string;
+  schema: string;
+}
+
+export function parseSupabaseCatalogueRef(externalDatabaseRef: string): SupabaseCatalogueTargetRef {
+  const raw = String(externalDatabaseRef || '').trim();
+  const [refPart, schemaPart] = raw.split(':');
+  const projectRef = (refPart || '').trim();
+  if (!/^[a-z0-9_-]{4,64}$/i.test(projectRef)) {
+    throw new HydraAdapterError(
+      'Invalid Supabase externalDatabaseRef; expected "<project_ref>" or "<project_ref>:<schema>".',
+      'INVALID_DATABASE_REF',
+      { retryable: false, statusCode: 400 }
+    );
+  }
+  return {
+    projectRef,
+    schema: assertSafeSchemaName(schemaPart || 'public'),
+  };
+}
+
+export class SupabaseCatalogueAdapter extends SqlHydraCatalogueAdapter {
+  readonly provider = 'supabase_db' as const;
+  private readonly env: Record<string, string | undefined>;
+  private readonly fetchImpl: typeof fetch;
+  private readonly tokenResolver: LiveGitTokenResolver;
+  private readonly apiBase: string;
+
+  constructor(
+    env: Record<string, string | undefined>,
+    fetchImpl: typeof fetch = fetch,
+    tokenResolver: LiveGitTokenResolver = resolveVaultTokenFromEnv,
+    apiBase = 'https://api.supabase.com/v1'
+  ) {
+    super();
+    this.env = env;
+    this.fetchImpl =
+      fetchImpl === globalThis.fetch
+        ? (input, init) => globalThis.fetch(input, init)
+        : (input, init) => fetchImpl(input, init);
+    this.tokenResolver = tokenResolver;
+    this.apiBase = apiBase.replace(/\/+$/, '');
+  }
+
+  protected override resolveSchemaName(target: HydraCatalogueTarget): string {
+    return parseSupabaseCatalogueRef(target.externalDatabaseRef).schema;
+  }
+
+  private requireToken(accountAlias: string): string {
+    const token = this.tokenResolver('supabase_db', accountAlias, this.env);
+    if (!token) {
+      throw new HydraAdapterError(
+        `No Vault credential available for Supabase account "${accountAlias}".`,
+        'CREDENTIAL_UNAVAILABLE',
+        { retryable: false, statusCode: 401 }
+      );
+    }
+    return token;
+  }
+
+  protected async executeSql(
+    target: HydraCatalogueTarget,
+    sql: string,
+    options: { readOnly?: boolean } = {}
+  ): Promise<Record<string, any>[]> {
+    const token = this.requireToken(target.accountAlias);
+    const { projectRef } = parseSupabaseCatalogueRef(target.externalDatabaseRef);
+    const endpoint = options.readOnly ? 'database/query/read-only' : 'database/query';
+    const url = `${this.apiBase}/projects/${encodeURIComponent(projectRef)}/${endpoint}`;
+
+    const resp = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'ATAX-Hydra-Catalogue/1.0',
+      },
+      body: JSON.stringify({ query: sql }),
+    });
+
+    if (!resp.ok) {
+      const code =
+        resp.status === 401 || resp.status === 403
+          ? 'CREDENTIAL_UNAUTHORIZED'
+          : resp.status === 404
+            ? 'DATABASE_NOT_FOUND'
+            : resp.status >= 500
+              ? 'PROVIDER_OUTAGE'
+              : 'CATALOGUE_QUERY_FAILED';
+      throw new HydraAdapterError(
+        `Supabase catalogue query failed with HTTP ${resp.status} for project "${projectRef}".`,
+        code,
+        { retryable: resp.status >= 500 || resp.status === 429, statusCode: resp.status }
+      );
+    }
+
+    const parsed = await resp.json().catch(() => []);
+    if (Array.isArray(parsed)) return parsed as Record<string, any>[];
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).rows)) {
+      return (parsed as any).rows as Record<string, any>[];
+    }
+    return [];
+  }
+}
+
+// ── Live Neon Postgres Catalogue Adapter ────────────────────────────────────
+
+export interface NeonCatalogueTargetRef {
+  projectId: string;
+  branchId: string | null;
+  databaseName: string;
+  roleName: string;
+  schema: string;
+}
+
+export function parseNeonCatalogueRef(externalDatabaseRef: string): NeonCatalogueTargetRef {
+  const raw = String(externalDatabaseRef || '').trim();
+  // Supports:
+  //   "<project_id>"
+  //   "<project_id>/<branch_id>/<database_name>"
+  //   "<project_id>/<branch_id>/<database_name>:<role_name>"
+  //   "<project_id>:<database_name>:<role_name>"
+  let projectId = '';
+  let branchId: string | null = null;
+  let databaseName = 'neondb';
+  let roleName = 'neondb_owner';
+  const schema = 'public';
+
+  if (raw.includes('/')) {
+    const [p, b, dbAndRole] = raw.split('/');
+    projectId = (p || '').trim();
+    branchId = (b || '').trim() || null;
+    if (dbAndRole) {
+      const [db, role] = dbAndRole.split(':');
+      if (db?.trim()) databaseName = db.trim();
+      if (role?.trim()) roleName = role.trim();
+    }
+  } else if (raw.includes(':')) {
+    const [p, db, role] = raw.split(':');
+    projectId = (p || '').trim();
+    if (db?.trim()) databaseName = db.trim();
+    if (role?.trim()) roleName = role.trim();
+  } else {
+    projectId = raw;
+  }
+
+  if (!/^[A-Za-z0-9_-]{2,128}$/.test(projectId)) {
+    throw new HydraAdapterError(
+      'Invalid Neon externalDatabaseRef; expected "<project_id>" or "<project_id>/<branch_id>/<database>".',
+      'INVALID_DATABASE_REF',
+      { retryable: false, statusCode: 400 }
+    );
+  }
+  return { projectId, branchId, databaseName, roleName, schema };
+}
+
+export class NeonCatalogueAdapter extends SqlHydraCatalogueAdapter {
+  readonly provider = 'neon' as const;
+  private readonly env: Record<string, string | undefined>;
+  private readonly fetchImpl: typeof fetch;
+  private readonly tokenResolver: LiveGitTokenResolver;
+  private readonly apiBase: string;
+  // Ephemeral in-memory cache of resolved connection host/URI (never persisted or serialized).
+  private readonly resolvedEndpoints = new Map<string, { host: string; connectionString: string; expiresAt: number }>();
+
+  constructor(
+    env: Record<string, string | undefined>,
+    fetchImpl: typeof fetch = fetch,
+    tokenResolver: LiveGitTokenResolver = resolveVaultTokenFromEnv,
+    apiBase = 'https://console.neon.tech/api/v2'
+  ) {
+    super();
+    this.env = env;
+    this.fetchImpl =
+      fetchImpl === globalThis.fetch
+        ? (input, init) => globalThis.fetch(input, init)
+        : (input, init) => fetchImpl(input, init);
+    this.tokenResolver = tokenResolver;
+    this.apiBase = apiBase.replace(/\/+$/, '');
+  }
+
+  private requireToken(accountAlias: string): string {
+    const token = this.tokenResolver('neon', accountAlias, this.env);
+    if (!token) {
+      throw new HydraAdapterError(
+        `No Vault credential available for Neon account "${accountAlias}".`,
+        'CREDENTIAL_UNAVAILABLE',
+        { retryable: false, statusCode: 401 }
+      );
+    }
+    return token;
+  }
+
+  private async resolveNeonSqlEndpoint(
+    target: HydraCatalogueTarget,
+    token: string
+  ): Promise<{ host: string; connectionString: string }> {
+    const cacheKey = `${target.accountAlias}::${target.externalDatabaseRef}`;
+    const cached = this.resolvedEndpoints.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { host: cached.host, connectionString: cached.connectionString };
+    }
+
+    const parsed = parseNeonCatalogueRef(target.externalDatabaseRef);
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'User-Agent': 'ATAX-Hydra-Catalogue/1.0',
+    };
+
+    const qs = new URLSearchParams({
+      database_name: parsed.databaseName,
+      role_name: parsed.roleName,
+    });
+    if (parsed.branchId) qs.set('branch_id', parsed.branchId);
+
+    const uriResp = await this.fetchImpl(
+      `${this.apiBase}/projects/${encodeURIComponent(parsed.projectId)}/connection_uri?${qs.toString()}`,
+      { method: 'GET', headers }
+    );
+    if (!uriResp.ok) {
+      throw new HydraAdapterError(
+        `Neon connection resolution failed with HTTP ${uriResp.status} for project "${parsed.projectId}".`,
+        uriResp.status === 401 || uriResp.status === 403 ? 'CREDENTIAL_UNAUTHORIZED' : 'PROVIDER_OUTAGE',
+        { retryable: uriResp.status >= 500, statusCode: uriResp.status }
+      );
+    }
+    const uriPayload = (await uriResp.json().catch(() => ({}))) as { uri?: string };
+    const connectionString = String(uriPayload.uri || '').trim();
+    if (!connectionString || !/^postgres(?:ql)?:\/\//i.test(connectionString)) {
+      throw new HydraAdapterError(
+        `Neon API did not return a valid connection target for project "${parsed.projectId}".`,
+        'DATABASE_NOT_FOUND',
+        { retryable: false, statusCode: 502 }
+      );
+    }
+
+    let host = '';
+    try {
+      const u = new URL(connectionString);
+      host = u.hostname;
+    } catch {
+      throw new HydraAdapterError(
+        `Neon returned an unparseable endpoint host for project "${parsed.projectId}".`,
+        'CATALOGUE_QUERY_FAILED',
+        { retryable: false, statusCode: 502 }
+      );
+    }
+
+    this.resolvedEndpoints.set(cacheKey, {
+      host,
+      connectionString,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+    return { host, connectionString };
+  }
+
+  protected async executeSql(
+    target: HydraCatalogueTarget,
+    sql: string,
+    _options: { readOnly?: boolean } = {}
+  ): Promise<Record<string, any>[]> {
+    const token = this.requireToken(target.accountAlias);
+    const { host, connectionString } = await this.resolveNeonSqlEndpoint(target, token);
+
+    const resp = await this.fetchImpl(`https://${host}/sql`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Neon-Connection-String': connectionString,
+        'User-Agent': 'ATAX-Hydra-Catalogue/1.0',
+      },
+      body: JSON.stringify({ query: sql, params: [] }),
+    });
+
+    if (!resp.ok) {
+      const code =
+        resp.status === 401 || resp.status === 403
+          ? 'CREDENTIAL_UNAUTHORIZED'
+          : resp.status >= 500
+            ? 'PROVIDER_OUTAGE'
+            : 'CATALOGUE_QUERY_FAILED';
+      throw new HydraAdapterError(
+        `Neon SQL-over-HTTP query failed with HTTP ${resp.status} for "${target.externalDatabaseRef}".`,
+        code,
+        { retryable: resp.status >= 500 || resp.status === 429, statusCode: resp.status }
+      );
+    }
+
+    const parsed = (await resp.json().catch(() => ({}))) as { rows?: Record<string, any>[] } | Record<string, any>[];
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && Array.isArray(parsed.rows)) return parsed.rows;
+    return [];
+  }
 }
