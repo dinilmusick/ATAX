@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Folder,
   GitBranch,
   Search,
   HardDrive,
@@ -175,13 +176,32 @@ interface HydraOverviewPayload {
     >;
     missingCategories: Array<{ category: HydraCategory; missingOn: HydraLayoutRole }>;
   };
+  folders: Array<{
+    folderId: string;
+    driveId: string;
+    ownerSubject: string;
+    logicalPath: string;
+    defaultCategory: HydraCategory | null;
+    sensitivity: string;
+    backendNamespaceMap: Record<string, unknown>;
+    createdAt: string;
+    updatedAt: string;
+  }>;
   assets: Array<{
     assetId: string;
     logicalPath: string;
+    folderPath: string;
+    filename: string;
+    mimeType: string;
     classificationCategory: HydraCategory;
     protectionStatus: string;
     sizeBytes: number;
     sensitivity: string;
+    primaryShardId: string | null;
+    primaryObjectKey: string | null;
+    mirrorShardId: string | null;
+    mirrorObjectKey: string | null;
+    sha256Checksum: string;
     updatedAt: string;
   }>;
   tombstones: Array<{
@@ -280,6 +300,7 @@ const CATEGORY_META: Record<HydraCategory, { label: string; icon: React.Componen
 
 export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 74 }: HydraViewProps) {
   const [overview, setOverview] = useState<HydraOverviewPayload | null>(null);
+  const [viewMode, setViewMode] = useState<'explorer' | 'visualizer'>('explorer');
   const [vaultAccounts, setVaultAccounts] = useState<Array<{
     accountId: string;
     vaultProvider: string;
@@ -863,6 +884,84 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
     </div>
   );
 
+  const folderExplorerGroups: ConstellationMenuGroup[] = overview ? (() => {
+    const folders = [...(overview.folders || [])].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
+    const folderByPath = new Map(folders.map((folder) => [folder.logicalPath.replace(/\\/$/, ''), folder]));
+    const shardById = new Map(allShardsFlat.map((shard) => [shard.shardId, shard]));
+    const items: ConstellationMenuItem[] = folders.map((folder) => {
+      const folderPath = folder.logicalPath.replace(/\\/$/, '');
+      const parentPath = folderPath.includes('/') ? folderPath.slice(0, folderPath.lastIndexOf('/')) : '';
+      const parent = folderByPath.get(parentPath);
+      const assets = overview.assets.filter((asset) =>
+        asset.folderPath === folder.logicalPath ||
+        asset.folderPath === folderPath ||
+        asset.logicalPath.startsWith(`${folderPath}/`)
+      );
+      const totalBytes = assets.reduce((sum, asset) => sum + (Number.isFinite(asset.sizeBytes) ? asset.sizeBytes : 0), 0);
+      const categoryCounts = assets.reduce<Record<string, number>>((counts, asset) => {
+        counts[asset.classificationCategory] = (counts[asset.classificationCategory] || 0) + 1;
+        return counts;
+      }, {});
+      return {
+        id: `hydra-folder-${folder.folderId}`,
+        title: folderPath.split('/').pop() || folderPath,
+        shortLabel: shortConstellationLabel(folderPath.split('/').pop() || folderPath, 14),
+        subtitle: `${assets.length} item(s) · ${formatBytes(totalBytes)}`,
+        description: folderPath,
+        meta: Object.entries(categoryCounts).map(([category, count]) => `${category}: ${count}`).join(' · ') || 'Empty folder',
+        icon: <Folder className="w-5 h-5" aria-hidden="true" />,
+        parentId: parent ? `hydra-folder-${parent.folderId}` : undefined,
+        ariaLabel: `Hydra folder ${folderPath}`,
+        overlayWidthClass: 'w-[min(620px,calc(100vw-32px))]',
+        overlaySubtitle: `${assets.length} assets · ${formatBytes(totalBytes)} · ${folder.sensitivity}`,
+        overlayContent: (
+          <div className="flex flex-col gap-3 text-xs font-mono">
+            <div className="grid grid-cols-2 gap-2 border-b border-white/[0.1] pb-3">
+              <div><div className="text-[10px] uppercase text-white/45">Folder ID</div><div className="break-all text-white/85">{folder.folderId}</div></div>
+              <div><div className="text-[10px] uppercase text-white/45">Default category</div><div className="text-white/85">{folder.defaultCategory || 'Automatic'}</div></div>
+              <div className="col-span-2"><div className="text-[10px] uppercase text-white/45">Logical path</div><div className="break-all text-white/90">{folderPath}</div></div>
+              <div><div className="text-[10px] uppercase text-white/45">Sensitivity</div><div className="text-white/85">{folder.sensitivity}</div></div>
+              <div><div className="text-[10px] uppercase text-white/45">Updated</div><div className="text-white/85">{formatTimestamp(folder.updatedAt)}</div></div>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-white/55">Contents ({assets.length})</div>
+              {assets.length === 0 ? <p className="text-white/45">This folder has no indexed assets yet.</p> : assets.map((asset) => {
+                const primary = asset.primaryShardId ? shardById.get(asset.primaryShardId) : undefined;
+                const mirror = asset.mirrorShardId ? shardById.get(asset.mirrorShardId) : undefined;
+                return (
+                  <div key={asset.assetId} className="border-b border-white/[0.08] py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-white/90">{asset.filename || asset.logicalPath.split('/').pop()}</span>
+                      <span className="shrink-0 text-white/50">{formatBytes(asset.sizeBytes)}</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-white/50">
+                      <span>{asset.mimeType || asset.classificationCategory}</span>
+                      <span>Primary: {primary ? `${primary.provider} · ${primary.targetNamespace}` : 'Unassigned'}</span>
+                      <span>Mirror: {mirror ? `${mirror.provider} · ${mirror.targetNamespace}` : 'None verified'}</span>
+                      <span className={asset.protectionStatus === 'protected' ? 'text-emerald-300' : 'text-amber-300'}>{asset.protectionStatus}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="border-t border-white/[0.1] pt-2">
+              <div className="mb-1 text-[10px] uppercase tracking-wider text-white/55">Backend namespace references</div>
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-[10px] text-white/55">{JSON.stringify(folder.backendNamespaceMap || {}, null, 2)}</pre>
+            </div>
+          </div>
+        ),
+      };
+    });
+    return [{
+      id: 'hydra-folder-explorer',
+      label: 'My Folders',
+      subtitle: `${folders.length} folder(s) · database-backed catalogue`,
+      motif: 'cluster',
+      tone: 'primary',
+      items,
+    }];
+  })() : [];
+
   const hydraGroups: ConstellationMenuGroup[] = overview ? (() => {
     const layoutItems: ConstellationMenuItem[] = (['primary', 'mirror'] as const).map((role) => {
       const layoutMeta = overview.layouts[role];
@@ -1249,22 +1348,24 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       <ConstellationTileGrid
         fullScreen
         overlayTopOffsetPx={overlayTopOffsetPx}
-        groups={hydraGroups}
+        groups={viewMode === 'explorer' ? folderExplorerGroups : hydraGroups}
         ariaLabel="Hydra Constellation Menu"
-        canvasTitle="Hydra"
-        canvasSubtitle="Click to center · Double-click for details & controls"
+        canvasTitle={viewMode === 'explorer' ? 'Hydra Folder Explorer' : 'Hydrive Visualizer'}
+        canvasSubtitle={viewMode === 'explorer' ? 'Your folders · Double-click to inspect contents and storage locations' : 'Primary and mirror composition · Double-click for shard details'}
         canvasTestId="hydra-constellation-canvas"
         floatingNotices={floatingNotices}
         headerActions={
-          <button
-            type="button"
-            disabled={actionBusy}
-            onClick={() => void handleSyncNow()}
-            className="inline-flex items-center gap-1.5 text-[11px] font-sans uppercase tracking-[0.08em] text-white/70 hover:text-white cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${actionBusy ? 'animate-spin' : ''}`} />
-            Sync Now
-          </button>
+          <div className="flex items-center gap-3">
+            <div className="inline-flex items-center rounded-xs border border-white/15 p-0.5">
+              <button type="button" aria-pressed={viewMode === 'explorer'} onClick={() => setViewMode('explorer')} className={`px-2 py-1 text-[10px] uppercase tracking-wider rounded-xs cursor-pointer ${viewMode === 'explorer' ? 'bg-white/15 text-white' : 'text-white/55'}`}>Folder Explorer</button>
+              <button type="button" aria-pressed={viewMode === 'visualizer'} onClick={() => setViewMode('visualizer')} className={`px-2 py-1 text-[10px] uppercase tracking-wider rounded-xs cursor-pointer ${viewMode === 'visualizer' ? 'bg-white/15 text-white' : 'text-white/55'}`}>Hydrive Visualizer</button>
+            </div>
+            {viewMode === 'visualizer' && (
+              <button type="button" disabled={actionBusy} onClick={() => void handleSyncNow()} className="inline-flex items-center gap-1.5 text-[11px] font-sans uppercase tracking-[0.08em] text-white/70 hover:text-white cursor-pointer disabled:opacity-50">
+                <RefreshCw className={`w-3.5 h-3.5 ${actionBusy ? 'animate-spin' : ''}`} /> Sync Now
+              </button>
+            )}
+          </div>
         }
         onSelectItem={(item) => {
           if (!item) setEditingRole(null);
