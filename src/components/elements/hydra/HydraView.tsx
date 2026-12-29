@@ -522,7 +522,7 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
 
   const handleCreateFolder = async (event: React.FormEvent) => {
     event.preventDefault();
-    const logicalPath = newFolderPath.trim().replace(/^\\/+|\\/+$/g, '');
+    const logicalPath = newFolderPath.trim().replace(/^\/+|\/+$/g, '');
     if (!logicalPath) return;
     setActionBusy(true);
     setError(null);
@@ -913,10 +913,10 @@ export function HydraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
 
   const folderExplorerGroups: ConstellationMenuGroup[] = overview ? (() => {
     const folders = [...(overview.folders || [])].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
-    const folderByPath = new Map(folders.map((folder) => [folder.logicalPath.replace(/\\/$/, ''), folder]));
+    const folderByPath = new Map(folders.map((folder) => [folder.logicalPath.replace(/\/$/, ''), folder]));
     const shardById = new Map(allShardsFlat.map((shard) => [shard.shardId, shard]));
     const items: ConstellationMenuItem[] = folders.map((folder) => {
-      const folderPath = folder.logicalPath.replace(/\\/$/, '');
+      const folderPath = folder.logicalPath.replace(/\/$/, '');
       const parentPath = folderPath.includes('/') ? folderPath.slice(0, folderPath.lastIndexOf('/')) : '';
       const parent = folderByPath.get(parentPath);
       const assets = overview.assets.filter((asset) =>
