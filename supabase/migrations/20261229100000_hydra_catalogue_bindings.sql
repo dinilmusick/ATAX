@@ -1,6 +1,28 @@
 -- Per-Hydrive metadata catalogue bindings. This records references only.
 -- It does not connect accounts, provision databases, or initialize Hydrives.
 BEGIN;
+
+-- The shared Hydra contract already defines database as a storage category.
+-- Bring the durable shard/folder/asset constraints into alignment. This adds
+-- support for database assets/shards; it does not provision a catalogue.
+ALTER TABLE public.hydra_shards
+  DROP CONSTRAINT IF EXISTS hydra_shards_category_check;
+ALTER TABLE public.hydra_shards
+  ADD CONSTRAINT hydra_shards_category_check
+  CHECK (category IN ('git', 'bucket', 'database', 'physical'));
+
+ALTER TABLE public.hydra_folders
+  DROP CONSTRAINT IF EXISTS hydra_folders_default_category_check;
+ALTER TABLE public.hydra_folders
+  ADD CONSTRAINT hydra_folders_default_category_check
+  CHECK (default_category IS NULL OR default_category IN ('git', 'bucket', 'database', 'physical'));
+
+ALTER TABLE public.hydra_assets
+  DROP CONSTRAINT IF EXISTS hydra_assets_classification_category_check;
+ALTER TABLE public.hydra_assets
+  ADD CONSTRAINT hydra_assets_classification_category_check
+  CHECK (classification_category IN ('git', 'bucket', 'database', 'physical'));
+
 CREATE TABLE IF NOT EXISTS public.hydra_catalogue_bindings (
   binding_id text PRIMARY KEY,
   drive_id text NOT NULL UNIQUE REFERENCES public.hydra_drives(drive_id) ON DELETE CASCADE,
