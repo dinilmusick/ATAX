@@ -262,7 +262,7 @@ export function createDashboardWorker(
     return workerRegistration;
   };
 
-  return {
+  const worker = {
     async scheduled(_controller: ScheduledController, env: Record<string, unknown> = {}, _ctx?: ExecutionContext) {
       if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env, null, { syncCatalog: true });
       await runPeriodicAttendanceCycle(env, { maxAgents: 2, maxCyclesPerAgent: 5, triggerSource: 'cron_scheduled' }).catch(() => undefined);
@@ -326,7 +326,7 @@ export function createDashboardWorker(
           await dispatcher.drainPendingOutboxDispatches({
             db: rpcDb,
             consumerId: workerState?.workerId || 'atax-worker-cron-consumer',
-            targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
+            targetClasses: ['cloud_remote', 'non_repo_ci', 'cloud_sandbox', 'persistent_hosting'],
             limit: 5,
             leaseSeconds: 60,
             env: cronEnv,
@@ -442,6 +442,14 @@ export function createDashboardWorker(
         url.pathname === '/.well-known/openid-configuration'
       ) {
         const typedEnv = env as Record<string, string | undefined>;
+        const requestExecCtx = ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
+        const runBackground = (task: Promise<unknown>) => {
+          if (requestExecCtx && typeof requestExecCtx.waitUntil === 'function') {
+            requestExecCtx.waitUntil(task);
+          } else {
+            task.catch(() => undefined);
+          }
+        };
         if (
           (url.pathname === '/mcp' && request.method === 'POST') ||
           (url.pathname === '/api/remote/dispatches/execute' && request.method === 'POST') ||
@@ -449,7 +457,10 @@ export function createDashboardWorker(
           url.pathname.includes('/messages/mentions') ||
           (url.pathname.endsWith('/messages') && request.method === 'POST')
         ) {
-          await hydrateBrainStateFromSupabase(typedEnv);
+          // Brain-state hydration must never block the MCP request path: it performs
+          // Supabase subrequests and a slow/hung backend used to hang the Worker
+          // until Cloudflare closed the connection (intermittent 503 CONNECTION_CLOSED).
+          runBackground(hydrateBrainStateFromSupabase(typedEnv).catch(() => undefined));
         }
         const beforeUpdatedAt = getBrainStateUpdatedAt();
         if (
@@ -457,7 +468,7 @@ export function createDashboardWorker(
           String(env.APP_URL || '').trim() &&
           (url.pathname === '/mcp' || url.pathname === '/api/remote/dispatches/execute' || url.pathname === '/api/local-workers/dispatches/execute')
         ) {
-          await ensureWorkerRegistered(env, requestCfColo).catch(() => undefined);
+          runBackground(ensureWorkerRegistered(env, requestCfColo).catch(() => undefined));
         }
         const resolvedDeploymentId = String(env.ATAX_DEPLOYMENT_ID || workerState?.workerId || '').trim();
         const mcpEnv = {
@@ -1446,6 +1457,18 @@ export function createDashboardWorker(
       return assets.fetch(request);
     },
   };
+
+  const handleFetch = worker.fetch.bind(worker);
+  worker.fetch = async (request: Request, env: Record<string, unknown> = {}, ctx?: unknown) => {
+    try {
+      return await handleFetch(request, env, ctx);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unexpected worker error.';
+      return json({ error: message }, 500);
+    }
+  };
+
+  return worker;
 }
 
 export default createDashboardWorker();

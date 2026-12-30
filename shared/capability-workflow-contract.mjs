@@ -638,6 +638,32 @@ function structuredCloneSafe(value) {
   }
 }
 
+export const WORKFLOW_NODE_FIELD_ALIASES = Object.freeze({
+  type: 'kind',
+  config: 'input',
+  category: 'capabilityCategory',
+});
+
+export function normalizeWorkflowNode(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
+  let normalized = node;
+  for (const [alias, canonical] of Object.entries(WORKFLOW_NODE_FIELD_ALIASES)) {
+    if (!(alias in normalized)) continue;
+    if (normalized === node) normalized = { ...node };
+    if (normalized[canonical] === undefined && normalized[alias] !== undefined) {
+      normalized[canonical] = normalized[alias];
+    }
+    delete normalized[alias];
+  }
+  return normalized;
+}
+
+export function normalizeWorkflowDefinition(definition) {
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) return definition;
+  if (!Array.isArray(definition.nodes)) return definition;
+  return { ...definition, nodes: definition.nodes.map((node) => normalizeWorkflowNode(node)) };
+}
+
 export function validateWorkflowDefinition(definition, options = {}) {
   const errors = [];
   const warnings = [];
@@ -732,6 +758,12 @@ export function validateWorkflowDefinition(definition, options = {}) {
       continue;
     }
     nodeMap.set(id, node);
+
+    for (const [alias, canonical] of Object.entries(WORKFLOW_NODE_FIELD_ALIASES)) {
+      if (alias in node) {
+        errors.push(`Node "${id}" uses legacy alias field "${alias}"; use canonical field "${canonical}" (normalize the definition before validation).`);
+      }
+    }
 
     const kind = node.kind || 'capability_endpoint';
     const registeredAdapter = adapterRegistry ? adapterRegistry.getByNodeKind(kind) : null;

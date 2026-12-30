@@ -3606,7 +3606,7 @@ export function createDistributedWorkflowDispatcher({
   async function drainPendingOutboxDispatches({
     db,
     consumerId = 'atax-coordinator-consumer',
-    targetClasses = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'],
+    targetClasses = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox', 'persistent_hosting'],
     limit = 5,
     leaseSeconds = 60,
     env: runtimeEnv = env,
