@@ -64,6 +64,7 @@ import {
   validateBrainContextNode,
   FAN_IN_COLLECTION_TARGET_FIELDS,
   validateWorkflowDefinition,
+  normalizeWorkflowDefinition,
   validateWorkflowPortCompatibility,
   isWorkflowInvokeNode,
   getTargetWorkflowId,
@@ -116,6 +117,38 @@ import {
 } from './brain-store.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function toIsoTimestamp(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
+}
+
+/**
+ * Single canonical run-summary shape used by every read path (in-memory cache,
+ * RPC, and REST fallbacks) so clients never observe per-isolate shape drift.
+ */
+export function serializeWorkflowRunSummary(r) {
+  const nodeSummaries = Array.isArray(r?.nodeSummaries) ? r.nodeSummaries : [];
+  const startedAt = toIsoTimestamp(r?.startedAt);
+  return {
+    id: r?.id ?? null,
+    workflowId: r?.workflowId ?? null,
+    workflowRevision: r?.workflowRevision ?? 1,
+    ownerId: r?.ownerId ?? null,
+    status: r?.status ?? null,
+    durationMs: Number.isFinite(r?.durationMs) ? r.durationMs : 0,
+    startedAt,
+    updatedAt: toIsoTimestamp(r?.updatedAt) || startedAt,
+    completedAt: toIsoTimestamp(r?.completedAt),
+    stepCount: Array.isArray(r?.nodeSummaries)
+      ? r.nodeSummaries.length
+      : (Number.isInteger(r?.stepCount) ? r.stepCount : nodeSummaries.length),
+    nodeSummaries,
+    finalOutputSummary: r?.finalOutputSummary ?? null,
+    failure: r?.failure ?? null,
+  };
+}
 
 function readPath(root, pathStr) {
   if (pathStr === undefined || pathStr === null || pathStr === '' || pathStr === '$') return root;
@@ -602,19 +635,7 @@ export function createWorkflowPersistenceStore() {
       if (!wf) return [];
       const localRuns = (runsByWorkflow.get(workflowId) || []).filter((r) => r.ownerId === ownerId);
       if (localRuns.length > 0) {
-        return localRuns.slice(0, limit).map((r) => ({
-          id: r.id,
-          workflowId: r.workflowId,
-          workflowRevision: r.workflowRevision,
-          status: r.status,
-          durationMs: r.durationMs ?? 0,
-          startedAt: r.startedAt,
-          completedAt: r.completedAt,
-          stepCount: Array.isArray(r.nodeSummaries) ? r.nodeSummaries.length : 0,
-          nodeSummaries: Array.isArray(r.nodeSummaries) ? r.nodeSummaries : [],
-          finalOutputSummary: r.finalOutputSummary ?? null,
-          failure: r.failure ?? null,
-        }));
+        return localRuns.slice(0, limit).map((r) => serializeWorkflowRunSummary(r));
       }
       const rpcRes = await tryRpc(db, 'atax_mcp_workflow_runs_list_v1', {
         owner_subject_in: ownerId,
@@ -622,7 +643,7 @@ export function createWorkflowPersistenceStore() {
         limit_in: limit,
       });
       if (rpcRes.supported && Array.isArray(rpcRes.value)) {
-        return rpcRes.value;
+        return rpcRes.value.map((r) => serializeWorkflowRunSummary(r));
       }
       return [];
     },
@@ -674,7 +695,31 @@ export function createWorkflowPersistenceStore() {
 
       for (const [wfId, list] of runsByWorkflow.entries()) {
         for (const r of list) {
-          if (r.ownerId !== ownerId || r.status !== 'running') continue;
+          if (r.ownerId !== ownerId) continue;
+          if (r.status === 'admitted') {
+            const admittedMs = Date.parse(r.updatedAt || r.startedAt || '');
+            if (!Number.isFinite(admittedMs) || admittedMs > cutoffMs) continue;
+            r.status = 'failed';
+            r.completedAt = r.completedAt || nowIso;
+            r.updatedAt = nowIso;
+            r.reconciledAt = nowIso;
+            r.reconciliationReason = 'admitted_run_without_active_dispatch_reconciled';
+            r.failure = r.failure || {
+              code: 'ADMITTED_RUN_STALLED',
+              message: 'Run was admitted but no dispatch is active; transitioned to failed by stale reconciliation instead of remaining admitted indefinitely.',
+              reconciled: true,
+              reconciledAt: nowIso,
+            };
+            reconciledLocal += 1;
+            if (localSampleIds.length < 20) localSampleIds.push(r.id);
+            const wf = workflows.get(wfId);
+            if (wf && wf.ownerId === ownerId && wf.status === 'admitted' && (wf.lastRunId === r.id || !wf.lastRunId)) {
+              wf.status = 'failed';
+              wf.updatedAt = nowIso;
+            }
+            continue;
+          }
+          if (r.status !== 'running') continue;
           const leaseMs = r.leaseExpiresAt ? Date.parse(r.leaseExpiresAt) : NaN;
           const updatedMs = Date.parse(r.updatedAt || r.startedAt || '');
           const expired = Number.isFinite(leaseMs)
@@ -1730,12 +1775,12 @@ export function createCapabilityWorkflowService({
         };
       }
 
-      const proposedDef = {
+      const proposedDef = normalizeWorkflowDefinition({
         schemaVersion: 1,
         ...assisted.proposedWorkflow,
         ...(name ? { name } : {}),
         ...(description !== null && description !== undefined ? { description } : {}),
-      };
+      });
       const endpointResolver = await buildEndpointResolver({ db, principal, definition: proposedDef });
       const knownWorkflowsById = await loadTransitiveWorkflowGraph({ db, principal, rootDefinition: proposedDef, nowMs });
       const validation = validateWorkflowDefinition(proposedDef, {
@@ -1792,13 +1837,13 @@ export function createCapabilityWorkflowService({
       err.code = 'VALIDATION_FAILED';
       throw err;
     }
-    const normalizedDef = {
+    const normalizedDef = normalizeWorkflowDefinition({
       schemaVersion: 1,
       ...definition,
       ...(name ? { name } : {}),
       ...(description !== null && description !== undefined ? { description } : {}),
       ...(Array.isArray(tags) ? { tags: normalizeWorkflowTags(tags) } : (Array.isArray(definition?.tags) ? { tags: normalizeWorkflowTags(definition.tags) } : {})),
-    };
+    });
 
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedDef });
     const knownWorkflowsById = await loadTransitiveWorkflowGraph({
@@ -1908,6 +1953,7 @@ export function createCapabilityWorkflowService({
       targetDef = existing.definition;
       selfId = existing.id;
     }
+    targetDef = normalizeWorkflowDefinition(targetDef);
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: targetDef });
     const knownMap = await loadTransitiveWorkflowGraph({
       db,
@@ -1985,11 +2031,11 @@ export function createCapabilityWorkflowService({
         throw err;
       }
     } else if (definition) {
-      const normalizedInlineDef = {
+      const normalizedInlineDef = normalizeWorkflowDefinition({
         schemaVersion: 1,
         ...definition,
         ...(Array.isArray(definition?.tags) ? { tags: normalizeWorkflowTags(definition.tags) } : {}),
-      };
+      });
       prebuiltEndpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedInlineDef });
       const inlineNodes = Array.isArray(normalizedInlineDef.nodes) ? normalizedInlineDef.nodes : [];
       const READ_ONLY_BUILTIN_KINDS = new Set(['input', 'output', 'transform', 'branch', 'merge', 'filter', 'map', 'reduce', 'eval', 'script']);
@@ -2033,6 +2079,8 @@ export function createCapabilityWorkflowService({
     } else {
       throw new Error('Either workflowId or definition is required to execute a workflow.');
     }
+
+    workflow = { ...workflow, definition: normalizeWorkflowDefinition(workflow.definition) };
 
     if (isTemporaryWorkflowExpired(workflow, nowMs)) {
       const err = new Error('Temporary workflow has expired (24-hour retention limit).');
@@ -3814,6 +3862,8 @@ export function createCapabilityWorkflowService({
       throw new Error('Either workflowId or definition is required to admit a workflow.');
     }
 
+    workflow = { ...workflow, definition: normalizeWorkflowDefinition(workflow.definition) };
+
     if (isTemporaryWorkflowExpired(workflow, nowMs)) {
       const err = new Error('Temporary workflow has expired (24-hour retention limit).');
       err.code = 'WORKFLOW_EXPIRED';
@@ -3952,7 +4002,7 @@ export function createCapabilityWorkflowService({
       await store.recordRun(db, run);
     }
 
-    const AUTO_DRAIN_TARGET_CLASSES = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox'];
+    const AUTO_DRAIN_TARGET_CLASSES = ['cloud_remote', 'non_repo_ci', 'cloud_sandbox', 'persistent_hosting'];
     const execCtx = effectiveEnv?.__executionCtx || null;
     const autoDrainableDispatches = Array.isArray(dispatches)
       ? dispatches.filter((d) => AUTO_DRAIN_TARGET_CLASSES.includes(d?.targetClass))
@@ -4361,6 +4411,7 @@ export function createCapabilityWorkflowService({
       throw err;
     }
     const updated = applyWorkflowEdit({ workflow: existing, ownerId: principal.id, patch, nowMs });
+    updated.definition = normalizeWorkflowDefinition(updated.definition);
     if (containsEmbeddedCredentials(updated.definition)) {
       const err = new Error('Edited workflow definition must not embed raw credentials.');
       err.code = 'VALIDATION_FAILED';
@@ -4565,14 +4616,14 @@ export function createCapabilityWorkflowService({
       err.code = 'NOT_FOUND';
       throw err;
     }
-    const promotedDef = {
+    const promotedDef = normalizeWorkflowDefinition({
       ...source.definition,
       ...(name ? { name } : {}),
       ...(description !== null && description !== undefined ? { description } : {}),
       ...(slug ? { slug } : {}),
       tags: normalizeWorkflowTags(Array.isArray(tags) ? tags : (source.tags || source.definition?.tags)),
       promotedFromWorkflowId: source.id,
-    };
+    });
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: promotedDef });
     const knownWorkflowsById = await loadTransitiveWorkflowGraph({
       db,
@@ -4645,7 +4696,7 @@ export function createCapabilityWorkflowService({
       err.code = 'NOT_FOUND';
       throw err;
     }
-    const { instanceWorkflow, goalWorkflowNode, provenance } = createGoalWorkflowNodeInstance({
+    const { instanceWorkflow: rawInstanceWorkflow, goalWorkflowNode, provenance } = createGoalWorkflowNodeInstance({
       goalId,
       goalNodeId,
       sourceWorkflow: source,
@@ -4654,6 +4705,7 @@ export function createCapabilityWorkflowService({
       nowMs,
       idFactory: createTemporaryWorkflowId,
     });
+    const instanceWorkflow = { ...rawInstanceWorkflow, definition: normalizeWorkflowDefinition(rawInstanceWorkflow.definition) };
     const persisted = await store.saveWorkflow(db, instanceWorkflow);
     const goalLink = (db && typeof db.request === 'function')
       ? await attachWorkflowNodeToGoal({
@@ -4697,7 +4749,8 @@ export function createCapabilityWorkflowService({
       err.code = 'NOT_FOUND';
       throw err;
     }
-    const presetId = instanceWorkflow.provenance?.sourceWorkflowId;
+    const normalizedInstanceWorkflow = { ...instanceWorkflow, definition: normalizeWorkflowDefinition(instanceWorkflow.definition) };
+    const presetId = normalizedInstanceWorkflow.provenance?.sourceWorkflowId;
     if (!presetId) {
       const err = new Error(`Workflow "${instanceWorkflowId}" has no source preset provenance to save back to.`);
       err.code = 'VALIDATION_FAILED';
@@ -4715,16 +4768,16 @@ export function createCapabilityWorkflowService({
     }
 
     // Revalidate transitive dependency graph against preset ID before saving back
-    const endpointResolver = await buildEndpointResolver({ db, principal, definition: instanceWorkflow.definition });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedInstanceWorkflow.definition });
     const knownWorkflowsById = await loadTransitiveWorkflowGraph({
       db,
       principal,
-      rootDefinition: instanceWorkflow.definition,
+      rootDefinition: normalizedInstanceWorkflow.definition,
       selfWorkflowId: presetWorkflow.id,
       includeCallers: true,
       nowMs,
     });
-    const validation = validateWorkflowDefinition(instanceWorkflow.definition, {
+    const validation = validateWorkflowDefinition(normalizedInstanceWorkflow.definition, {
       endpointResolver,
       adapterRegistry,
       knownWorkflowsById,
@@ -4737,7 +4790,7 @@ export function createCapabilityWorkflowService({
     }
 
     const { updatedPreset, updatedInstance } = saveGoalWorkflowInstanceBackToPreset({
-      instanceWorkflow,
+      instanceWorkflow: normalizedInstanceWorkflow,
       presetWorkflow,
       ownerId: principal.id,
       nowMs,
