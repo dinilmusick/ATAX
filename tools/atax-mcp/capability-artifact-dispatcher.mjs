@@ -37,6 +37,8 @@ export const MODULE_CAPABILITY_SLUGS = Object.freeze({
   techne: 'module-techne',
 });
 
+export const HYDRA_CI_RUNNER_REPOSITORY = 'dinilmusick/ATAX';
+
 export const BUILTIN_MODULE_ARTIFACTS = Object.freeze([
   {
     capability_slug: 'module-hydra',
@@ -474,12 +476,27 @@ export async function dispatchCapabilityArtifactToCi({
     ...(parameters && typeof parameters === 'object' ? parameters : {}),
     ...(variables && typeof variables === 'object' ? variables : {}),
   };
-  if (repository && !effectiveVariables.TARGET_REPOSITORY && !effectiveVariables.target_repository) {
+  const hasExplicitTargetRepository =
+    Object.prototype.hasOwnProperty.call(effectiveVariables, 'TARGET_REPOSITORY') ||
+    Object.prototype.hasOwnProperty.call(effectiveVariables, 'target_repository');
+  if (repository && !hasExplicitTargetRepository) {
     effectiveVariables.TARGET_REPOSITORY = repository;
   }
   if (!effectiveVariables.MAX_REPOS && !effectiveVariables.max_repos && /\{\{\s*MAX_REPOS\s*\}\}/i.test(artifact.content || '')) {
     effectiveVariables.MAX_REPOS = 50;
   }
+
+  const isHydraArtifact =
+    String(capability || '').trim().toLowerCase() === 'module-hydra' ||
+    String(artifact.metadata?.module || '').trim().toLowerCase() === 'hydra';
+  const ciRunnerRepository = isHydraArtifact
+    ? String(
+        effectiveVariables.CI_RUNNER_REPOSITORY ||
+          effectiveVariables.ci_runner_repository ||
+          HYDRA_CI_RUNNER_REPOSITORY
+      ).trim() || HYDRA_CI_RUNNER_REPOSITORY
+    : repository;
+
   const rendered = renderArtifactTemplate(artifact.content || '', effectiveVariables);
   const artifactForbidsGitHub = Boolean(artifact.metadata?.forbid_github_ci) || effectiveForbidGitHubCi;
 
@@ -558,7 +575,7 @@ export async function dispatchCapabilityArtifactToCi({
         capability,
         artifact,
         renderedWorkflow: rendered.rendered,
-        repository,
+        repository: ciRunnerRepository,
         ref,
         variables: effectiveVariables,
         parameters: parameters && typeof parameters === 'object' ? parameters : effectiveVariables,
@@ -623,7 +640,7 @@ export async function dispatchCapabilityArtifactToCi({
   const dispatchResult = await executeCiWithFailover({
     accounts: gravityOrderedAccounts,
     request: {
-      repository,
+      repository: ciRunnerRepository,
       ref,
       workloadType: workloadType || artifact.metadata?.workload_type || 'capability_artifact_ci',
       forbidGitHubCi: artifactForbidsGitHub,
