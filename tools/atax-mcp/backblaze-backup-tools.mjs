@@ -10,6 +10,7 @@ import { availableAccounts, resolveUnifiedCredential } from './provider-accounts
 
 const DEFAULT_BACKUP_BUCKET = 'atax-github-backups';
 const FMRL_REPO_RE = /^FMRL(?:-|$)/i;
+const TEMPLATE_REPO_RE = /^tpl/i;
 const SAFE_SEGMENT_RE = /[^A-Za-z0-9._-]+/g;
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -338,7 +339,7 @@ export async function listB2FileNames(auth, bucketId, { prefix = '', delimiter =
 }
 
 /** Fetch all accessible repositories for a GitHub account via REST API. */
-async function listAllGithubAccountRepos(ghToken, { affiliation = 'owner', includeFmrl = false } = {}, fetcher = fetch) {
+async function listAllGithubAccountRepos(ghToken, { affiliation = 'owner', includeFmrl = false, includeTemplates = false } = {}, fetcher = fetch) {
   const repos = [];
   let page = 1;
   while (page <= 10) {
@@ -371,6 +372,7 @@ async function listAllGithubAccountRepos(ghToken, { affiliation = 'owner', inclu
     if (!Array.isArray(batch) || batch.length === 0) break;
     for (const r of batch) {
       if (!includeFmrl && FMRL_REPO_RE.test(String(r.name || ''))) continue;
+      if (!includeTemplates && TEMPLATE_REPO_RE.test(String(r.name || ''))) continue;
       repos.push(r);
     }
     if (batch.length < 100) break;
@@ -438,6 +440,7 @@ export async function backupGithubAccountToB2(args, env, principal, fetcher = fe
 
   const accountFolder = sanitizeSegment(ghCred.alias, 'GITHUB_ACCOUNT');
   const includeFmrl = args.include_fmrl === true;
+  const includeTemplates = args.include_templates === true;
   const skipUnchanged = args.skip_unchanged !== false;
   const dryRun = args.dry_run === true;
   const affiliation = String(args.affiliation || 'owner').trim() || 'owner';
@@ -449,7 +452,7 @@ export async function backupGithubAccountToB2(args, env, principal, fetcher = fe
     ? new Set(args.repos.map((r) => String(r).trim().toLowerCase()).filter(Boolean))
     : null;
 
-  const listed = await listAllGithubAccountRepos(ghCred.token, { affiliation, includeFmrl }, fetcher);
+  const listed = await listAllGithubAccountRepos(ghCred.token, { affiliation, includeFmrl, includeTemplates }, fetcher);
   if (!listed.ok) {
     return {
       ok: false,
@@ -972,6 +975,7 @@ export const backblazeBackupTools = [
         affiliation: { type: 'string', maxLength: 120, description: 'GitHub repo affiliation filter (default "owner"; set "owner,organization_member" to include org repos).' },
         repos: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 205 }, description: 'Optional explicit repo names or owner/repo list to back up.' },
         include_fmrl: { type: 'boolean', description: 'Whether to include disposable FMRL-* repos (default false).' },
+        include_templates: { type: 'boolean', description: 'Whether to include tpl* template repos (default false).' },
         skip_unchanged: { type: 'boolean', description: 'Skip repos whose HEAD commit SHA is already recorded in <ACCOUNT>/manifest.json (default true).' },
         offset: { type: 'integer', minimum: 0, maximum: 10000, description: 'Pagination offset into matching repos (default 0).' },
         limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum repos to process in this batch (default 8, max 25).' },
