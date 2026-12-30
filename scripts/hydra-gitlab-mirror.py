@@ -8,8 +8,8 @@ Designed to run on ANY eligible Gravity compute surface under profile `hydra.syn
   - Cloud sandboxes (Daytona, E2B, Modal)
 
 Mirrors all non-disposable owner repositories (INCLUDING `dinilmusick/ATAX`)
-from GitHub to GitLab. Only disposable FMRL-* bridge repos and explicitly
-excluded accounts (DEXTRO1N1LAEVO) are skipped.
+from GitHub to GitLab. Disposable FMRL-* bridge repos, tpl* template repos,
+and explicitly excluded accounts (DEXTRO1N1LAEVO) are skipped.
 """
 
 import argparse
@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 DISPOSABLE_BRIDGE_RE = re.compile(r"^FMRL(?:-|$)", re.IGNORECASE)
+TEMPLATE_REPO_RE = re.compile(r"^tpl", re.IGNORECASE)
 
 
 def http_json(url, headers, method="GET", payload=None, timeout=30):
@@ -295,8 +296,9 @@ def main():
         owner = (repo.get("owner") or {}).get("login", "")
         if not full_name or not name:
             continue
-        if DISPOSABLE_BRIDGE_RE.match(name) or owner.upper() == "DEXTRO1N1LAEVO":
-            skipped.append({"repository": full_name, "reason": "disposable_or_excluded"})
+        if DISPOSABLE_BRIDGE_RE.match(name) or TEMPLATE_REPO_RE.match(name) or owner.upper() == "DEXTRO1N1LAEVO":
+            reason = "excluded_template_repo" if TEMPLATE_REPO_RE.match(name) else "disposable_or_excluded"
+            skipped.append({"repository": full_name, "reason": reason})
             continue
         if repo.get("size", 0) == 0:
             skipped.append({"repository": full_name, "reason": "empty"})
