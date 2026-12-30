@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ import urllib.request
 
 LARGE_FILE_THRESHOLD_BYTES = 95 * 1024 * 1024
 PART_SIZE_BYTES = 50 * 1024 * 1024
+TEMPLATE_REPO_RE = re.compile(r"^tpl", re.IGNORECASE)
 
 
 def b2_post_json(url, auth_token, payload, timeout=60):
@@ -175,6 +177,22 @@ def main():
     parser.add_argument("--vault-lease-token", default=os.environ.get("ATAX_VAULT_LEASE_TOKEN", ""))
     args = parser.parse_args()
 
+    repo = args.repository.strip()
+    repo_name = repo.split("/")[-1]
+    if TEMPLATE_REPO_RE.match(repo_name):
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "skipped": True,
+                    "repository": repo,
+                    "reason": "excluded_template_repo",
+                },
+                indent=2,
+            )
+        )
+        return
+
     creds = redeem_atax_vault_lease(args.vault_broker_url.strip(), args.vault_lease_token.strip())
     gh_token = str(creds.get("HYDRA_GITHUB_TOKEN") or "").strip()
     b2_key_id = str(creds.get("HYDRA_B2_KEY_ID") or "").strip()
@@ -183,8 +201,6 @@ def main():
         print(json.dumps({"ok": False, "error": "ATAX Vault lease missing required HYDRA_GITHUB_TOKEN / HYDRA_B2_KEY_ID / HYDRA_B2_APP_KEY"}))
         sys.exit(1)
 
-    repo = args.repository.strip()
-    repo_name = repo.split("/")[-1]
     alias = args.account_alias.strip().upper()
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
