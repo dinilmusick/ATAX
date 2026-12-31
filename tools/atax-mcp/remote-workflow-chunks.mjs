@@ -61,7 +61,17 @@ export function normalizeChunkTargetClass(raw) {
 
 export function extractNodeTargetWorkerId(node) {
   const inp = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
-  for (const c of [node?.placement?.workerId, inp.workerId, inp.worker_id, inp.preferredWorkerId, inp.preferred_worker_id, node?.metadata?.workerId]) {
+  for (const c of [
+    node?.placement?.workerId,
+    node?.workerId,
+    node?.targetWorkerId,
+    node?.target_worker_id,
+    inp.workerId,
+    inp.worker_id,
+    inp.preferredWorkerId,
+    inp.preferred_worker_id,
+    node?.metadata?.workerId,
+  ]) {
     if (typeof c === 'string' && c.trim()) return c.trim();
   }
   return null;
@@ -70,11 +80,15 @@ export function extractNodeTargetWorkerId(node) {
 export function isRemoteChunkEligibleNode(node) {
   if (!node || typeof node !== 'object') return false;
   if (normalizeChunkTargetClass(node.placement?.targetClass) === 'remote_device') return true;
+  const kind = String(node.kind || node.type || '').trim().toLowerCase();
+  const remoteOperation = String(node.operation || node.input?.operation || '').trim().toLowerCase();
+  if (kind === 'remote_workflow' && remoteOperation === 'launch_application') {
+    return Boolean(extractNodeTargetWorkerId(node));
+  }
   const ep = String(node.endpointId || node.endpoint_id || '').trim();
   if (ep && (REMOTE_CHUNK_CAPABILITY_ENDPOINTS.has(ep) || ep.startsWith('atax_remote_') || ep.startsWith('atax_compute_remote_') || ep.startsWith('atax_compute_local_'))) {
     return true;
   }
-  const kind = String(node.kind || node.type || '').toLowerCase();
   return kind === 'storage_volume' && Boolean(extractNodeTargetWorkerId(node));
 }
 
@@ -160,6 +174,14 @@ export function classifyNodeComputeDestination(node, planNode = null, { external
 }
 
 export function mapEndpointToRemoteOp(node) {
+  const kind = String(node?.kind || node?.type || '').trim().toLowerCase();
+  const raw = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
+  if (kind === 'remote_workflow') {
+    const remoteWorkflowOperation = String(node?.operation || raw.operation || '').trim().toLowerCase();
+    if (remoteWorkflowOperation === 'launch_application' || remoteWorkflowOperation === 'remote.app.launch_application') {
+      return 'remote.app.launch_application';
+    }
+  }
   const ep = String(node?.endpointId || node?.endpoint_id || '').trim();
   if (ep === 'atax_remote_apps_list' || ep === 'atax_compute_remote_native_apps_list' || ep === 'atax_compute_remote_apps_list') return 'apps.list';
   if (ep === 'atax_remote_mcp_discover' || ep === 'atax_compute_remote_local_mcp_discover') return 'mcp.discover';
@@ -174,7 +196,6 @@ export function mapEndpointToRemoteOp(node) {
   if (ep === 'atax_compute_remote_ios_open_url') return 'ios.open_url';
   if (ep === 'atax_compute_remote_ios_run_shortcut') return 'ios.run_shortcut';
   if (ep === 'atax_compute_remote_ios_notify') return 'ios.notify';
-  const raw = isObj(node?.input) ? node.input : (isObj(node?.config) ? node.config : {});
   return typeof raw.operation === 'string' ? raw.operation : null;
 }
 
@@ -201,11 +222,18 @@ export function synthesizeCommandFromSteps(rawInput) {
 }
 
 export function normalizeRemoteDispatchInputs(node, rawInputs, targetClass = 'remote_device') {
-  const copy = isObj(rawInputs) ? { ...rawInputs } : {};
+  let copy = isObj(rawInputs) ? { ...rawInputs } : {};
   const op = mapEndpointToRemoteOp(node);
   const isRemote = normalizeChunkTargetClass(targetClass) === 'remote_device';
   if (isRemote) {
-    if (op && !copy.operation) {
+    if (op === 'remote.app.launch_application') {
+      const rawRequest = isObj(copy.request) ? copy.request : copy;
+      const request = { ...rawRequest };
+      delete request.operation;
+      delete request.workerId;
+      delete request.worker_id;
+      copy = { operation: op, request };
+    } else if (op && !copy.operation) {
       copy.operation = op;
     }
     if (op === 'command' && !(typeof copy.command === 'string' && copy.command.trim())) {
@@ -216,7 +244,7 @@ export function normalizeRemoteDispatchInputs(node, rawInputs, targetClass = 're
     op &&
     copy.operation === op &&
     !(isObj(node?.input) && node.input.operation === op) &&
-    !(isObj(node?.config) && node.config.operation === op)
+    typeof copy.operation === 'string'
   ) {
     delete copy.operation;
   }
