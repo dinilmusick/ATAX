@@ -244,7 +244,7 @@ export function normalizeRemoteDispatchInputs(node, rawInputs, targetClass = 're
     op &&
     copy.operation === op &&
     !(isObj(node?.input) && node.input.operation === op) &&
-    typeof copy.operation === 'string'
+    !(isObj(node?.config) && node.config.operation === op)
   ) {
     delete copy.operation;
   }
