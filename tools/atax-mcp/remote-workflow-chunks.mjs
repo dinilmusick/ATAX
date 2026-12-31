@@ -82,7 +82,10 @@ export function isRemoteChunkEligibleNode(node) {
   if (normalizeChunkTargetClass(node.placement?.targetClass) === 'remote_device') return true;
   const kind = String(node.kind || node.type || '').trim().toLowerCase();
   const remoteOperation = String(node.operation || node.input?.operation || '').trim().toLowerCase();
-  if (kind === 'remote_workflow' && remoteOperation === 'launch_application') {
+  if (
+    kind === 'remote_workflow' &&
+    ['launch_application', 'remote.app.launch_application'].includes(remoteOperation)
+  ) {
     return Boolean(extractNodeTargetWorkerId(node));
   }
   const ep = String(node.endpointId || node.endpoint_id || '').trim();
