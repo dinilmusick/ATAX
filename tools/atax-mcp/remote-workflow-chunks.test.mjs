@@ -36,6 +36,20 @@ test('remote_workflow launch_application targets the explicitly pinned worker', 
   assert.equal(destination.destinationKey, 'remote_device:linux-debianhunter');
 });
 
+test('canonical prepared app operation remains eligible when only workerId is specified', () => {
+  const node = {
+    id: 'launch',
+    kind: 'remote_workflow',
+    operation: 'remote.app.launch_application',
+    workerId: 'linux-debianhunter',
+    input: { appName: 'firefox-esr', url: 'https://example.com' },
+  };
+
+  assert.equal(isRemoteChunkEligibleNode(node), true);
+  assert.equal(classifyNodeComputeDestination(node).destinationKey, 'remote_device:linux-debianhunter');
+  assert.equal(mapEndpointToRemoteOp(node), 'remote.app.launch_application');
+});
+
 test('remote_workflow launch_application maps to the prepared local session capability', () => {
   const node = {
     id: 'launch',
