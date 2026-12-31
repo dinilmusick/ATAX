@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
-  Plus,
   RefreshCw,
-  ShieldCheck,
-  ShieldOff,
   X,
 } from 'lucide-react';
 import {
@@ -17,13 +13,26 @@ import {
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
-import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../../utils/nodeTypography';
 import { ConstellationTileGrid, type ConstellationMenuGroup } from '../ConstellationTileGrid';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
 import { Button } from '../ui/Button';
 import { SelectInput, Surface, TextInput } from '../ui/Surface';
 import { AccountGroupsPanel } from './AccountGroupsPanel';
 import { shortConstellationLabel } from '../../utils/constellationLayout';
+import {
+  accountKeyOf,
+  assignAccountToGroup,
+  createCustomGroupRecord,
+  deleteCustomGroupRecord,
+  loadCustomAccountGroups,
+  moveAccountToGroup,
+  removeAccountFromGroup,
+  resolveCustomAccountGroups,
+  saveCustomAccountGroups,
+  updateCustomGroupRecord,
+  type CustomAccountGroup,
+} from '../../utils/customAccountGroups';
+import { pullVisualStateFromServer } from '../../utils/graphAnnotations';
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -51,10 +60,6 @@ function defaultMetadataFor(entry: ProviderCatalogEntry): Record<string, unknown
   return out;
 }
 
-function accountTileId(account: ProviderAccountSummary): string {
-  return `${account.provider}:${account.alias}`;
-}
-
 export function AccountsTilesView({
   accounts,
   loadingAccounts,
@@ -66,6 +71,10 @@ export function AccountsTilesView({
 }: AccountsTilesViewProps) {
   const [tileOrder, setTileOrder] = useState<string[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [customGroups, setCustomGroups] = useState<CustomAccountGroup[]>(() =>
+    loadCustomAccountGroups(),
+  );
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isRotating, setIsRotating] = useState(false);
 
@@ -73,33 +82,45 @@ export function AccountsTilesView({
   const [aliasInput, setAliasInput] = useState('PRIMARY');
   const [accountIdInput, setAccountIdInput] = useState('');
   const [credentialInput, setCredentialInput] = useState('');
+  const [targetGroupIdInput, setTargetGroupIdInput] = useState<string>('');
   const [showCredential, setShowCredential] = useState(false);
   const [metadataInput, setMetadataInput] = useState<Record<string, unknown>>({});
   const [visibleSecretFields, setVisibleSecretFields] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    void pullVisualStateFromServer().then(() => {
+      if (!active) return;
+      setCustomGroups(loadCustomAccountGroups());
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistCustomGroups = useCallback((next: CustomAccountGroup[]) => {
+    setCustomGroups(next);
+    saveCustomAccountGroups(next, { immediate: true });
+  }, []);
+
   const activeEntry = useMemo(
     () =>
       PROVIDER_CATALOG.find((p) => p.id === selectedProviderId) ||
       PROVIDER_CATALOG[0],
-    [selectedProviderId]
+    [selectedProviderId],
   );
 
   const groupedProviders = useMemo(() => getProviderGroups(), []);
 
   const orderedAccounts = useMemo(() => {
-    const withId = accounts.map((account) => ({
-      ...account,
-      id: accountTileId(account),
-      accountRecord: account,
-    }));
-    if (tileOrder.length === 0) return withId;
+    if (tileOrder.length === 0) return accounts;
     const rank = new Map<string, number>();
     tileOrder.forEach((id, idx) => rank.set(id, idx));
-    return [...withId].sort((a, b) => {
-      const ra = rank.get(a.id);
-      const rb = rank.get(b.id);
+    return [...accounts].sort((a, b) => {
+      const ra = rank.get(accountKeyOf(a));
+      const rb = rank.get(accountKeyOf(b));
       if (ra !== undefined && rb !== undefined) return ra - rb;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
@@ -107,18 +128,69 @@ export function AccountsTilesView({
     });
   }, [accounts, tileOrder]);
 
-  const openCreateDialog = () => {
+  // Resolve user-defined custom groups while keeping internal provider grouping intact
+  const resolvedGroups = useMemo(
+    () => resolveCustomAccountGroups(orderedAccounts, customGroups),
+    [orderedAccounts, customGroups],
+  );
+
+  const handleCreateGroup = useCallback(
+    (input: { displayName: string; emailMatch: string | null }) => {
+      const created = createCustomGroupRecord(input.displayName, {
+        emailMatch: input.emailMatch,
+      });
+      const next = [...customGroups, created];
+      persistCustomGroups(next);
+      setSelectedGroupId(created.groupId);
+    },
+    [customGroups, persistCustomGroups],
+  );
+
+  const handleUpdateGroup = useCallback(
+    (groupId: string, patch: { displayName?: string; emailMatch?: string | null }) => {
+      persistCustomGroups(updateCustomGroupRecord(customGroups, groupId, patch));
+    },
+    [customGroups, persistCustomGroups],
+  );
+
+  const handleDeleteGroup = useCallback(
+    (groupId: string) => {
+      persistCustomGroups(deleteCustomGroupRecord(customGroups, groupId));
+    },
+    [customGroups, persistCustomGroups],
+  );
+
+  const handleAssignAccount = useCallback(
+    (groupId: string, accountKey: string) => {
+      persistCustomGroups(assignAccountToGroup(customGroups, groupId, accountKey));
+    },
+    [customGroups, persistCustomGroups],
+  );
+
+  const handleRemoveAccount = useCallback(
+    (groupId: string, account: ProviderAccountSummary) => {
+      persistCustomGroups(
+        removeAccountFromGroup(customGroups, groupId, accountKeyOf(account), account),
+      );
+    },
+    [customGroups, persistCustomGroups],
+  );
+
+  const openCreateDialog = useCallback(() => {
     const initial = PROVIDER_CATALOG.find((p) => p.id === 'github') || PROVIDER_CATALOG[0];
     setIsRotating(false);
     setSelectedProviderId(initial.id);
     setAliasInput('PRIMARY');
     setAccountIdInput('');
     setCredentialInput('');
+    setTargetGroupIdInput(
+      selectedGroupId && selectedGroupId !== '__ungrouped__' ? selectedGroupId : '',
+    );
     setShowCredential(false);
     setMetadataInput(defaultMetadataFor(initial));
     setFormError(null);
     setDialogOpen(true);
-  };
+  }, [selectedGroupId]);
 
   const closeDialog = useCallback(() => {
     setDialogOpen(false);
@@ -137,6 +209,7 @@ export function AccountsTilesView({
     setAliasInput(rotateTarget.alias);
     setAccountIdInput(rotateTarget.accountId || '');
     setCredentialInput('');
+    setTargetGroupIdInput('');
     setShowCredential(false);
     setMetadataInput({
       ...defaultMetadataFor(entry),
@@ -184,6 +257,10 @@ export function AccountsTilesView({
         credential: credentialInput.trim(),
         metadata: { ...defaultMetadataFor(activeEntry), ...metadataInput },
       });
+      if (targetGroupIdInput) {
+        const key = `${activeEntry.id}:${alias}`;
+        persistCustomGroups(assignAccountToGroup(customGroups, targetGroupIdInput, key));
+      }
       closeDialog();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save account.');
@@ -192,111 +269,204 @@ export function AccountsTilesView({
     }
   };
 
+  const selectedAccount = useMemo(
+    () => orderedAccounts.find((a) => accountKeyOf(a) === selectedAccountId) || null,
+    [orderedAccounts, selectedAccountId],
+  );
+
+  const constellationGroups = useMemo<ConstellationMenuGroup[]>(() => {
+    const buildNodeItem = (
+      acct: ProviderAccountSummary,
+      matchSource?: 'email' | 'manual' | 'both',
+    ) => {
+      const id = accountKeyOf(acct);
+      const entry = PROVIDER_CATALOG.find((p) => p.id === acct.provider);
+      const testRes = testResults[id];
+      const probeOk = testRes ? testRes.ok : acct.lastProbeOk;
+      const statusText = !acct.enabled
+        ? 'Disabled'
+        : probeOk === true
+          ? 'Verified'
+          : probeOk === false
+            ? 'Check Failed'
+            : 'Active';
+      const statusTone: 'muted' | 'ok' | 'error' | 'warn' = !acct.enabled
+        ? 'muted'
+        : probeOk === true
+          ? 'ok'
+          : probeOk === false
+            ? 'error'
+            : 'warn';
+      const providerLabel = entry?.label || acct.provider;
+      const matchHint =
+        matchSource === 'email'
+          ? 'auto · email'
+          : matchSource === 'both'
+            ? 'email + manual'
+            : matchSource === 'manual'
+              ? 'manual'
+              : null;
+
+      return {
+        id,
+        title: `${providerLabel} (${acct.alias})`,
+        shortLabel: shortConstellationLabel(acct.alias, 14),
+        subtitle: matchHint ? `${providerLabel} · ${matchHint}` : providerLabel,
+        description: acct.accountId
+          ? `Account ID: ${acct.accountId}`
+          : `${providerLabel} credential bound under alias ${acct.alias}.`,
+        statusLabel: statusText,
+        statusTone,
+        meta: acct.enabled ? `${providerLabel} · Enabled` : `${providerLabel} · Disabled`,
+        icon: (
+          <ServiceBrandIcon
+            providerId={acct.provider}
+            className="w-6 h-6 shrink-0"
+          />
+        ),
+        selected: selectedAccountId === id,
+        ariaLabel: `${providerLabel} account ${acct.alias}, ${statusText}`,
+        dataAttributes: {
+          'data-account-tile': id,
+          'data-account-provider': acct.provider,
+        },
+        onClick: () => setSelectedAccountId(id),
+        onDoubleClick: () => {
+          if (entry) onInspectAccount(entry, acct);
+        },
+      };
+    };
+
+    const result: ConstellationMenuGroup[] = [];
+    const showOnlyGroupId = selectedGroupId;
+
+    resolvedGroups.groups.forEach((group, idx) => {
+      if (showOnlyGroupId && showOnlyGroupId !== group.groupId) return;
+      const providerCount = Object.keys(group.accountsByProvider).length;
+      result.push({
+        id: group.groupId,
+        label: group.displayName,
+        subtitle: group.emailMatch
+          ? `Email rule: ${group.emailMatch} · ${providerCount} provider${providerCount === 1 ? '' : 's'}`
+          : `Custom group · ${providerCount} provider${providerCount === 1 ? '' : 's'}`,
+        motif: idx % 2 === 0 ? 'cluster' : 'orbit',
+        tone: idx % 3 === 1 ? 'secondary' : idx % 3 === 2 ? 'accent' : 'primary',
+        items: group.accounts.map((acct) =>
+          buildNodeItem(acct, group.matchSources[accountKeyOf(acct)]),
+        ),
+      });
+    });
+
+    const shouldShowUngrouped =
+      (!showOnlyGroupId || showOnlyGroupId === '__ungrouped__') &&
+      (resolvedGroups.ungrouped.length > 0 || result.length === 0);
+
+    if (shouldShowUngrouped) {
+      result.push({
+        id: 'ungrouped',
+        label: customGroups.length > 0 ? 'Ungrouped' : 'Accounts',
+        subtitle:
+          customGroups.length > 0
+            ? 'Accounts not yet assigned to a custom group'
+            : 'Create a custom group above or add a provider account',
+        motif: 'cluster',
+        tone: 'primary',
+        items: resolvedGroups.ungrouped.map((acct) => buildNodeItem(acct)),
+      });
+    }
+
+    if (result.length > 0) {
+      result[0].onAdd = openCreateDialog;
+      result[0].addLabel = 'Add Account';
+      result[0].addDataAttributes = { 'data-add-account-tile': 'true' };
+    }
+
+    return result;
+  }, [
+    customGroups.length,
+    onInspectAccount,
+    openCreateDialog,
+    resolvedGroups,
+    selectedAccountId,
+    selectedGroupId,
+    testResults,
+  ]);
+
   return (
-    <div className="space-y-4">
-      <AccountGroupsPanel />
+    <div className="space-y-3">
+      <AccountGroupsPanel
+        groups={resolvedGroups.groups}
+        ungroupedCount={resolvedGroups.ungrouped.length}
+        allAccounts={orderedAccounts}
+        selectedGroupId={selectedGroupId}
+        onSelectGroup={setSelectedGroupId}
+        onCreateGroup={handleCreateGroup}
+        onUpdateGroup={handleUpdateGroup}
+        onDeleteGroup={handleDeleteGroup}
+        onAssignAccount={handleAssignAccount}
+        onRemoveAccount={handleRemoveAccount}
+      />
+
+      {/* Quick move control when an account node is selected */}
+      {selectedAccount && customGroups.length > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 text-xs px-1"
+          data-constellation-overlay="true"
+        >
+          <span className="font-mono text-[var(--atax-theme-text-muted)]">
+            Selected: <strong className="text-[var(--atax-theme-text)]">{accountKeyOf(selectedAccount)}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+              Move to group
+            </label>
+            <SelectInput
+              aria-label="Move selected account to custom group"
+              value={
+                resolvedGroups.groups.find((g) =>
+                  g.accounts.some((a) => accountKeyOf(a) === accountKeyOf(selectedAccount)),
+                )?.groupId || ''
+              }
+              onChange={(e) => {
+                const nextGroupId = e.target.value || null;
+                persistCustomGroups(
+                  moveAccountToGroup(customGroups, nextGroupId, selectedAccount),
+                );
+              }}
+              className="text-xs bg-transparent max-w-[200px]"
+            >
+              <option value="">Ungrouped</option>
+              {customGroups.map((group) => (
+                <option key={group.groupId} value={group.groupId}>
+                  {group.displayName}
+                </option>
+              ))}
+            </SelectInput>
+          </div>
+        </div>
+      )}
+
       {loadingAccounts && (
         <div className="flex items-center justify-end">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--atax-theme-text-muted)]" />
         </div>
       )}
 
       <ConstellationTileGrid
         ariaLabel="Accounts Constellation Menu"
         canvasTitle="Connected Accounts"
-        canvasSubtitle="Hover any node for status & metadata · Double-click to inspect or edit credentials"
+        canvasSubtitle="Organized by custom groups (internally indexed by service provider) · Double-click to inspect"
         canvasTestId="accounts-constellation-canvas"
         selectedItemId={selectedAccountId}
         emptyText="No accounts connected yet. Use the + node to add your first provider credential."
         onReorder={setTileOrder}
-        groups={(() => {
-          const map = new Map<string, ConstellationMenuGroup>();
-          orderedAccounts.forEach((item, idx) => {
-            const acct = item.accountRecord;
-            const entry = PROVIDER_CATALOG.find((p) => p.id === acct.provider);
-            const testRes = testResults[item.id];
-            const probeOk = testRes ? testRes.ok : acct.lastProbeOk;
-            const statusText = !acct.enabled
-              ? 'Disabled'
-              : probeOk === true
-                ? 'Verified'
-                : probeOk === false
-                  ? 'Check Failed'
-                  : 'Active';
-            const statusTone = !acct.enabled
-              ? 'muted'
-              : probeOk === true
-                ? 'ok'
-                : probeOk === false
-                  ? 'error'
-                  : 'warn';
-            const providerLabel = entry?.label || acct.provider;
-            let group = map.get(acct.provider);
-            if (!group) {
-              group = {
-                id: acct.provider,
-                label: providerLabel,
-                subtitle: `${entry?.category || 'Provider'} Constellation`,
-                motif: idx % 2 === 0 ? 'cluster' : 'orbit',
-                tone: map.size % 3 === 1 ? 'secondary' : map.size % 3 === 2 ? 'accent' : 'primary',
-                items: [],
-              };
-              map.set(acct.provider, group);
-            }
-            group.items.push({
-              id: item.id,
-              title: `${providerLabel} (${acct.alias})`,
-              shortLabel: shortConstellationLabel(acct.alias, 14),
-              subtitle: providerLabel,
-              description: acct.accountId
-                ? `Account ID: ${acct.accountId}`
-                : `${providerLabel} credential bound under alias ${acct.alias}.`,
-              statusLabel: statusText,
-              statusTone,
-              meta: acct.enabled ? 'Enabled in router' : 'Disabled',
-              icon: (
-                <ServiceBrandIcon
-                  providerId={acct.provider}
-                  className="w-6 h-6 shrink-0"
-                />
-              ),
-              selected: selectedAccountId === item.id,
-              ariaLabel: `${providerLabel} account ${acct.alias}, ${statusText}`,
-              dataAttributes: {
-                'data-account-tile': item.id,
-                'data-account-provider': acct.provider,
-              },
-              onClick: () => setSelectedAccountId(item.id),
-              onDoubleClick: () => {
-                if (entry) onInspectAccount(entry, acct);
-              },
-            });
-          });
-          const result = [...map.values()];
-          if (result.length > 0) {
-            result[0].onAdd = openCreateDialog;
-            result[0].addLabel = 'Add Account';
-            result[0].addDataAttributes = { 'data-add-account-tile': 'true' };
-          } else {
-            result.push({
-              id: 'accounts-root',
-              label: 'Accounts',
-              subtitle: 'Add a provider account to begin',
-              motif: 'cluster',
-              tone: 'primary',
-              items: [],
-              onAdd: openCreateDialog,
-              addLabel: 'Add Account',
-              addDataAttributes: { 'data-add-account-tile': 'true' },
-            });
-          }
-          return result;
-        })()}
+        groups={constellationGroups}
       />
 
       {dialogOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          data-constellation-overlay="true"
           onClick={closeDialog}
         >
           <Surface
@@ -326,26 +496,47 @@ export function AccountsTilesView({
             </div>
 
             <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
-              <label className="block text-xs text-[var(--atax-theme-text-muted)]">
-                Account Provider
-                <SelectInput
-                  aria-label="Account provider"
-                  value={activeEntry.id}
-                  disabled={isRotating}
-                  onChange={(e) => handleProviderChange(e.target.value)}
-                  className="mt-1.5 w-full text-sm"
-                >
-                  {groupedProviders.map((group) => (
-                    <optgroup key={group.label} label={group.label}>
-                      {group.items.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.label}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs text-[var(--atax-theme-text-muted)]">
+                  Account Provider (internal)
+                  <SelectInput
+                    aria-label="Account provider"
+                    value={activeEntry.id}
+                    disabled={isRotating}
+                    onChange={(e) => handleProviderChange(e.target.value)}
+                    className="mt-1.5 w-full text-sm"
+                  >
+                    {groupedProviders.map((group) => (
+                      <optgroup key={group.label} label={group.label}>
+                        {group.items.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </SelectInput>
+                </label>
+
+                {!isRotating && customGroups.length > 0 && (
+                  <label className="block text-xs text-[var(--atax-theme-text-muted)]">
+                    Custom Group (optional)
+                    <SelectInput
+                      aria-label="Custom group assignment"
+                      value={targetGroupIdInput}
+                      onChange={(e) => setTargetGroupIdInput(e.target.value)}
+                      className="mt-1.5 w-full text-sm"
+                    >
+                      <option value="">Auto-match by email / Ungrouped</option>
+                      {customGroups.map((group) => (
+                        <option key={group.groupId} value={group.groupId}>
+                          {group.displayName}
                         </option>
                       ))}
-                    </optgroup>
-                  ))}
-                </SelectInput>
-              </label>
+                    </SelectInput>
+                  </label>
+                )}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block text-xs text-[var(--atax-theme-text-muted)]">
@@ -364,7 +555,7 @@ export function AccountsTilesView({
                   <TextInput
                     value={accountIdInput}
                     onChange={(e) => setAccountIdInput(e.target.value)}
-                    placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
+                    placeholder={activeEntry.accountIdPlaceholder || 'optional-id or email'}
                     className="mt-1.5 w-full text-xs font-mono"
                   />
                 </label>

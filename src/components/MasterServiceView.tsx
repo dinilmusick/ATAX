@@ -2,9 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ActiveTab, StickyNoteItem } from '../types/substrate';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { resolveConstellationThemeSkin } from '../utils/constellationThemes';
+import { isEventOwnedByLayer, LAYER_ATTR, LAYER_KIND_ATTR } from '../utils/uiLayerIsolation';
 import {
   createStickyNote,
+  flushVisualStateSync,
   loadStickyNotes,
+  markStickyNoteDeleted,
+  pullVisualStateFromServer,
   saveStickyNotes,
 } from '../utils/graphAnnotations';
 import {
@@ -98,17 +102,38 @@ export function MasterServiceView({
 
   const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => {
     const all = loadStickyNotes();
-    const scoped = all.filter((n) => n.scopeKey === MASTER_SCOPE_KEY);
-    if (scoped.length > 0) return scoped;
-    const starter = createStarterMasterStickyNotes(
-      typeof window !== 'undefined' ? window.innerWidth : 1440,
-      typeof window !== 'undefined' ? window.innerHeight : 900,
-    );
-    saveStickyNotes([...all, ...starter]);
-    return starter;
+    return all.filter((n) => n.scopeKey === MASTER_SCOPE_KEY);
   });
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const hydratedStickyOnceRef = useRef(false);
+
+  // Pull sticky notes from server/Supabase ledger on mount and refresh so notes survive reloads & deployments
+  useEffect(() => {
+    let active = true;
+    void pullVisualStateFromServer().then((ok) => {
+      if (!active) return;
+      const all = loadStickyNotes();
+      const scoped = all.filter((n) => n.scopeKey === MASTER_SCOPE_KEY);
+      if (scoped.length > 0) {
+        setStickyNotes(scoped);
+        hydratedStickyOnceRef.current = true;
+        return;
+      }
+      if (!hydratedStickyOnceRef.current) {
+        hydratedStickyOnceRef.current = true;
+        const starter = createStarterMasterStickyNotes(
+          typeof window !== 'undefined' ? window.innerWidth : 1440,
+          typeof window !== 'undefined' ? window.innerHeight : 900,
+        );
+        saveStickyNotes([...all, ...starter], { immediate: ok });
+        setStickyNotes(starter);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshTick]);
 
   const [draftShape, setDraftShape] = useState<DraftShape | null>(null);
   const panStateRef = useRef<{
@@ -125,6 +150,7 @@ export function MasterServiceView({
     activeWorkers: number;
     openWorkSockets: number;
   } | null>(null);
+  const [ledgerConfigured, setLedgerConfigured] = useState<boolean | null>(null);
 
   // Measure viewport container
   useEffect(() => {
@@ -171,12 +197,29 @@ export function MasterServiceView({
     let active = true;
     const loadServerActivity = async () => {
       try {
-        const [depRes, wrkRes, wsRes] = await Promise.allSettled([
+        const [healthRes, depRes, wrkRes, wsRes] = await Promise.allSettled([
+          fetch('/health', { cache: 'no-store' }),
           fetch('/api/atax-deployments/active', { cache: 'no-store' }),
           fetch('/api/substrate/workers', { cache: 'no-store' }),
           fetch('/api/substrate/worksockets', { cache: 'no-store' }),
         ]);
         if (!active) return;
+
+        if (healthRes.status === 'fulfilled' && healthRes.value.ok) {
+          const h = (await healthRes.value.json().catch(() => ({}))) as {
+            databaseTransport?: string;
+          };
+          if (h.databaseTransport === 'supabase-data-api') {
+            setLedgerConfigured(true);
+          } else if (h.databaseTransport === 'unconfigured') {
+            setLedgerConfigured(false);
+          } else {
+            setLedgerConfigured(null);
+          }
+        } else {
+          setLedgerConfigured(null);
+        }
+
         let activeDeployments = 0;
         let activeWorkers = 0;
         let openWorkSockets = 0;
@@ -209,7 +252,10 @@ export function MasterServiceView({
         }
         setServerActivity(anyOk ? { activeDeployments, activeWorkers, openWorkSockets } : null);
       } catch {
-        if (active) setServerActivity(null);
+        if (active) {
+          setServerActivity(null);
+          setLedgerConfigured(null);
+        }
       }
     };
     void loadServerActivity();
@@ -221,11 +267,14 @@ export function MasterServiceView({
   }, [refreshTick]);
 
   // Persist sticky notes under MASTER_SCOPE_KEY alongside other scopes
-  const persistScopedStickyNotes = useCallback((nextScoped: StickyNoteItem[]) => {
-    setStickyNotes(nextScoped);
-    const others = loadStickyNotes().filter((n) => n.scopeKey !== MASTER_SCOPE_KEY);
-    saveStickyNotes([...others, ...nextScoped]);
-  }, []);
+  const persistScopedStickyNotes = useCallback(
+    (nextScoped: StickyNoteItem[], options?: { immediate?: boolean }) => {
+      setStickyNotes(nextScoped);
+      const others = loadStickyNotes().filter((n) => n.scopeKey !== MASTER_SCOPE_KEY);
+      saveStickyNotes([...others, ...nextScoped], options);
+    },
+    [],
+  );
 
   const commitElements = useCallback((nextElements: CanvasElement[]) => {
     setHistory((prev) => pushHistory(prev, nextElements));
@@ -255,7 +304,7 @@ export function MasterServiceView({
       created.width = 228;
       created.height = 140;
       const next = [...stickyNotes, created];
-      persistScopedStickyNotes(next);
+      persistScopedStickyNotes(next, { immediate: true });
       setSelectedNoteId(created.id);
       setEditingNoteId(created.id);
       setSelectedElementId(null);
@@ -265,15 +314,22 @@ export function MasterServiceView({
   );
 
   const updateNote = useCallback(
-    (id: string, patch: Partial<StickyNoteItem>) => {
-      persistScopedStickyNotes(stickyNotes.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+    (id: string, patch: Partial<StickyNoteItem>, options?: { immediate?: boolean }) => {
+      persistScopedStickyNotes(
+        stickyNotes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+        options,
+      );
     },
     [persistScopedStickyNotes, stickyNotes],
   );
 
   const deleteNote = useCallback(
     (id: string) => {
-      persistScopedStickyNotes(stickyNotes.filter((n) => n.id !== id));
+      markStickyNoteDeleted(id);
+      persistScopedStickyNotes(
+        stickyNotes.filter((n) => n.id !== id),
+        { immediate: true },
+      );
       if (selectedNoteId === id) setSelectedNoteId(null);
       if (editingNoteId === id) setEditingNoteId(null);
     },
@@ -353,6 +409,7 @@ export function MasterServiceView({
   }, []);
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isEventOwnedByLayer(e.target, rootRef.current)) return;
     if (e.button !== 0 && e.button !== 1) return;
     const screenPt = toLocalScreen(e.clientX, e.clientY);
     const canvasPt = screenToCanvas(screenPt.x, screenPt.y, viewport);
@@ -433,6 +490,15 @@ export function MasterServiceView({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      !noteDragRef.current &&
+      !widgetDragRef.current &&
+      !panStateRef.current &&
+      !draftShape &&
+      !isEventOwnedByLayer(e.target, rootRef.current)
+    ) {
+      return;
+    }
     const screenPt = toLocalScreen(e.clientX, e.clientY);
 
     if (noteDragRef.current) {
@@ -512,9 +578,13 @@ export function MasterServiceView({
   };
 
   const handleCanvasPointerUp = () => {
+    const hadNoteDrag = Boolean(noteDragRef.current);
     noteDragRef.current = null;
     widgetDragRef.current = null;
     panStateRef.current = null;
+    if (hadNoteDrag) {
+      void flushVisualStateSync();
+    }
 
     if (!draftShape) return;
     if (draftShape.kind === 'stroke' && draftShape.points.length >= 1) {
@@ -575,7 +645,14 @@ export function MasterServiceView({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement)?.closest('textarea, input, [data-allow-scroll="true"]')) {
+    if (!isEventOwnedByLayer(e.target, rootRef.current)) {
+      return;
+    }
+    if (
+      (e.target as HTMLElement)?.closest(
+        'textarea, input, select, [data-allow-scroll="true"], [data-master-note], [data-master-ui], [data-constellation-overlay], [role="dialog"]',
+      )
+    ) {
       return;
     }
     if (e.ctrlKey || e.metaKey) {
@@ -587,6 +664,9 @@ export function MasterServiceView({
   };
 
   const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isEventOwnedByLayer(e.target, rootRef.current)) {
+      return;
+    }
     if ((e.target as HTMLElement)?.closest('[data-master-note], [data-master-ui], textarea, input, button')) {
       return;
     }
@@ -609,6 +689,7 @@ export function MasterServiceView({
     <div
       ref={rootRef}
       data-testid="master-service-view"
+      {...{ [LAYER_ATTR]: 'true', [LAYER_KIND_ATTR]: 'canvas' }}
       className={`relative h-full w-full overflow-hidden select-none ${cursorClass}`}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
@@ -953,7 +1034,10 @@ export function MasterServiceView({
                   onChange={(e) =>
                     updateNote(note.id, { text: e.target.value, name: '', noteType: 'context', rules: undefined })
                   }
-                  onBlur={() => setEditingNoteId((prev) => (prev === note.id ? null : prev))}
+                  onBlur={() => {
+                    setEditingNoteId((prev) => (prev === note.id ? null : prev));
+                    void flushVisualStateSync();
+                  }}
                   placeholder={'# Title\nWrite Markdown…'}
                   className="flex-1 w-full resize-none bg-transparent px-3 py-2.5 pr-4 font-sans text-[12px] leading-snug text-white/90 placeholder:text-white/35 focus:outline-none"
                 />
@@ -1044,6 +1128,7 @@ export function MasterServiceView({
             nodeShape={skin.nodeShape}
             onNavigateTab={onNavigateTab}
             serverActivity={serverActivity}
+            ledgerConfigured={ledgerConfigured}
             onDragHandlePointerDown={(e) => {
               e.stopPropagation();
               if (prefs.widgetsLocked) return;

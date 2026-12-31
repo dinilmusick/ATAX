@@ -15,6 +15,7 @@ export interface MiniRequestNodeGraphProps {
   onNavigateTab?: (tab: ActiveTab) => void;
   onDragHandlePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
   compactDefault?: boolean;
+  ledgerConfigured?: boolean | null;
   serverActivity?: {
     activeDeployments: number;
     activeWorkers: number;
@@ -60,13 +61,14 @@ function renderMonochromeNodeGlyph(shape: ConstellationNodeShape, cx: number, cy
 /**
  * Miniaturized, strictly monochromatic live request node graph.
  * Visualizes real in-flight and recent requests flowing through ATAX routes
- * using the active constellation node shape silhouette in crisp monochrome.
+ * alongside live backend deployment/worker/worksocket counts.
  */
 export function MiniRequestNodeGraph({
   nodeShape = 'star-badge',
   onNavigateTab,
   onDragHandlePointerDown,
   compactDefault = false,
+  ledgerConfigured = null,
   serverActivity = null,
 }: MiniRequestNodeGraphProps) {
   const [events, setEvents] = useState(() => getTrackedRequestEvents());
@@ -91,12 +93,42 @@ export function MiniRequestNodeGraph({
     [events, nowTick],
   );
 
+  // Merge live backend activity counts into node active state (no placeholder animation)
+  const enrichedNodes = useMemo(() => {
+    return snapshot.nodes.map((node) => {
+      let backendCount = 0;
+      if (serverActivity) {
+        if (node.id === 'terra') backendCount = serverActivity.activeDeployments;
+        else if (node.id === 'ferna') backendCount = serverActivity.openWorkSockets;
+        else if (node.id === 'agora') backendCount = serverActivity.activeWorkers;
+        else if (node.id === 'substrate') {
+          backendCount =
+            serverActivity.activeDeployments +
+            serverActivity.activeWorkers +
+            serverActivity.openWorkSockets;
+        }
+      }
+      return {
+        ...node,
+        backendCount,
+        active: node.active || backendCount > 0,
+      };
+    });
+  }, [snapshot.nodes, serverActivity]);
+
   const nodeById = useMemo(
-    () => new Map(snapshot.nodes.map((n) => [n.id, n])),
-    [snapshot.nodes],
+    () => new Map(enrichedNodes.map((n) => [n.id, n])),
+    [enrichedNodes],
   );
 
   const selectedNode = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
+
+  const statusLine =
+    ledgerConfigured === false
+      ? `Ledger unconfigured · ${snapshot.recentTotal} local req`
+      : `${snapshot.inFlightTotal} active · ${snapshot.recentTotal} recent${
+          serverActivity ? ` · ${serverActivity.activeWorkers}w/${serverActivity.activeDeployments}d/${serverActivity.openWorkSockets}s` : ''
+        }`;
 
   return (
     <BaseTransparentWidget
@@ -123,8 +155,7 @@ export function MiniRequestNodeGraph({
               Request Flow
             </h2>
             <p className="mt-1 text-[10px] tabular-nums text-white/42 leading-none">
-              {snapshot.inFlightTotal} active · {snapshot.recentTotal} recent
-              {serverActivity ? ` · ${serverActivity.activeWorkers} workers` : ''}
+              {statusLine}
             </p>
           </div>
         </div>
@@ -152,6 +183,8 @@ export function MiniRequestNodeGraph({
               const from = nodeById.get(edge.from);
               const to = nodeById.get(edge.to);
               if (!from || !to) return null;
+              const edgeBackendActive = from.backendCount > 0 && to.backendCount > 0;
+              const isEdgeActive = edge.active || edgeBackendActive;
               const midX = Math.round((from.x + to.x) * 0.5);
               const d = `M ${from.x} ${from.y} C ${midX} ${from.y}, ${midX} ${to.y}, ${to.x} ${to.y}`;
               return (
@@ -159,8 +192,8 @@ export function MiniRequestNodeGraph({
                   <path
                     d={d}
                     fill="none"
-                    stroke={edge.inFlight ? '#FFFFFF' : edge.active ? 'rgba(241,245,249,0.58)' : 'rgba(226,232,240,0.16)'}
-                    strokeWidth={edge.inFlight ? 1.6 : edge.active ? 1.15 : 0.8}
+                    stroke={edge.inFlight ? '#FFFFFF' : isEdgeActive ? 'rgba(241,245,249,0.58)' : 'rgba(226,232,240,0.16)'}
+                    strokeWidth={edge.inFlight ? 1.6 : isEdgeActive ? 1.15 : 0.8}
                   />
                   {edge.inFlight && (
                     <path
@@ -177,7 +210,7 @@ export function MiniRequestNodeGraph({
             })}
 
             {/* Nodes */}
-            {snapshot.nodes.map((node) => {
+            {enrichedNodes.map((node) => {
               const isSelected = selectedNodeId === node.id;
               const r =
                 node.id === 'router' || node.id === 'gateway' || node.id === 'substrate'
@@ -185,12 +218,13 @@ export function MiniRequestNodeGraph({
                   : node.id === 'auth'
                     ? 16
                     : 14.5;
+              const badgeCount = node.inFlightCount > 0 ? node.inFlightCount : node.backendCount;
               return (
                 <g
                   key={node.id}
                   role="button"
                   tabIndex={0}
-                  aria-label={`${node.label}: ${node.inFlightCount} active, ${node.recentCount} recent`}
+                  aria-label={`${node.label}: ${node.inFlightCount} active, ${node.recentCount} recent${node.backendCount > 0 ? `, ${node.backendCount} live backend items` : ''}`}
                   onClick={() => setSelectedNodeId((prev) => (prev === node.id ? null : node.id))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -222,14 +256,14 @@ export function MiniRequestNodeGraph({
                   >
                     {node.shortLabel}
                   </text>
-                  {node.inFlightCount > 0 && (
+                  {badgeCount > 0 && (
                     <text
                       x={node.x + r + 3}
                       y={node.y - r + 4}
                       className="font-sans text-[7px] font-bold tabular-nums select-none"
                       fill="#FFFFFF"
                     >
-                      {node.inFlightCount}
+                      {badgeCount}
                     </text>
                   )}
                 </g>
@@ -246,7 +280,11 @@ export function MiniRequestNodeGraph({
                   <p className="mt-0.5 text-[10px] tabular-nums text-white/45 truncate">
                     {selectedNode.lastPath
                       ? `${selectedNode.lastPath} · ${selectedNode.lastStatus ?? 'pending'}${selectedNode.lastDurationMs != null ? ` · ${selectedNode.lastDurationMs}ms` : ''}`
-                      : 'Idle — awaiting requests'}
+                      : selectedNode.backendCount > 0
+                        ? `${selectedNode.backendCount} live backend record${selectedNode.backendCount === 1 ? '' : 's'}`
+                        : ledgerConfigured === false
+                          ? 'Supabase ledger not configured'
+                          : 'Idle — awaiting requests'}
                   </p>
                 </div>
                 {selectedNode.tabTarget && onNavigateTab && (
@@ -279,9 +317,24 @@ export function MiniRequestNodeGraph({
                   </li>
                 ))}
               </ul>
+            ) : ledgerConfigured === false ? (
+              <div className="flex items-center justify-between gap-2 text-[10px] text-white/50">
+                <span className="truncate">Supabase ledger not configured on server.</span>
+                {onNavigateTab && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('settings')}
+                    className="shrink-0 text-white/75 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Settings
+                  </button>
+                )}
+              </div>
             ) : (
               <p className="text-[10px] text-white/45">
-                No requests in flight — click any node to inspect.
+                {serverActivity
+                  ? `${serverActivity.activeDeployments} deployments · ${serverActivity.activeWorkers} workers · ${serverActivity.openWorkSockets} sockets`
+                  : 'Idle — click any node to inspect.'}
               </p>
             )}
           </div>

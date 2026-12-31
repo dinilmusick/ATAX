@@ -39,6 +39,7 @@ import { createDefaultPortFields } from './graphFields';
 import { DEFAULT_NODE_SPRITE_ICONS } from './spriteIcons';
 
 import { clampPastelColor, hslToHex, MAX_THEME_SATURATION } from '../theme/themeColors';
+import { mergeStickyNotesForSync } from './stickyNoteSync';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: hslToHex(162, 24, 15),
@@ -95,6 +96,7 @@ const STORAGE_KEYS = {
   colors: 'atax.nodeColors.v1',
   icons: 'atax.nodeIcons.v1',
   stickyNotes: 'atax.stickyNotes.v1',
+  customAccountGroups: 'atax.customAccountGroups.v1',
   groupBoxes: 'atax.groupBoxes.v1',
   deadlines: 'atax.nodeDeadlines.v1',
   branchingNodes: 'atax.branchingNodes.v1',
@@ -134,58 +136,153 @@ function readJsonFromStorage<T>(key: string, fallback: T): T {
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let syncDirtyVersion = 0;
+let syncAckedVersion = 0;
+let syncLifecycleInstalled = false;
+const pendingDeletedStickyIds = new Set<string>();
 
-export function syncVisualStateToServer(): void {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
-  if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(async () => {
-    try {
-      const payload = {
-        stickyNotes: loadStickyNotes(),
-        groupBoxes: loadGroupingBoxes(),
-        branchingNodes: loadBranchingNodes(),
-        customDomainNodes: loadCustomDomainNodes(),
-        objectVariables: loadObjectVariables(),
-        fieldBreakNodes: loadFieldBreakNodes(),
-        evalNodes: loadEvalNodes(),
-        customEdges: loadCustomEdges(),
-        brokenProximityEdges: loadBrokenProximityEdges(),
-        autoConnectProximity: loadAutoConnectProximity(),
-        workflows: loadWorkflows(),
-        workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
-        workflowAspectNodes: loadWorkflowAspectNodes(),
-        workflowSubWorkflowNodes: loadWorkflowSubWorkflowNodes(),
-        attachedCapabilities: loadAttachedCapabilities(),
-        savedPositions: loadSavedNodePositions(),
-        savedViewports: loadSavedViewports(),
-        nodeColors: loadNodeColorPreferences(),
-        nodeIcons: loadNodeIconPreferences(),
-        deadlineOverrides: loadDeadlineOverrides(),
-        nodePortSchemas: loadNodePortSchemas(),
-        scriptNodes: loadScriptNodes(),
-        taskSteps: loadTaskSteps(),
-      };
-      await fetch('/api/substrate/visual-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      // ignore network errors on background sync
+function buildVisualStatePayload(): Record<string, unknown> {
+  return {
+    stickyNotes: loadStickyNotes(),
+    customAccountGroups: readJsonFromStorage<unknown[]>(STORAGE_KEYS.customAccountGroups, []),
+    groupBoxes: loadGroupingBoxes(),
+    branchingNodes: loadBranchingNodes(),
+    customDomainNodes: loadCustomDomainNodes(),
+    objectVariables: loadObjectVariables(),
+    fieldBreakNodes: loadFieldBreakNodes(),
+    evalNodes: loadEvalNodes(),
+    customEdges: loadCustomEdges(),
+    brokenProximityEdges: loadBrokenProximityEdges(),
+    autoConnectProximity: loadAutoConnectProximity(),
+    workflows: loadWorkflows(),
+    workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
+    workflowAspectNodes: loadWorkflowAspectNodes(),
+    workflowSubWorkflowNodes: loadWorkflowSubWorkflowNodes(),
+    attachedCapabilities: loadAttachedCapabilities(),
+    savedPositions: loadSavedNodePositions(),
+    savedViewports: loadSavedViewports(),
+    nodeColors: loadNodeColorPreferences(),
+    nodeIcons: loadNodeIconPreferences(),
+    deadlineOverrides: loadDeadlineOverrides(),
+    nodePortSchemas: loadNodePortSchemas(),
+    scriptNodes: loadScriptNodes(),
+    taskSteps: loadTaskSteps(),
+  };
+}
+
+function emitVisualStateSyncEvent(detail: { ok: boolean; persisted?: boolean; error?: string }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('atax:visual-state-sync', { detail }));
+  } catch {
+    // ignore environments without CustomEvent
+  }
+}
+
+export async function flushVisualStateSync(options?: { keepalive?: boolean }): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  const versionToSend = syncDirtyVersion;
+  try {
+    const body = JSON.stringify(buildVisualStatePayload());
+    const useKeepalive = Boolean(options?.keepalive && body.length < 60_000);
+    const res = await fetch('/api/substrate/visual-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      ...(useKeepalive ? { keepalive: true } : {}),
+    });
+    if (!res.ok) {
+      emitVisualStateSyncEvent({ ok: false, error: `HTTP ${res.status}` });
+      return false;
     }
+    const data = (await res.json().catch(() => ({}))) as { _persistence?: { supabasePersisted?: boolean; warning?: string } };
+    if (versionToSend >= syncAckedVersion) {
+      syncAckedVersion = versionToSend;
+    }
+    if (syncAckedVersion >= syncDirtyVersion) {
+      pendingDeletedStickyIds.clear();
+    }
+    emitVisualStateSyncEvent({
+      ok: true,
+      persisted: data?._persistence?.supabasePersisted,
+      ...(data?._persistence?.warning ? { error: data._persistence.warning } : {}),
+    });
+    return true;
+  } catch (err) {
+    emitVisualStateSyncEvent({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error',
+    });
+    return false;
+  }
+}
+
+function ensureSyncLifecycleListeners(): void {
+  if (syncLifecycleInstalled || typeof window === 'undefined') return;
+  syncLifecycleInstalled = true;
+  const flushIfDirty = () => {
+    if (syncDirtyVersion > syncAckedVersion) {
+      void flushVisualStateSync({ keepalive: true });
+    }
+  };
+  window.addEventListener('pagehide', flushIfDirty);
+  window.addEventListener('beforeunload', flushIfDirty);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushIfDirty();
+      }
+    });
+  }
+}
+
+export function syncVisualStateToServer(options?: { immediate?: boolean }): void {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  ensureSyncLifecycleListeners();
+  syncDirtyVersion += 1;
+  if (options?.immediate) {
+    void flushVisualStateSync();
+    return;
+  }
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    void flushVisualStateSync();
   }, 250);
 }
 
 export async function pullVisualStateFromServer(): Promise<boolean> {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return false;
+  ensureSyncLifecycleListeners();
+  const versionAtStart = syncDirtyVersion;
   try {
-    const res = await fetch('/api/substrate/visual-state');
+    const res = await fetch('/api/substrate/visual-state', { cache: 'no-store' });
     if (!res.ok) return false;
     const data = (await res.json()) as Record<string, unknown>;
     if (!data || typeof data !== 'object') return false;
 
+    const localIsDirty = syncDirtyVersion > syncAckedVersion || syncDirtyVersion !== versionAtStart;
+
     if (Array.isArray(data.stickyNotes)) {
-      writeJsonToStorage(STORAGE_KEYS.stickyNotes, data.stickyNotes, false);
+      const mergedStickyNotes = mergeStickyNotesForSync(
+        loadStickyNotes(),
+        data.stickyNotes as StickyNoteItem[],
+        {
+          localIsDirty,
+          deletedIds: pendingDeletedStickyIds,
+        },
+      );
+      writeJsonToStorage(STORAGE_KEYS.stickyNotes, mergedStickyNotes, false);
+    }
+    if (localIsDirty) {
+      // Preserve other unsynced local canvas edits; caller will flush shortly
+      return true;
+    }
+    if (Array.isArray(data.customAccountGroups)) {
+      writeJsonToStorage(STORAGE_KEYS.customAccountGroups, data.customAccountGroups, false);
     }
     if (Array.isArray(data.groupBoxes)) {
       writeJsonToStorage(STORAGE_KEYS.groupBoxes, data.groupBoxes, false);
@@ -296,12 +393,17 @@ export function createAttachedCapability(
   };
 }
 
-function writeJsonToStorage(key: string, value: unknown, shouldSync = true): void {
+function writeJsonToStorage(
+  key: string,
+  value: unknown,
+  shouldSync = true,
+  syncOptions?: { immediate?: boolean },
+): void {
   if (!canUseStorage()) return;
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
     if (shouldSync) {
-      syncVisualStateToServer();
+      syncVisualStateToServer(syncOptions);
     }
   } catch {
     // ignore storage quota errors
@@ -370,8 +472,15 @@ export function loadStickyNotes(): StickyNoteItem[] {
   return Array.isArray(parsed) ? (parsed as StickyNoteItem[]) : [];
 }
 
-export function saveStickyNotes(items: StickyNoteItem[]): void {
-  writeJsonToStorage(STORAGE_KEYS.stickyNotes, items);
+export function markStickyNoteDeleted(id: string): void {
+  if (id) pendingDeletedStickyIds.add(id);
+}
+
+export function saveStickyNotes(
+  items: StickyNoteItem[],
+  options?: { immediate?: boolean },
+): void {
+  writeJsonToStorage(STORAGE_KEYS.stickyNotes, items, true, options);
 }
 
 export function loadGroupingBoxes(): GroupingBoxItem[] {

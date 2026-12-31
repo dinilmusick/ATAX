@@ -196,3 +196,63 @@ test('focus pan centers node on click, shifts left on double-click, and cycles a
   assert.equal(cycleNodeIndex(-1, 4, 1), 0);
   assert.equal(cycleNodeIndex(-1, 0, 1), -1);
 });
+
+test('shouldIgnoreConstellationWheel ignores overlays, dialogs, and controls while allowing bare stage wheel', async () => {
+  const { CONSTELLATION_WHEEL_IGNORE_SELECTOR, shouldIgnoreConstellationWheel } = await import('./constellationCamera');
+
+  assert.equal(shouldIgnoreConstellationWheel(null), false);
+  assert.equal(shouldIgnoreConstellationWheel(undefined), false);
+
+  const stageTarget = {
+    closest: () => null,
+  };
+  assert.equal(shouldIgnoreConstellationWheel(stageTarget), false);
+
+  const detailOverlayTarget = {
+    closest: (selector: string) =>
+      selector.includes('[data-constellation-detail-overlay]') ? {} : null,
+  };
+  assert.equal(shouldIgnoreConstellationWheel(detailOverlayTarget), true);
+
+  const dialogTarget = {
+    closest: (selector: string) =>
+      selector === CONSTELLATION_WHEEL_IGNORE_SELECTOR ? { tagName: 'ASIDE' } : null,
+  };
+  assert.equal(shouldIgnoreConstellationWheel(dialogTarget), true);
+});
+
+test('multi-select, marquee rect hit testing, and context menu clamping behave accurately', async () => {
+  const {
+    clampContextMenuPosition,
+    findNodeIdsInSelectionRect,
+    normalizeSelectionRect,
+    toggleMultiSelection,
+  } = await import('./constellationCamera');
+
+  assert.deepEqual(toggleMultiSelection([], 'a', false), ['a']);
+  assert.deepEqual(toggleMultiSelection(['a'], 'b', true), ['a', 'b']);
+  assert.deepEqual(toggleMultiSelection(['a', 'b'], 'a', true), ['b']);
+  assert.deepEqual(toggleMultiSelection(['a', 'b'], 'c', false), ['c']);
+
+  const rect = normalizeSelectionRect({ x: 300, y: 240 }, { x: 100, y: 120 });
+  assert.deepEqual(rect, { x: 100, y: 120, width: 200, height: 120 });
+
+  const hits = findNodeIdsInSelectionRect(
+    [
+      { id: 'inside', x: 180, y: 180, radiusPx: 24 },
+      { id: 'edge-touch', x: 85, y: 150, radiusPx: 20 },
+      { id: 'outside', x: 400, y: 400, radiusPx: 24 },
+    ],
+    rect,
+  );
+  assert.deepEqual(hits, ['inside', 'edge-touch']);
+
+  assert.deepEqual(clampContextMenuPosition(1400, 880, 220, 140, 1440, 900, 10), {
+    x: 1210,
+    y: 750,
+  });
+  assert.deepEqual(clampContextMenuPosition(-5, -20, 220, 140, 1440, 900, 10), {
+    x: 10,
+    y: 10,
+  });
+});

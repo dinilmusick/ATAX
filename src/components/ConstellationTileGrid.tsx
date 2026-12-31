@@ -16,6 +16,7 @@ import {
 import {
   CAMERA_LAYER_DEPTHS,
   DEFAULT_CAMERA_ZOOM,
+  clampContextMenuPosition,
   computeBackdropOverscan,
   computeFocusPanToCenterNode,
   computeFocusPanToLeftNode,
@@ -24,20 +25,32 @@ import {
   computeParallaxLayerTransform,
   computeZoomedNodeViewportPoint,
   cycleNodeIndex,
+  findNodeIdsInSelectionRect,
+  normalizeSelectionRect,
+  shouldIgnoreConstellationWheel,
   stepZoom,
+  toggleMultiSelection,
   type CameraFocusPan,
   type CameraPointerOffset,
+  type SelectionRect,
 } from '../utils/constellationCamera';
 import {
   resolveConstellationThemeSkin,
   type ConstellationTonePalette,
 } from '../utils/constellationThemes';
 import {
+  LAYER_ATTR,
+  LAYER_KIND_ATTR,
+  findOwningLayer,
+  isEventOwnedByLayer,
+} from '../utils/uiLayerIsolation';
+import {
   CONSTELLATION_BACKDROPS,
   ConstellationNodeFrame,
   GroupConstellationHalo,
 } from './ConstellationArtwork';
 import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
+import { LayerIsolationBoundary } from './ui/LayerIsolationBoundary';
 
 export interface ConstellationTileProps {
   id: string;
@@ -140,6 +153,21 @@ export interface ConstellationMenuGroup {
   addDataAttributes?: Record<string, string>;
 }
 
+export interface ConstellationContextMenuItem {
+  id: string;
+  label: string;
+  icon?: React.ReactNode;
+  disabled?: boolean;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+export interface ConstellationContextMenuContext {
+  targetItem: ConstellationMenuItem | null;
+  selectedItems: ConstellationMenuItem[];
+  selectedIds: string[];
+}
+
 export interface ConstellationTileGridProps<T extends { id: string } = { id: string }> {
   /** Direct multi-group API for unified spatial Constellation Menus. */
   groups?: ConstellationMenuGroup[];
@@ -158,6 +186,15 @@ export interface ConstellationTileGridProps<T extends { id: string } = { id: str
   floatingNotices?: React.ReactNode;
   selectedItemId?: string | null;
   onSelectItem?: (itemId: string | null) => void;
+  /** Multi-selected node IDs (controlled). When omitted, internal state tracks Cmd/Ctrl+click and marquee drag selection. */
+  selectedItemIds?: string[];
+  onSelectedItemIdsChange?: (itemIds: string[]) => void;
+  /** Enable Cmd/Ctrl+click multi-select in this constellation (default true). */
+  enableMultiSelect?: boolean;
+  /** Enable marquee drag-select on empty canvas (plain drag on single-page, Shift+drag on multi-page). Default true. */
+  enableMarqueeSelect?: boolean;
+  /** Provide contextual right-click actions for selected nodes or empty canvas. */
+  getContextMenuItems?: (ctx: ConstellationContextMenuContext) => ConstellationContextMenuItem[];
   activeDetailItemId?: string | null;
   onDetailItemChange?: (itemId: string | null) => void;
   renderDetailOverlay?: (item: ConstellationMenuItem, close: () => void) => React.ReactNode;
@@ -310,6 +347,11 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   floatingNotices,
   selectedItemId,
   onSelectItem,
+  selectedItemIds,
+  onSelectedItemIdsChange,
+  enableMultiSelect = true,
+  enableMarqueeSelect = true,
+  getContextMenuItems,
   activeDetailItemId,
   onDetailItemChange,
   renderDetailOverlay,
@@ -335,11 +377,18 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   );
 
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const [localSelectedIds, setLocalSelectedIds] = useState<string[]>([]);
   const [localDetailId, setLocalDetailId] = useState<string | null>(null);
   const [focusPan, setFocusPan] = useState<CameraFocusPan>({ x: 0, y: 0 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [dragSourceId, setDragSourceId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<SelectionRect | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ConstellationContextMenuItem[];
+  } | null>(null);
   const [spawnDrag, setSpawnDrag] = useState<{
     sourceId: string;
     startX: number;
@@ -363,7 +412,16 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const titleTimerRef = useRef<number | null>(null);
-  const dragStartRef = useRef<{ pointerId: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const dragStartRef = useRef<{
+    pointerId: number;
+    mode: 'pan' | 'marquee' | 'click';
+    startX: number;
+    startY: number;
+    stageStartX: number;
+    stageStartY: number;
+    additive: boolean;
+    moved: boolean;
+  } | null>(null);
   const latestNavRef = useRef<{ activeIndex: number; totalPages: number }>({
     activeIndex: 0,
     totalPages: 0,
@@ -539,19 +597,48 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
     [normalizedGroups],
   );
 
+  const activeSelectedIds = useMemo<string[]>(() => {
+    if (selectedItemIds !== undefined) {
+      return selectedItemIds;
+    }
+    if (selectedItemId !== undefined) {
+      if (selectedItemId === null) return localSelectedIds.length > 0 ? [] : localSelectedIds;
+      if (localSelectedIds.includes(selectedItemId)) return localSelectedIds;
+      return [selectedItemId];
+    }
+    return localSelectedIds;
+  }, [selectedItemIds, selectedItemId, localSelectedIds]);
+
   const selectedId =
     selectedItemId !== undefined
       ? selectedItemId
-      : localSelectedId;
+      : activeSelectedIds.length > 0
+        ? activeSelectedIds[activeSelectedIds.length - 1]
+        : localSelectedId;
 
   const detailItemId = activeDetailItemId !== undefined ? activeDetailItemId : localDetailId;
 
+  const setMultiSelection = useCallback(
+    (nextIds: string[]) => {
+      const unique = Array.from(new Set(nextIds.filter(Boolean)));
+      setLocalSelectedIds(unique);
+      onSelectedItemIdsChange?.(unique);
+      const primary = unique.length > 0 ? unique[unique.length - 1] : null;
+      setLocalSelectedId(primary);
+      onSelectItem?.(primary);
+    },
+    [onSelectItem, onSelectedItemIdsChange],
+  );
+
   const setSelection = useCallback(
     (nextId: string | null) => {
+      const nextIds = nextId ? [nextId] : [];
+      setLocalSelectedIds(nextIds);
+      onSelectedItemIdsChange?.(nextIds);
       setLocalSelectedId(nextId);
       onSelectItem?.(nextId);
     },
-    [onSelectItem],
+    [onSelectItem, onSelectedItemIdsChange],
   );
 
   const setDetailTarget = useCallback(
@@ -610,6 +697,8 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       if (totalPages <= 0) return;
       const clamped = Math.max(0, Math.min(totalPages - 1, nextIndex));
       setHoveredId(null);
+      setContextMenu(null);
+      setMarqueeRect(null);
       setFocusPan({ x: 0, y: 0 });
       setDetailTarget(null);
       setSelection(null);
@@ -637,6 +726,25 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
     };
   }, []);
 
+  // Dismiss context menu on outside click/pointerdown or window blur/resize.
+  useEffect(() => {
+    if (!contextMenu) return;
+    const closeMenu = () => setContextMenu(null);
+    const onGlobalPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-constellation-context-menu="true"]')) return;
+      closeMenu();
+    };
+    window.addEventListener('pointerdown', onGlobalPointerDown, true);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
+    return () => {
+      window.removeEventListener('pointerdown', onGlobalPointerDown, true);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('blur', closeMenu);
+    };
+  }, [contextMenu]);
+
   // Non-passive wheel handler locks scrolling inside the menu so scrollbars never appear
   // and mouse wheel / trackpad vertical scroll zooms the constellation camera in and out.
   useEffect(() => {
@@ -644,8 +752,15 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
     if (!stageEl) return;
 
     const onWheel = (event: WheelEvent) => {
+      if (!isEventOwnedByLayer(event.target, stageEl)) {
+        return;
+      }
+      if (shouldIgnoreConstellationWheel(event.target, stageEl)) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
+      setContextMenu(null);
       if (Math.abs(event.deltaY) < 0.5) return;
       const dir: 1 | -1 = event.deltaY < 0 ? 1 : -1;
       setCameraZoom((prev) => stepZoom(prev, dir, 0.12));
@@ -706,6 +821,8 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
 
   const clearSelectionAndOverlay = useCallback(() => {
     setHoveredId(null);
+    setContextMenu(null);
+    setMarqueeRect(null);
     setDetailTarget(null);
     setSelection(null);
     setFocusPan({ x: 0, y: 0 });
@@ -722,6 +839,9 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       }
       return;
     }
+    if (activeSelectedIds.length > 1) {
+      return;
+    }
     if (selectedId) {
       const node = activePage.nodes.find((n) => n.id === selectedId);
       if (node) {
@@ -730,7 +850,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       return;
     }
     setFocusPan({ x: 0, y: 0 });
-  }, [activePage, detailItemId, selectedId, cameraZoom, focusNodeCenter, focusNodeLeft]);
+  }, [activePage, activeSelectedIds.length, detailItemId, selectedId, cameraZoom, focusNodeCenter, focusNodeLeft]);
 
   // Locate hovered node only on the active page so tooltips never linger off-screen.
   const hoveredEntry = useMemo(() => {
@@ -846,13 +966,38 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   const transitionClass = isPointerDragging ? 'atax-camera-pan atax-camera-pan--dragging' : 'atax-camera-pan';
 
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!isEventOwnedByLayer(event.target, stageRef.current)) return;
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [role="dialog"], [data-constellation-overlay], [data-constellation-detail-overlay]')) {
+    if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [role="dialog"], [role="menu"], [data-constellation-overlay], [data-constellation-detail-overlay], [data-constellation-context-menu]')) {
       return;
     }
-    dragStartRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
-    if (paginatedLayout.totalPages > 1) {
+    setContextMenu(null);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const stageStartX = event.clientX - rect.left;
+    const stageStartY = event.clientY - rect.top;
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+    const shouldMarquee =
+      enableMultiSelect &&
+      enableMarqueeSelect &&
+      (paginatedLayout.totalPages <= 1 || event.shiftKey);
+    const mode: 'pan' | 'marquee' | 'click' = shouldMarquee
+      ? 'marquee'
+      : paginatedLayout.totalPages > 1
+        ? 'pan'
+        : 'click';
+
+    dragStartRef.current = {
+      pointerId: event.pointerId,
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      stageStartX,
+      stageStartY,
+      additive,
+      moved: false,
+    };
+    if (mode === 'pan') {
       setIsPointerDragging(true);
       setDragOffsetPx(0);
     }
@@ -860,6 +1005,17 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
   };
 
   const handleStagePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const activeDrag =
+      dragStartRef.current && dragStartRef.current.pointerId === event.pointerId
+        ? dragStartRef.current
+        : null;
+
+    // Categorical layer isolation: never update outer parallax or hover state
+    // when the pointer moves inside a nested overlay, dialog, menu, or constellation.
+    if (!activeDrag && !isEventOwnedByLayer(event.target, stageRef.current)) {
+      return;
+    }
+
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -870,36 +1026,86 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       });
     }
 
-    if (dragStartRef.current && dragStartRef.current.pointerId === event.pointerId) {
-      const rawDx = event.clientX - dragStartRef.current.startX;
-      const rawDy = event.clientY - dragStartRef.current.startY;
-      if (Math.hypot(rawDx, rawDy) > 6) {
-        dragStartRef.current.moved = true;
-      }
-      if (paginatedLayout.totalPages > 1) {
-        const atStart = nav.activeIndex === 0 && rawDx > 0;
-        const atEnd = nav.activeIndex === paginatedLayout.totalPages - 1 && rawDx < 0;
-        setDragOffsetPx(atStart || atEnd ? rawDx * 0.28 : rawDx);
-      }
+    if (!activeDrag) return;
+
+    const rawDx = event.clientX - activeDrag.startX;
+    const rawDy = event.clientY - activeDrag.startY;
+    if (Math.hypot(rawDx, rawDy) > 6) {
+      activeDrag.moved = true;
+    }
+
+    if (activeDrag.mode === 'marquee' && activeDrag.moved) {
+      const currentX = event.clientX - rect.left;
+      const currentY = event.clientY - rect.top;
+      setMarqueeRect(
+        normalizeSelectionRect(
+          { x: activeDrag.stageStartX, y: activeDrag.stageStartY },
+          { x: currentX, y: currentY },
+        ),
+      );
+      return;
+    }
+
+    if (activeDrag.mode === 'pan') {
+      const atStart = nav.activeIndex === 0 && rawDx > 0;
+      const atEnd = nav.activeIndex === paginatedLayout.totalPages - 1 && rawDx < 0;
+      setDragOffsetPx(atStart || atEnd ? rawDx * 0.28 : rawDx);
     }
   };
 
   const finishPointerDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!dragStartRef.current || dragStartRef.current.pointerId !== event.pointerId) return;
-    const dx = event.clientX - dragStartRef.current.startX;
-    const moved = dragStartRef.current.moved;
+    const drag = dragStartRef.current;
+    const dx = event.clientX - drag.startX;
+    const rect = event.currentTarget.getBoundingClientRect();
     dragStartRef.current = null;
     setIsPointerDragging(false);
     setDragOffsetPx(0);
     event.currentTarget.releasePointerCapture?.(event.pointerId);
 
-    if (!moved) {
-      // Clean click on empty canvas space deselects current item & closes detail overlay.
+    if (drag.mode === 'marquee' && drag.moved && activePage) {
+      const currentX = event.clientX - rect.left;
+      const currentY = event.clientY - rect.top;
+      const selectionRect = normalizeSelectionRect(
+        { x: drag.stageStartX, y: drag.stageStartY },
+        { x: currentX, y: currentY },
+      );
+      const viewportNodes = activePage.nodes.map((node) => {
+        const pt = computeZoomedNodeViewportPoint(
+          node.x,
+          node.y,
+          pageWidth,
+          effectiveHeight,
+          cameraZoom,
+          0.45,
+        );
+        return {
+          id: node.id,
+          x: pt.x + focusPan.x,
+          y: pt.y + focusPan.y,
+          radiusPx: 34 * cameraZoom,
+        };
+      });
+      const hitIds = findNodeIdsInSelectionRect(viewportNodes, selectionRect);
+      setMarqueeRect(null);
+      if (drag.additive) {
+        setMultiSelection([...activeSelectedIds, ...hitIds]);
+      } else {
+        setMultiSelection(hitIds);
+      }
+      containerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+
+    setMarqueeRect(null);
+
+    if (!drag.moved) {
+      // Clean click on empty canvas space deselects current item(s) & closes detail overlay.
       clearSelectionAndOverlay();
       return;
     }
 
-    if (paginatedLayout.totalPages > 1) {
+    if (drag.mode === 'pan' && paginatedLayout.totalPages > 1) {
       const threshold = Math.min(110, pageWidth * 0.12);
       if (dx <= -threshold && nav.hasNext) {
         goToPage(nav.activeIndex + 1);
@@ -908,6 +1114,41 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       }
     }
   };
+
+  const openContextMenuAt = useCallback(
+    (clientX: number, clientY: number, targetItem: ConstellationMenuItem | null) => {
+      if (!getContextMenuItems) return false;
+      let nextSelectedIds = activeSelectedIds;
+      if (targetItem) {
+        if (!activeSelectedIds.includes(targetItem.id)) {
+          nextSelectedIds = [targetItem.id];
+          setSelection(targetItem.id);
+        }
+      }
+      const selectedItems = nextSelectedIds
+        .map((id) => allItemsById.get(id))
+        .filter((item): item is ConstellationMenuItem => Boolean(item));
+      const items = getContextMenuItems({
+        targetItem,
+        selectedItems,
+        selectedIds: nextSelectedIds,
+      });
+      if (!items.length) return false;
+      const estimatedHeight = items.length * 36 + 16;
+      const pos = clampContextMenuPosition(
+        clientX,
+        clientY,
+        244,
+        estimatedHeight,
+        typeof window !== 'undefined' ? window.innerWidth : 1280,
+        typeof window !== 'undefined' ? window.innerHeight : 760,
+      );
+      setHoveredId(null);
+      setContextMenu({ x: pos.x, y: pos.y, items });
+      return true;
+    },
+    [activeSelectedIds, allItemsById, getContextMenuItems, setSelection],
+  );
 
   const activePalette = activePage ? getTonePalette(skin, activePage.tone) : skin.primary;
   const activeGroupMeta = activePage ? groupMetaById.get(activePage.id) : undefined;
@@ -944,11 +1185,19 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         if (e.defaultPrevented) {
           return;
         }
+        const owner = findOwningLayer(e.target);
+        if (owner && owner !== stageRef.current && owner !== containerRef.current) {
+          return;
+        }
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) {
           return;
         }
         if (e.key === 'Escape') {
           e.preventDefault();
+          if (contextMenu) {
+            setContextMenu(null);
+            return;
+          }
           clearSelectionAndOverlay();
           return;
         }
@@ -996,6 +1245,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
       <div
         ref={stageRef}
         data-testid="constellation-camera-stage"
+        {...{ [LAYER_ATTR]: 'true', [LAYER_KIND_ATTR]: 'canvas' }}
         className={`atax-constellation-no-scrollbar relative z-10 w-full select-none ${
           paginatedLayout.totalPages > 1
             ? isPointerDragging
@@ -1008,16 +1258,31 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
         onPointerMove={handleStagePointerMove}
         onPointerUp={finishPointerDrag}
         onPointerCancel={finishPointerDrag}
-        onPointerLeave={() => setPointerOffset({ x: 0, y: 0 })}
-        onDoubleClick={(e) => {
+        onPointerLeave={(e) => {
+          if (!isEventOwnedByLayer(e.target, stageRef.current)) return;
+          setPointerOffset({ x: 0, y: 0 });
+        }}
+        onContextMenu={(e) => {
+          if (!isEventOwnedByLayer(e.target, stageRef.current)) return;
           const target = e.target as HTMLElement | null;
-          if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [data-constellation-overlay]')) {
+          if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [role="dialog"], [role="menu"], [data-constellation-overlay], [data-constellation-detail-overlay], [data-constellation-context-menu]')) {
+            return;
+          }
+          if (openContextMenuAt(e.clientX, e.clientY, null)) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onDoubleClick={(e) => {
+          if (!isEventOwnedByLayer(e.target, stageRef.current)) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, select, label, input, textarea, a, form, [role="tooltip"], [role="dialog"], [role="menu"], [data-constellation-overlay], [data-constellation-detail-overlay], [data-constellation-context-menu]')) {
             return;
           }
           if (activeGroupMeta?.onAdd) {
+            e.preventDefault();
+            e.stopPropagation();
             activeGroupMeta.onAdd();
-          } else {
-            setCameraZoom(DEFAULT_CAMERA_ZOOM);
           }
         }}
       >
@@ -1389,7 +1654,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                     {page.nodes.map((node) => {
                       const item = allItemsById.get(node.id);
                       if (!item) return null;
-                      const isSelected = selectedId === item.id;
+                      const isSelected = activeSelectedIds.includes(item.id);
                       const isHovered = hoveredId === item.id;
                       const isDragOver = dragOverId === item.id;
                       const isDragging = dragSourceId === item.id;
@@ -1480,6 +1745,7 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                               aria-pressed={isSelected}
                               data-constellation-node={item.id}
                               data-constellation-group={page.id}
+                              data-selected={isSelected ? 'true' : 'false'}
                               {...item.dataAttributes}
                               onMouseEnter={() => setHoveredId(item.id)}
                               onMouseLeave={() =>
@@ -1491,6 +1757,15 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                               }
                               onClick={(event) => {
                                 event.stopPropagation();
+                                setContextMenu(null);
+                                const isAdditive = enableMultiSelect && (event.metaKey || event.ctrlKey);
+                                if (isAdditive) {
+                                  const nextIds = toggleMultiSelection(activeSelectedIds, item.id, true);
+                                  setMultiSelection(nextIds);
+                                  item.onClick?.(event);
+                                  containerRef.current?.focus({ preventScroll: true });
+                                  return;
+                                }
                                 setSelection(item.id);
                                 if (detailItemId) {
                                   setDetailTarget(item.id);
@@ -1500,6 +1775,12 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
                                 }
                                 item.onClick?.(event);
                                 containerRef.current?.focus({ preventScroll: true });
+                              }}
+                              onContextMenu={(event) => {
+                                if (!getContextMenuItems) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                openContextMenuAt(event.clientX, event.clientY, item);
                               }}
                               onDoubleClick={(event) => {
                                 event.stopPropagation();
@@ -2050,6 +2331,86 @@ export function ConstellationTileGrid<T extends { id: string } = { id: string }>
             </BaseTransparentWidget>
           );
         })()}
+
+        {/* Marquee Drag-Selection Box */}
+        {marqueeRect && marqueeRect.width > 2 && marqueeRect.height > 2 && (
+          <div
+            aria-hidden="true"
+            data-testid="constellation-marquee-box"
+            className="pointer-events-none absolute z-30 rounded-[2px] border border-sky-400/80 bg-sky-400/15"
+            style={{
+              left: `${marqueeRect.x}px`,
+              top: `${marqueeRect.y}px`,
+              width: `${marqueeRect.width}px`,
+              height: `${marqueeRect.height}px`,
+            }}
+          />
+        )}
+
+        {/* Subtle Multi-Selection Counter */}
+        {activeSelectedIds.length > 1 && !detailItemId && (
+          <div
+            data-constellation-overlay="true"
+            data-testid="constellation-multiselect-count"
+            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-3 py-1 text-[11px] font-mono text-white/85 bg-slate-950/75 border border-white/15 rounded-[3px] backdrop-blur-md"
+            style={{
+              bottom: footerSlot && fullScreen
+                ? 'calc(76px + env(safe-area-inset-bottom))'
+                : 'max(18px, env(safe-area-inset-bottom))',
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span>{activeSelectedIds.length} selected</span>
+            {getContextMenuItems && (
+              <span className="text-white/45">Right-click for actions</span>
+            )}
+            <button
+              type="button"
+              onClick={() => clearSelectionAndOverlay()}
+              className="text-sky-300 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
+        {/* Floating Right-Click Context Menu */}
+        {contextMenu && (
+          <LayerIsolationBoundary
+            kind="menu"
+            role="menu"
+            data-constellation-context-menu="true"
+            data-testid="constellation-context-menu"
+            className="fixed z-[90] min-w-[216px] max-w-[290px] rounded-[4px] border border-white/[0.14] bg-[#080f1f]/92 py-1.5 text-xs text-white/90 shadow-[0_18px_48px_rgba(0,0,0,0.62)] backdrop-blur-xl"
+            style={{
+              left: `${contextMenu.x}px`,
+              top: `${contextMenu.y}px`,
+            }}
+          >
+            {contextMenu.items.map((menuItem) => (
+              <button
+                key={menuItem.id}
+                type="button"
+                role="menuitem"
+                disabled={menuItem.disabled}
+                data-testid={`constellation-ctx-${menuItem.id}`}
+                onClick={() => {
+                  if (menuItem.disabled) return;
+                  setContextMenu(null);
+                  menuItem.onSelect();
+                }}
+                className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  menuItem.danger
+                    ? 'text-rose-300 hover:bg-rose-500/15 hover:text-rose-200'
+                    : 'text-white/90 hover:bg-white/[0.09] hover:text-white'
+                }`}
+              >
+                {menuItem.icon && <span className="shrink-0 opacity-85">{menuItem.icon}</span>}
+                <span className="truncate">{menuItem.label}</span>
+              </button>
+            ))}
+          </LayerIsolationBoundary>
+        )}
       </div>
 
       {/* Optional contextual footer (floated as transparent overlay in fullScreen mode) */}

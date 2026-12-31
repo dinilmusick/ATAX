@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { StatusLed } from './StatusLed';
 import { Button } from './ui/Button';
+import { LayerIsolationBoundary } from './ui/LayerIsolationBoundary';
 import { SelectInput, Surface, TextInput } from './ui/Surface';
 import type {
   CapabilityEndpointRecord,
@@ -464,6 +465,22 @@ export function CapabilityDetailsModal({
   const epSkillWords = endpointDraft ? countMarkdownWords(endpointDraft.skillMd) : 0;
   const epRulesWords = endpointDraft ? countMarkdownWords(endpointDraft.rulesMd) : 0;
 
+  const sectionClass = embedded
+    ? 'space-y-3.5 p-4 rounded-sm border border-white/[0.12] bg-white/[0.03]'
+    : 'space-y-3.5 p-4 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/40';
+  const textareaClass = embedded
+    ? 'w-full min-w-0 max-w-full box-border rounded-sm border border-white/[0.14] bg-black/25 p-3 text-xs font-mono text-white/90 placeholder:text-white/35 focus:outline-none focus:border-sky-400/70'
+    : 'w-full min-w-0 max-w-full box-border rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3 text-xs font-mono text-[var(--atax-theme-text)] focus:outline-none focus:border-[var(--atax-theme-accent)]';
+  const controlClass = embedded
+    ? 'bg-black/25 border-white/[0.14] text-white/90 placeholder:text-white/35 focus:border-sky-400/70 text-xs font-mono'
+    : 'text-xs font-mono';
+  const labelClass = embedded
+    ? 'block text-[11px] font-mono uppercase tracking-wide text-white/60 mb-1.5'
+    : 'block text-[11px] font-mono uppercase tracking-wide text-[var(--atax-theme-text-muted)] mb-1.5';
+  const subLabelClass = embedded
+    ? 'block text-[10px] font-mono uppercase tracking-wide text-white/55 mb-1.5'
+    : 'block text-[10px] font-mono uppercase tracking-wide text-[var(--atax-theme-text-muted)] mb-1.5';
+
   const innerContent = (
     <div
       className={
@@ -476,8 +493,8 @@ export function CapabilityDetailsModal({
       <div
         className={
           embedded
-            ? 'flex items-center justify-between px-4 py-2.5 border-b border-white/[0.08]'
-            : 'flex items-center justify-between px-5 py-3.5 border-b border-[var(--atax-theme-grid)]'
+            ? 'flex items-center justify-between gap-3 px-5 py-3 border-b border-white/[0.1]'
+            : 'flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--atax-theme-grid)]'
         }
       >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -533,13 +550,14 @@ export function CapabilityDetailsModal({
 
           {endpointDraft ? (
             /* Endpoint Editor Sub-View */
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="min-w-0">
+                  <label className={labelClass}>
                     Endpoint Name *
                   </label>
                   <TextInput
+                    className={controlClass}
                     value={endpointDraft.name}
                     onChange={(e) => {
                       const nextName = e.target.value;
@@ -553,11 +571,12 @@ export function CapabilityDetailsModal({
                     placeholder="e.g. Deploy Worker"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className="min-w-0">
+                  <label className={labelClass}>
                     Endpoint Slug
                   </label>
                   <TextInput
+                    className={controlClass}
                     value={endpointDraft.slug}
                     onChange={(e) =>
                       updateDraft({ slug: e.target.value, slugTouched: true })
@@ -568,15 +587,17 @@ export function CapabilityDetailsModal({
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)]">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className={embedded ? 'text-[11px] font-mono uppercase tracking-wide text-white/60' : 'text-[11px] font-mono uppercase tracking-wide text-[var(--atax-theme-text-muted)]'}>
                     Endpoint Skill / Description (SKILL.md) *
                   </label>
                   <span
-                    className={`text-[11px] font-mono ${
+                    className={`shrink-0 text-[11px] font-mono ${
                       epSkillWords > MAX_ENDPOINT_MARKDOWN_WORDS
                         ? 'text-red-400'
-                        : 'text-[var(--atax-theme-text-muted)]'
+                        : embedded
+                          ? 'text-white/50'
+                          : 'text-[var(--atax-theme-text-muted)]'
                     }`}
                   >
                     {epSkillWords} / {MAX_ENDPOINT_MARKDOWN_WORDS} words
@@ -587,7 +608,7 @@ export function CapabilityDetailsModal({
                   value={endpointDraft.skillMd}
                   onChange={(e) => updateDraft({ skillMd: e.target.value })}
                   placeholder="DO: what this endpoint does, inputs, outputs (<= 150 words)"
-                  className="w-full rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] p-2.5 text-xs font-mono text-[var(--atax-theme-text)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className={textareaClass}
                 />
               </div>
 
@@ -595,7 +616,9 @@ export function CapabilityDetailsModal({
                 <button
                   type="button"
                   onClick={() => updateDraft({ showRules: !endpointDraft.showRules })}
-                  className="inline-flex items-center gap-1 text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
+                  className={`inline-flex items-center gap-1 text-[11px] font-mono uppercase cursor-pointer ${
+                    embedded ? 'text-white/60 hover:text-white' : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
+                  }`}
                 >
                   {endpointDraft.showRules ? (
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -608,7 +631,9 @@ export function CapabilityDetailsModal({
                       className={`ml-1.5 ${
                         epRulesWords > MAX_ENDPOINT_MARKDOWN_WORDS
                           ? 'text-red-400'
-                          : 'text-[var(--atax-theme-accent)]'
+                          : embedded
+                            ? 'text-sky-300'
+                            : 'text-[var(--atax-theme-accent)]'
                       }`}
                     >
                       {epRulesWords} / {MAX_ENDPOINT_MARKDOWN_WORDS}w
@@ -621,7 +646,7 @@ export function CapabilityDetailsModal({
                     value={endpointDraft.rulesMd}
                     onChange={(e) => updateDraft({ rulesMd: e.target.value })}
                     placeholder="Optional rules or safety guardrails (<= 150 words)"
-                    className="mt-1.5 w-full rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] p-2.5 text-xs font-mono text-[var(--atax-theme-text)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                    className={`mt-2 ${textareaClass}`}
                   />
                 )}
               </div>
@@ -629,14 +654,14 @@ export function CapabilityDetailsModal({
               {/* Mutually-exclusive Execution Target Selector */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)]">
+                  <label className={embedded ? 'text-[11px] font-mono uppercase tracking-wide text-white/60' : 'text-[11px] font-mono uppercase tracking-wide text-[var(--atax-theme-text-muted)]'}>
                     Execution Target (optional, choose at most one)
                   </label>
                 </div>
                 <div
                   role="radiogroup"
                   aria-label="Endpoint execution target"
-                  className="grid grid-cols-2 sm:grid-cols-5 gap-2"
+                  className="grid grid-cols-2 sm:grid-cols-3 gap-2.5"
                 >
                   {EXECUTION_KIND_OPTIONS.map((opt) => {
                     const selected = endpointDraft.executionKind === opt.kind;
@@ -647,17 +672,21 @@ export function CapabilityDetailsModal({
                         role="radio"
                         aria-checked={selected}
                         onClick={() => updateDraft({ executionKind: opt.kind })}
-                        className={`flex flex-col items-start gap-1 p-2.5 rounded-sm border text-left transition-colors ${
+                        className={`flex min-w-0 flex-col items-start gap-1 p-3 rounded-sm border text-left transition-colors cursor-pointer ${
                           selected
-                            ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/12 text-[var(--atax-theme-text)]'
-                            : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text-muted)] hover:border-[var(--atax-theme-accent)]/50'
+                            ? embedded
+                              ? 'border-sky-400/70 bg-sky-400/12 text-white'
+                              : 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/12 text-[var(--atax-theme-text)]'
+                            : embedded
+                              ? 'border-white/[0.12] bg-white/[0.03] text-white/65 hover:border-white/[0.28] hover:text-white'
+                              : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/50 text-[var(--atax-theme-text-muted)] hover:border-[var(--atax-theme-accent)]/50'
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <div className="flex w-full min-w-0 items-center gap-1.5 text-xs font-semibold">
                           <ExecutionKindIcon kind={opt.kind} className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{opt.label}</span>
                         </div>
-                        <span className="text-[10px] font-mono opacity-80 leading-tight">
+                        <span className="text-[10px] font-mono opacity-75 leading-tight">
                           {opt.hint}
                         </span>
                       </button>
@@ -667,32 +696,35 @@ export function CapabilityDetailsModal({
               </div>
 
               {endpointDraft.executionKind === 'script' && (
-                <div className="p-3.5 rounded-sm border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)]/60 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className={`${sectionClass} grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
                       Script Entrypoint *
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.scriptEntrypoint}
                       onChange={(e) => updateDraft({ scriptEntrypoint: e.target.value })}
                       placeholder="scripts/deploy.mjs"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Language
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.scriptLanguage}
                       onChange={(e) => updateDraft({ scriptLanguage: e.target.value })}
                       placeholder="node / python / bash"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Function Name (optional)
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.scriptFunction}
                       onChange={(e) => updateDraft({ scriptFunction: e.target.value })}
                       placeholder="runDeploy"
@@ -702,32 +734,35 @@ export function CapabilityDetailsModal({
               )}
 
               {endpointDraft.executionKind === 'repo' && (
-                <div className="p-3.5 rounded-sm border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)]/60 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className={`${sectionClass} grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
                       Repo Origin URL / owner/repo *
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.repoOriginUrl}
                       onChange={(e) => updateDraft({ repoOriginUrl: e.target.value })}
                       placeholder="owner/repo or https://..."
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Branch
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.repoBranch}
                       onChange={(e) => updateDraft({ repoBranch: e.target.value })}
                       placeholder="main"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Operation / Function Slug
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.repoOperation}
                       onChange={(e) => updateDraft({ repoOperation: e.target.value })}
                       placeholder="build-release"
@@ -737,12 +772,13 @@ export function CapabilityDetailsModal({
               )}
 
               {endpointDraft.executionKind === 'api' && (
-                <div className="p-3.5 rounded-sm border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)]/60 grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className={`${sectionClass} grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Method
                     </label>
                     <SelectInput
+                      className={controlClass}
                       value={endpointDraft.apiMethod}
                       onChange={(e) => updateDraft({ apiMethod: e.target.value })}
                     >
@@ -753,21 +789,12 @@ export function CapabilityDetailsModal({
                       <option value="DELETE">DELETE</option>
                     </SelectInput>
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
-                      URL Template *
-                    </label>
-                    <TextInput
-                      value={endpointDraft.apiUrlTemplate}
-                      onChange={(e) => updateDraft({ apiUrlTemplate: e.target.value })}
-                      placeholder="https://api.example.com/v1/..."
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Side Effect
                     </label>
                     <SelectInput
+                      className={controlClass}
                       value={endpointDraft.apiSideEffect}
                       onChange={(e) => updateDraft({ apiSideEffect: e.target.value })}
                     >
@@ -776,11 +803,23 @@ export function CapabilityDetailsModal({
                       <option value="destructive">destructive</option>
                     </SelectInput>
                   </div>
-                  <div className="sm:col-span-4">
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
+                      URL Template *
+                    </label>
+                    <TextInput
+                      className={controlClass}
+                      value={endpointDraft.apiUrlTemplate}
+                      onChange={(e) => updateDraft({ apiUrlTemplate: e.target.value })}
+                      placeholder="https://api.example.com/v1/..."
+                    />
+                  </div>
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
                       Auth Reference (vault alias, never raw secret)
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.apiAuthRef}
                       onChange={(e) => updateDraft({ apiAuthRef: e.target.value })}
                       placeholder="e.g. cloudflare:primary"
@@ -790,32 +829,35 @@ export function CapabilityDetailsModal({
               )}
 
               {endpointDraft.executionKind === 'mcp' && (
-                <div className="p-3.5 rounded-sm border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)]/60 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className={`${sectionClass} grid grid-cols-1 sm:grid-cols-2 gap-4`}>
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
                       MCP Server URI *
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.mcpServerUri}
                       onChange={(e) => updateDraft({ mcpServerUri: e.target.value })}
                       placeholder="https://mcp.example.com/mcp"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Single MCP Tool Name *
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.mcpToolName}
                       onChange={(e) => updateDraft({ mcpToolName: e.target.value })}
                       placeholder="tool_name"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0">
+                    <label className={subLabelClass}>
                       Transport
                     </label>
                     <SelectInput
+                      className={controlClass}
                       value={endpointDraft.mcpTransport}
                       onChange={(e) => updateDraft({ mcpTransport: e.target.value })}
                     >
@@ -823,11 +865,12 @@ export function CapabilityDetailsModal({
                       <option value="sse">sse</option>
                     </SelectInput>
                   </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-[10px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                  <div className="min-w-0 sm:col-span-2">
+                    <label className={subLabelClass}>
                       Auth Reference (optional vault alias)
                     </label>
                     <TextInput
+                      className={controlClass}
                       value={endpointDraft.mcpAuthRef}
                       onChange={(e) => updateDraft({ mcpAuthRef: e.target.value })}
                       placeholder="e.g. github:primary"
@@ -840,22 +883,24 @@ export function CapabilityDetailsModal({
             /* Capability Overview: Identity + Definition Skill + Endpoint Tiles */
             <>
               {/* Capability Identity */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="min-w-0 sm:col-span-2">
+                  <label className={labelClass}>
                     Capability Name *
                   </label>
                   <TextInput
+                    className={controlClass}
                     value={name}
                     onChange={(e) => handleNameChange(e.target.value)}
                     placeholder="e.g. Deploy"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className="min-w-0">
+                  <label className={labelClass}>
                     Slug
                   </label>
                   <TextInput
+                    className={controlClass}
                     value={slug}
                     onChange={(e) => {
                       setSlugTouched(true);
@@ -864,11 +909,15 @@ export function CapabilityDetailsModal({
                     placeholder="e.g. deploy"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] mb-1">
+                <div className="min-w-0">
+                  <label className={labelClass}>
                     Status
                   </label>
-                  <SelectInput value={status} onChange={(e) => setStatus(e.target.value)}>
+                  <SelectInput
+                    className={controlClass}
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                  >
                     <option value="active">active</option>
                     <option value="disabled">disabled</option>
                     <option value="deprecated">deprecated</option>
@@ -877,22 +926,26 @@ export function CapabilityDetailsModal({
               </div>
 
               {/* Default Definition Endpoint (Capability Description / SKILL.md) */}
-              <section className="space-y-2.5 p-3.5 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/50">
-                <div className="flex items-center justify-between gap-2">
+              <section className={sectionClass}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]">
+                    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono ${
+                      embedded ? 'bg-sky-400/15 text-sky-300' : 'bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]'
+                    }`}>
                       <BookOpen className="w-3 h-3" />
                       DEFINITION
                     </span>
-                    <span className="text-[11px] font-mono uppercase text-[var(--atax-theme-text)]">
+                    <span className={embedded ? 'text-[11px] font-mono uppercase text-white/85' : 'text-[11px] font-mono uppercase text-[var(--atax-theme-text)]'}>
                       Definition Skill (SKILL.md) *
                     </span>
                   </div>
                   <span
-                    className={`text-[11px] font-mono ${
+                    className={`shrink-0 text-[11px] font-mono ${
                       defSkillWords > MAX_ENDPOINT_MARKDOWN_WORDS
                         ? 'text-red-400'
-                        : 'text-[var(--atax-theme-text-muted)]'
+                        : embedded
+                          ? 'text-white/50'
+                          : 'text-[var(--atax-theme-text-muted)]'
                     }`}
                   >
                     {defSkillWords} / {MAX_ENDPOINT_MARKDOWN_WORDS} words
@@ -904,14 +957,16 @@ export function CapabilityDetailsModal({
                   value={defSkillMd}
                   onChange={(e) => setDefSkillMd(e.target.value)}
                   placeholder="Describe this capability in compressed pseudo-code or caveman style (<= 150 words)."
-                  className="w-full rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] p-2.5 text-xs font-mono text-[var(--atax-theme-text)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className={textareaClass}
                 />
 
                 <div>
                   <button
                     type="button"
                     onClick={() => setShowDefRules((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
+                    className={`inline-flex items-center gap-1 text-[11px] font-mono uppercase cursor-pointer ${
+                      embedded ? 'text-white/60 hover:text-white' : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
+                    }`}
                   >
                     {showDefRules ? (
                       <ChevronDown className="w-3.5 h-3.5" />
@@ -924,7 +979,9 @@ export function CapabilityDetailsModal({
                         className={`ml-1.5 ${
                           defRulesWords > MAX_ENDPOINT_MARKDOWN_WORDS
                             ? 'text-red-400'
-                            : 'text-[var(--atax-theme-accent)]'
+                            : embedded
+                              ? 'text-sky-300'
+                              : 'text-[var(--atax-theme-accent)]'
                         }`}
                       >
                         {defRulesWords} / {MAX_ENDPOINT_MARKDOWN_WORDS}w
@@ -937,19 +994,19 @@ export function CapabilityDetailsModal({
                       value={defRulesMd}
                       onChange={(e) => setDefRulesMd(e.target.value)}
                       placeholder="Optional guardrails for this capability (<= 150 words)."
-                      className="mt-1.5 w-full rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] p-2.5 text-xs font-mono text-[var(--atax-theme-text)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                      className={`mt-2 ${textareaClass}`}
                     />
                   )}
                 </div>
               </section>
 
               {/* Capability Endpoints Tile Grid */}
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)]">
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className={embedded ? 'text-[11px] font-mono uppercase text-white/60' : 'text-[11px] font-mono uppercase text-[var(--atax-theme-text-muted)]'}>
                     Endpoints ({actionEndpoints.length})
                   </div>
-                  <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+                  <span className={embedded ? 'text-[10px] font-mono text-white/45' : 'text-[10px] font-mono text-[var(--atax-theme-text-muted)]'}>
                     Click a tile to edit or + to add
                   </span>
                 </div>
@@ -957,7 +1014,7 @@ export function CapabilityDetailsModal({
                 <div
                   role="grid"
                   aria-label="Capability endpoint tiles"
-                  className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3"
                 >
                   {actionEndpoints.map((ep) => {
                     const kind = resolveEndpointKind(ep);
@@ -973,11 +1030,17 @@ export function CapabilityDetailsModal({
                             handleOpenEditEndpoint(ep);
                           }
                         }}
-                        className="group relative flex flex-col justify-between gap-2 p-3 min-h-[104px] rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer text-left"
+                        className={`group relative flex min-w-0 flex-col justify-between gap-2.5 p-3.5 min-h-[108px] rounded-sm border transition-colors cursor-pointer text-left ${
+                          embedded
+                            ? 'border-white/[0.12] bg-white/[0.03] hover:border-sky-400/60 hover:bg-white/[0.05]'
+                            : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/60 hover:border-[var(--atax-theme-accent)]'
+                        }`}
                       >
                         <div className="space-y-1.5 min-w-0">
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]">
+                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[10px] font-mono ${
+                              embedded ? 'bg-sky-400/15 text-sky-300' : 'bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]'
+                            }`}>
                               <ExecutionKindIcon kind={kind} className="w-3 h-3" />
                               {EXECUTION_BADGE_MAP[kind]}
                             </span>
@@ -989,20 +1052,22 @@ export function CapabilityDetailsModal({
                                 e.stopPropagation();
                                 handleRemoveEndpoint(ep.slug);
                               }}
-                              className="opacity-60 group-hover:opacity-100 p-1 rounded-sm text-[var(--atax-theme-text-muted)] hover:text-red-400 transition-opacity"
+                              className="opacity-60 group-hover:opacity-100 p-1 rounded-sm text-white/50 hover:text-red-400 transition-opacity cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <div className="text-xs font-semibold text-[var(--atax-theme-text)] truncate">
+                          <div className={embedded ? 'text-xs font-semibold text-white/95 truncate' : 'text-xs font-semibold text-[var(--atax-theme-text)] truncate'}>
                             {ep.name}
                           </div>
-                          <p className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] line-clamp-2">
+                          <p className={embedded ? 'text-[11px] font-mono text-white/55 line-clamp-2' : 'text-[11px] font-mono text-[var(--atax-theme-text-muted)] line-clamp-2'}>
                             {ep.skillMd || ep.description}
                           </p>
                         </div>
 
-                        <div className="flex items-center justify-between text-[10px] font-mono text-[var(--atax-theme-text-muted)] pt-1 border-t border-[var(--atax-theme-grid)]/60">
+                        <div className={`flex items-center justify-between text-[10px] font-mono pt-1.5 border-t ${
+                          embedded ? 'text-white/45 border-white/[0.08]' : 'text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-grid)]/60'
+                        }`}>
                           <span className="truncate">/{ep.slug}</span>
                           <span className="shrink-0 ml-2">
                             {countMarkdownWords(ep.skillMd || '')}w
@@ -1017,7 +1082,11 @@ export function CapabilityDetailsModal({
                     type="button"
                     onClick={handleOpenNewEndpoint}
                     aria-label="Add Endpoint"
-                    className="flex flex-col items-center justify-center gap-1.5 p-3 min-h-[104px] rounded-sm border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/30 hover:border-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-accent)]/5 text-[var(--atax-theme-accent)] transition-colors cursor-pointer"
+                    className={`flex min-w-0 flex-col items-center justify-center gap-1.5 p-3.5 min-h-[108px] rounded-sm border border-dashed transition-colors cursor-pointer ${
+                      embedded
+                        ? 'border-white/[0.18] bg-white/[0.02] hover:border-sky-400/60 hover:bg-sky-400/10 text-sky-300'
+                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/30 hover:border-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-accent)]/5 text-[var(--atax-theme-accent)]'
+                    }`}
                   >
                     <Plus className="w-5 h-5" />
                     <span className="text-[11px] font-mono uppercase">Add Endpoint</span>
@@ -1029,7 +1098,9 @@ export function CapabilityDetailsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-t border-[var(--atax-theme-grid)]">
+        <div className={`flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-t ${
+          embedded ? 'border-white/[0.1]' : 'border-[var(--atax-theme-grid)]'
+        }`}>
           {endpointDraft ? (
             <>
               <div>
@@ -1114,11 +1185,16 @@ export function CapabilityDetailsModal({
   );
 
   if (embedded) {
-    return innerContent;
+    return (
+      <LayerIsolationBoundary kind="overlay" className="h-full min-h-0 flex flex-col">
+        {innerContent}
+      </LayerIsolationBoundary>
+    );
   }
 
   return (
-    <div
+    <LayerIsolationBoundary
+      kind="dialog"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
@@ -1135,6 +1211,6 @@ export function CapabilityDetailsModal({
       <Surface className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]">
         {innerContent}
       </Surface>
-    </div>
+    </LayerIsolationBoundary>
   );
 }

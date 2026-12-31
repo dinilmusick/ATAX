@@ -49,6 +49,8 @@ export interface LocationCoordinates {
   lat: number;
   lon: number;
   country?: string;
+  region?: string;
+  needsGeocoding?: boolean;
 }
 
 export const POPULAR_CITIES: LocationCoordinates[] = [
@@ -161,14 +163,22 @@ export function resolveUserLocation(timezone?: string): LocationCoordinates {
   if (tz && TIMEZONE_LOCATION_MAP[tz]) {
     return TIMEZONE_LOCATION_MAP[tz];
   }
-  // Approximate from city prefix if exact tz not in table
+  // Approximate name from IANA timezone and flag for geocoding so we never fetch Cupertino weather for another city
   if (tz.includes('/')) {
-    const rawCity = tz.split('/')[1]?.replace(/_/g, ' ') || 'Cupertino';
-    return {
-      city: rawCity,
-      lat: DEFAULT_FALLBACK_LOCATION.lat,
-      lon: DEFAULT_FALLBACK_LOCATION.lon,
-    };
+    const parts = tz.split('/');
+    const rawCity = (parts[parts.length - 1] || '').replace(/_/g, ' ').trim();
+    if (rawCity) {
+      const popularMatch = POPULAR_CITIES.find(
+        (c) => c.city.toLowerCase() === rawCity.toLowerCase(),
+      );
+      if (popularMatch) return popularMatch;
+      return {
+        city: rawCity,
+        lat: Number.NaN,
+        lon: Number.NaN,
+        needsGeocoding: true,
+      };
+    }
   }
   return DEFAULT_FALLBACK_LOCATION;
 }
@@ -239,13 +249,97 @@ const WEATHER_UNIT_KEY = 'atax_apple_weather_unit';
 const WEATHER_CITY_KEY = 'atax_apple_weather_selected_city';
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
-export function loadCachedWeather(): WeatherSnapshot | null {
+export function normalizeCityName(city: string): string {
+  return String(city || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isLocationCoordinatesValid(loc: LocationCoordinates | null | undefined): boolean {
+  return Boolean(
+    loc &&
+      !loc.needsGeocoding &&
+      Number.isFinite(loc.lat) &&
+      Number.isFinite(loc.lon) &&
+      Math.abs(loc.lat) <= 90 &&
+      Math.abs(loc.lon) <= 180,
+  );
+}
+
+export function isCacheMatchingCity(
+  cached: WeatherSnapshot | null | undefined,
+  expectedCity?: string | null,
+): boolean {
+  if (!cached) return false;
+  if (!expectedCity) return true;
+  return normalizeCityName(cached.city) === normalizeCityName(expectedCity);
+}
+
+export async function searchCityLocations(
+  query: string,
+  options?: { count?: number; fetcher?: typeof fetch },
+): Promise<LocationCoordinates[]> {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return [];
+  const count = Math.max(1, Math.min(10, options?.count ?? 6));
+  const fetcher = options?.fetcher || fetch;
+
+  // Check popular cities first for instant exact hits while still querying geocoding for full coverage
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=${count}&language=en&format=json`;
+    const res = await fetcher(url, { headers: { Accept: 'application/json' } });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        results?: Array<{
+          name?: string;
+          latitude?: number;
+          longitude?: number;
+          country?: string;
+          admin1?: string;
+        }>;
+      };
+      const results = Array.isArray(data.results) ? data.results : [];
+      const mapped = results
+        .filter(
+          (r) =>
+            typeof r.name === 'string' &&
+            typeof r.latitude === 'number' &&
+            typeof r.longitude === 'number',
+        )
+        .map((r) => ({
+          city: String(r.name),
+          lat: Number(r.latitude),
+          lon: Number(r.longitude),
+          ...(r.country ? { country: String(r.country) } : {}),
+          ...(r.admin1 ? { region: String(r.admin1) } : {}),
+          needsGeocoding: false,
+        }));
+      if (mapped.length > 0) return mapped;
+    }
+  } catch {
+    // Fall through to local popular city match
+  }
+
+  const needle = normalizeCityName(trimmed);
+  return POPULAR_CITIES.filter((c) => normalizeCityName(c.city).includes(needle)).slice(0, count);
+}
+
+export async function geocodeCity(
+  query: string,
+  options?: { fetcher?: typeof fetch },
+): Promise<LocationCoordinates | null> {
+  const matches = await searchCityLocations(query, { count: 1, fetcher: options?.fetcher });
+  return matches[0] ?? null;
+}
+
+export function loadCachedWeather(expectedCity?: string | null): WeatherSnapshot | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(WEATHER_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as WeatherSnapshot;
     if (parsed && typeof parsed.tempF === 'number' && typeof parsed.condition === 'string') {
+      if (!isCacheMatchingCity(parsed, expectedCity)) {
+        return null;
+      }
       return parsed;
     }
   } catch {
@@ -293,7 +387,13 @@ export function loadSelectedCity(): LocationCoordinates | null {
     const raw = localStorage.getItem(WEATHER_CITY_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LocationCoordinates;
-    if (parsed && typeof parsed.city === 'string' && typeof parsed.lat === 'number') {
+    if (
+      parsed &&
+      typeof parsed.city === 'string' &&
+      parsed.city.trim().length > 0 &&
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lon === 'number'
+    ) {
       return parsed;
     }
   } catch {
@@ -333,23 +433,53 @@ export function resolveActiveLocation(): LocationCoordinates {
 
 /**
  * Fetches live weather from Open-Meteo for the resolved coordinates.
- * Returns cached snapshot if still fresh (< 15 mins), or falls back safely on error.
+ * Geocodes city names automatically when coordinates are missing or unverified.
+ * Returns cached snapshot only when fresh (< 15 mins) and matching the active city.
  */
-export async function fetchLiveWeather(customLoc?: LocationCoordinates): Promise<WeatherSnapshot> {
-  const loc = customLoc || resolveActiveLocation();
-  const cached = loadCachedWeather();
+export async function fetchLiveWeather(
+  customLoc?: LocationCoordinates,
+  fetcher: typeof fetch = fetch,
+): Promise<WeatherSnapshot> {
+  let loc = customLoc || resolveActiveLocation();
   const now = Date.now();
 
+  if (!isLocationCoordinatesValid(loc)) {
+    const resolved = await geocodeCity(loc.city, { fetcher });
+    if (resolved) {
+      loc = resolved;
+      // Only update saved city if the user explicitly chose this city and it lacked coordinates
+      const saved = loadSelectedCity();
+      if (saved && normalizeCityName(saved.city) === normalizeCityName(loc.city) && !isLocationCoordinatesValid(saved)) {
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(WEATHER_CITY_KEY, JSON.stringify(resolved));
+          }
+        } catch {
+          // ignore storage write error
+        }
+      }
+    } else {
+      return {
+        ...DEFAULT_FALLBACK_WEATHER,
+        city: loc.city,
+        condition: 'Location unavailable',
+        lastUpdated: now,
+      };
+    }
+  }
+
+  const cached = loadCachedWeather(loc.city);
+
   // If cache is fresh and matches the active city, return it
-  if (cached && now - cached.lastUpdated < CACHE_TTL_MS && cached.city === loc.city) {
+  if (cached && now - cached.lastUpdated < CACHE_TTL_MS && isCacheMatchingCity(cached, loc.city)) {
     return cached;
   }
 
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat.toFixed(4)}&longitude=${loc.lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    const res = await fetcher(url, { headers: { Accept: 'application/json' } });
     if (!res.ok) {
-      return cached || { ...DEFAULT_FALLBACK_WEATHER, city: loc.city, lastUpdated: now };
+      return cached || { ...DEFAULT_FALLBACK_WEATHER, city: loc.city, condition: 'Unavailable', lastUpdated: now };
     }
 
     const data = await res.json();
@@ -397,6 +527,6 @@ export async function fetchLiveWeather(customLoc?: LocationCoordinates): Promise
     saveCachedWeather(snapshot);
     return snapshot;
   } catch {
-    return cached || { ...DEFAULT_FALLBACK_WEATHER, city: loc.city, lastUpdated: now };
+    return cached || { ...DEFAULT_FALLBACK_WEATHER, city: loc.city, condition: 'Offline', lastUpdated: now };
   }
 }

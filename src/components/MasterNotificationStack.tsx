@@ -108,6 +108,7 @@ export function MasterNotificationStack({
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [backendOffline, setBackendOffline] = useState(false);
+  const [ledgerUnconfigured, setLedgerUnconfigured] = useState(false);
   const [tick, setTick] = useState(0);
   const isFetchingRef = useRef(false);
   const unavailableRoutesRef = useRef<Set<string>>(new Set());
@@ -137,10 +138,13 @@ export function MasterNotificationStack({
 
       const nextItems: MasterNotificationItem[] = [];
       let anySucceeded = false;
+      let sawUnconfigured503 = false;
 
       if (approvalsRes.status === 'fulfilled' && approvalsRes.value) {
         if (approvalsRes.value.status === 404) {
           unavailableRoutesRef.current.add('approvals');
+        } else if (approvalsRes.value.status === 503) {
+          sawUnconfigured503 = true;
         } else if (approvalsRes.value.ok) {
           anySucceeded = true;
           const data = (await approvalsRes.value.json().catch(() => ({}))) as {
@@ -167,6 +171,8 @@ export function MasterNotificationStack({
       if (groupsRes.status === 'fulfilled' && groupsRes.value) {
         if (groupsRes.value.status === 404) {
           unavailableRoutesRef.current.add('groups');
+        } else if (groupsRes.value.status === 503) {
+          sawUnconfigured503 = true;
         } else if (groupsRes.value.ok) {
           anySucceeded = true;
           const data = (await groupsRes.value.json().catch(() => ({}))) as { groups?: RawGroup[] };
@@ -179,19 +185,23 @@ export function MasterNotificationStack({
         }
       }
 
-      if (workersRes.status === 'fulfilled' && workersRes.value.ok) {
-        anySucceeded = true;
-        const data = (await workersRes.value.json().catch(() => ({}))) as { workers?: RawWorker[] };
-        const workers = Array.isArray(data.workers) ? data.workers : [];
-        const sortedWorkers = [...workers].sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
-        for (const w of sortedWorkers.slice(0, 4)) {
-          const id = String(w.worker_id || w.hostname || '').trim();
-          if (id) {
-            channels.push({
-              id,
-              isGroup: false,
-              label: w.display_name || w.hostname || id,
-            });
+      if (workersRes.status === 'fulfilled') {
+        if (workersRes.value.status === 503) {
+          sawUnconfigured503 = true;
+        } else if (workersRes.value.ok) {
+          anySucceeded = true;
+          const data = (await workersRes.value.json().catch(() => ({}))) as { workers?: RawWorker[] };
+          const workers = Array.isArray(data.workers) ? data.workers : [];
+          const sortedWorkers = [...workers].sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+          for (const w of sortedWorkers.slice(0, 4)) {
+            const id = String(w.worker_id || w.hostname || '').trim();
+            if (id) {
+              channels.push({
+                id,
+                isGroup: false,
+                label: w.display_name || w.hostname || id,
+              });
+            }
           }
         }
       }
@@ -265,6 +275,7 @@ export function MasterNotificationStack({
       });
 
       setItems(nextItems.slice(0, 24));
+      setLedgerUnconfigured(!anySucceeded && sawUnconfigured503);
       setBackendOffline(!anySucceeded);
     } catch {
       setBackendOffline(true);
@@ -397,14 +408,18 @@ export function MasterNotificationStack({
               <p className="text-[12px] font-medium text-white/75 leading-tight">
                 {loading
                   ? 'Checking messages…'
-                  : backendOffline
-                    ? 'Notifications offline'
-                    : 'All caught up'}
+                  : ledgerUnconfigured
+                    ? 'Ledger not configured'
+                    : backendOffline
+                      ? 'Notifications offline'
+                      : 'All caught up'}
               </p>
               <p className="mt-0.5 text-[11px] text-white/40 leading-snug">
-                {backendOffline
-                  ? 'Unable to reach Agora messages right now.'
-                  : 'No unread messages or pending approvals.'}
+                {ledgerUnconfigured
+                  ? 'Set Supabase credentials on server to stream live Agora alerts.'
+                  : backendOffline
+                    ? 'Unable to reach Agora messages right now.'
+                    : 'No unread messages or pending approvals.'}
               </p>
             </div>
             {onNavigateTab && (

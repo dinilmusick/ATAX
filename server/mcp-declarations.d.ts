@@ -267,4 +267,5 @@ declare module '*.mjs' {
   }) => HydraBackendKeyMapping;
   export const resolveScheduleIntervalMinutes: (scheduleMode: HydraSyncScheduleMode, customMinutes?: number) => number | null;
   export const computeNextSyncAt: (scheduleMode: HydraSyncScheduleMode, customMinutes?: number, fromDate?: Date) => string | null;
+  export const createRemoteControlStore: (env?: any, options?: any) => any;
 }

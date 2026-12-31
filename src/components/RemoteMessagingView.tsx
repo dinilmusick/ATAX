@@ -75,7 +75,12 @@ import {
   saveAgoraPlanNodes,
   type AgoraPlanNodeRecord,
 } from '../utils/agoraConstellation';
-import { ConstellationTileGrid, type ConstellationMenuGroup, type ConstellationMenuItem } from './ConstellationTileGrid';
+import {
+  ConstellationTileGrid,
+  type ConstellationContextMenuItem,
+  type ConstellationMenuGroup,
+  type ConstellationMenuItem,
+} from './ConstellationTileGrid';
 import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 import { AgoraBoardCanvas } from './elements/agora/AgoraBoardCanvas';
 import { AgoraMiniChatWidget } from './elements/agora/AgoraMiniChatWidget';
@@ -343,6 +348,7 @@ export function RemoteMessagingView({
   const [planNodes, setPlanNodes] = useState<AgoraPlanNodeRecord[]>(() => loadAgoraPlanNodes());
   const [activePlanNodeId, setActivePlanNodeId] = useState<string | null>(null);
   const [selectedConstellationId, setSelectedConstellationId] = useState<string | null>(null);
+  const [selectedConstellationIds, setSelectedConstellationIds] = useState<string[]>([]);
   const [activeDetailNodeId, setActiveDetailNodeId] = useState<string | null>(null);
   const [renamingPlanId, setRenamingPlanId] = useState<string | null>(null);
   const [renamePlanDraft, setRenamePlanDraft] = useState('');
@@ -1736,16 +1742,10 @@ export function RemoteMessagingView({
       {
         id: 'agora-workspace',
         label: 'Agora',
-        subtitle: `${filteredGroups.length} groups · ${sortedFilteredWorkers.length} remotes · ${planNodes.length} plans · Drag from a Chat node to spawn a Plan`,
+        subtitle: `${filteredGroups.length} groups · ${sortedFilteredWorkers.length} remotes · ${planNodes.length} plans · Drag-select or Cmd/Ctrl+click, then right-click for Group Chat`,
         motif: 'cluster',
         tone: 'primary',
         items,
-        onAdd: () => {
-          setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
-          setCreateGroupOpen(true);
-        },
-        addLabel: 'Create Group Chat',
-        addDataAttributes: { 'data-testid': 'agora-constellation-add-chat' },
       },
     ];
   }, [
@@ -1759,6 +1759,58 @@ export function RemoteMessagingView({
     unreadChannelIds,
     workers,
   ]);
+
+  const getAgoraContextMenuItems = useCallback(
+    ({
+      targetItem,
+      selectedIds,
+    }: {
+      targetItem: ConstellationMenuItem | null;
+      selectedItems: ConstellationMenuItem[];
+      selectedIds: string[];
+    }): ConstellationContextMenuItem[] => {
+      const workerIdSet = new Set(workers.map(getWorkerId).filter(Boolean));
+      const selectedWorkerIds = selectedIds.filter((id) => workerIdSet.has(id));
+      const menuItems: ConstellationContextMenuItem[] = [];
+
+      if (targetItem) {
+        const isPlanNode = planNodes.some((p) => p.id === targetItem.id);
+        menuItems.push({
+          id: 'open-node',
+          label: isPlanNode ? `Open Plan: ${targetItem.title}` : `Open Chat: ${targetItem.title}`,
+          icon: isPlanNode ? (
+            <LayoutGrid className="w-3.5 h-3.5 text-sky-300" />
+          ) : (
+            <MessageSquare className="w-3.5 h-3.5 text-sky-300" />
+          ),
+          onSelect: () => {
+            handleDetailItemChange(targetItem.id);
+          },
+        });
+      }
+
+      if (selectedWorkerIds.length > 0) {
+        menuItems.push({
+          id: 'create-group-chat',
+          label:
+            selectedWorkerIds.length > 1
+              ? `Create Group Chat (${selectedWorkerIds.length} selected)`
+              : `Create Group Chat with ${
+                  workers.find((w) => getWorkerId(w) === selectedWorkerIds[0])?.hostname ||
+                  selectedWorkerIds[0]
+                }`,
+          icon: <Users className="w-3.5 h-3.5 text-emerald-300" />,
+          onSelect: () => {
+            setNewGroupMembers(selectedWorkerIds);
+            setCreateGroupOpen(true);
+          },
+        });
+      }
+
+      return menuItems;
+    },
+    [handleDetailItemChange, planNodes, workers],
+  );
 
   const activeLinkedPlans = useMemo(
     () => (selectedChannelId ? getPlansForChat(planNodes, selectedChannelId) : []),
@@ -1776,13 +1828,18 @@ export function RemoteMessagingView({
         ariaLabel="Agora constellation of chats and linked plan boards"
         selectedItemId={selectedConstellationId}
         onSelectItem={setSelectedConstellationId}
+        selectedItemIds={selectedConstellationIds}
+        onSelectedItemIdsChange={setSelectedConstellationIds}
+        enableMultiSelect
+        enableMarqueeSelect
+        getContextMenuItems={getAgoraContextMenuItems}
         activeDetailItemId={activeDetailNodeId}
         onDetailItemChange={handleDetailItemChange}
-        hoverHint="Double-click to open · Drag dot for Plan"
+        hoverHint="Double-click to open · Right-click for Group Chat · Drag dot for Plan"
         emptyText={
           workersLoading && workers.length === 0
             ? 'Loading Agora chats and remotes…'
-            : 'No chats yet. Double-click empty sky or press + to create a Group Chat.'
+            : 'No chats yet. Use the + button in the header to create a Group Chat.'
         }
         floatingNotices={
           workersError ? (

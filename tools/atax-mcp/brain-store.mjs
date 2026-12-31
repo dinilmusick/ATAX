@@ -117,6 +117,7 @@ function defaultState() {
     version: 1,
     updatedAt: '1970-01-01T00:00:00.000Z',
     stickyNotes: [],
+    customAccountGroups: [],
     groupBoxes: [],
     branchingNodes: [],
     customDomainNodes: [],
@@ -220,6 +221,7 @@ export function hasMeaningfulBrainState(candidate = storeState) {
   if (!candidate || typeof candidate !== 'object') return false;
   const arrayFields = [
     'stickyNotes',
+    'customAccountGroups',
     'groupBoxes',
     'branchingNodes',
     'customDomainNodes',
@@ -285,6 +287,7 @@ function normalizeFullState(parsed) {
     version: typeof parsed.version === 'number' ? parsed.version : base.version,
     updatedAt: typeof parsed.updatedAt === 'string' && parsed.updatedAt.trim() ? parsed.updatedAt : base.updatedAt,
     stickyNotes: Array.isArray(parsed.stickyNotes) ? parsed.stickyNotes : base.stickyNotes,
+    customAccountGroups: Array.isArray(parsed.customAccountGroups) ? parsed.customAccountGroups : base.customAccountGroups,
     groupBoxes: Array.isArray(parsed.groupBoxes) ? parsed.groupBoxes : base.groupBoxes,
     branchingNodes: Array.isArray(parsed.branchingNodes) ? parsed.branchingNodes : base.branchingNodes,
     customDomainNodes: Array.isArray(parsed.customDomainNodes) ? parsed.customDomainNodes : base.customDomainNodes,
@@ -465,6 +468,7 @@ export function setBrainState(incoming) {
   storeState = {
     ...storeState,
     stickyNotes: Array.isArray(incoming.stickyNotes) ? incoming.stickyNotes : storeState.stickyNotes,
+    customAccountGroups: Array.isArray(incoming.customAccountGroups) ? incoming.customAccountGroups : storeState.customAccountGroups,
     groupBoxes: Array.isArray(incoming.groupBoxes) ? incoming.groupBoxes : storeState.groupBoxes,
     branchingNodes: Array.isArray(incoming.branchingNodes) ? incoming.branchingNodes : storeState.branchingNodes,
     customDomainNodes: Array.isArray(incoming.customDomainNodes) ? incoming.customDomainNodes : storeState.customDomainNodes,

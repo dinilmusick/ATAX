@@ -37,6 +37,7 @@ import {
   loadSavedWeatherUnit,
   saveWeatherUnit,
   resolveUserLocation,
+  searchCityLocations,
   type LocationCoordinates,
   type WeatherUnit,
 } from '../utils/weatherService';
@@ -151,7 +152,12 @@ export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffse
   const [selectedCity, setSelectedCity] = useState<LocationCoordinates | null>(() => loadSelectedCity());
   const [weatherUnit, setWeatherUnitState] = useState<WeatherUnit>(() => loadSavedWeatherUnit());
   const [customCityDraft, setCustomCityDraft] = useState('');
-  const [isCustomCity, setIsCustomCity] = useState(false);
+  const [isCustomCity, setIsCustomCity] = useState(() => {
+    const saved = loadSelectedCity();
+    return Boolean(saved && !POPULAR_CITIES.some((c) => c.city === saved.city));
+  });
+  const [citySearching, setCitySearching] = useState(false);
+  const [cityMatches, setCityMatches] = useState<LocationCoordinates[]>([]);
   const [weatherNotice, setWeatherNotice] = useState<string | null>(null);
 
   const detectedLocation = useMemo(() => resolveUserLocation(), []);
@@ -159,6 +165,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffse
   const handleCitySelect = (val: string) => {
     if (val === 'auto') {
       setIsCustomCity(false);
+      setCityMatches([]);
       setSelectedCity(null);
       saveSelectedCity(null);
       setWeatherNotice(`City set to automatic (${detectedLocation.city}). Watch face refreshed.`);
@@ -166,28 +173,52 @@ export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffse
     }
     if (val === 'custom') {
       setIsCustomCity(true);
+      setCityMatches([]);
       return;
     }
     setIsCustomCity(false);
-    const found = POPULAR_CITIES.find((c) => c.city === val);
+    setCityMatches([]);
+    const found = POPULAR_CITIES.find((c) => c.city === val) || (selectedCity?.city === val ? selectedCity : null);
     if (found) {
       setSelectedCity(found);
       saveSelectedCity(found);
-      setWeatherNotice(`City updated to ${found.city}. Watch face refreshed.`);
+      setWeatherNotice(`City updated to ${found.city}${found.country ? `, ${found.country}` : ''}. Watch face refreshed.`);
     }
   };
 
-  const handleApplyCustomCity = () => {
-    const trimmed = customCityDraft.trim();
-    if (!trimmed) return;
-    const loc: LocationCoordinates = {
-      city: trimmed,
-      lat: detectedLocation.lat,
-      lon: detectedLocation.lon,
-    };
+  const applyResolvedCity = (loc: LocationCoordinates) => {
     setSelectedCity(loc);
     saveSelectedCity(loc);
-    setWeatherNotice(`City updated to ${trimmed}. Watch face refreshed.`);
+    setCityMatches([]);
+    setCustomCityDraft(loc.city);
+    setWeatherNotice(
+      `City updated to ${loc.city}${loc.region ? `, ${loc.region}` : ''}${loc.country ? ` (${loc.country})` : ''} · ${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)}. Watch face refreshed.`,
+    );
+  };
+
+  const handleApplyCustomCity = async () => {
+    const trimmed = customCityDraft.trim();
+    if (!trimmed) return;
+    setCitySearching(true);
+    setWeatherNotice(null);
+    setCityMatches([]);
+    try {
+      const results = await searchCityLocations(trimmed, { count: 5 });
+      if (results.length === 0) {
+        setWeatherNotice(`No matching location found for "${trimmed}". Try a nearby major city.`);
+        return;
+      }
+      if (results.length === 1) {
+        applyResolvedCity(results[0]);
+      } else {
+        applyResolvedCity(results[0]);
+        setCityMatches(results);
+      }
+    } catch {
+      setWeatherNotice('Unable to look up city coordinates right now.');
+    } finally {
+      setCitySearching(false);
+    }
   };
 
   const handleUnitChange = (nextUnit: WeatherUnit) => {
@@ -934,6 +965,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffse
                     className="w-full h-9 atax-text-body"
                   >
                     <option value="auto">Auto-detect from Timezone ({detectedLocation.city})</option>
+                    {selectedCity && !POPULAR_CITIES.some((c) => c.city === selectedCity.city) && (
+                      <option value={selectedCity.city}>
+                        {selectedCity.city}{selectedCity.country ? ` (${selectedCity.country})` : ''}
+                      </option>
+                    )}
                     <optgroup label="Popular Global Cities">
                       {POPULAR_CITIES.map((c) => (
                         <option key={c.city} value={c.city}>
@@ -973,24 +1009,55 @@ export function SettingsView({ refreshTick = 0, onLoadingChange, overlayTopOffse
                 </div>
               </div>
               {isCustomCity && (
-                <div className="flex items-center gap-2 pt-1">
-                  <TextInput
-                    type="text"
-                    placeholder="Enter city name (e.g. Kyoto, Boston, Zurich)…"
-                    aria-label="Custom city name"
-                    value={customCityDraft}
-                    onChange={(e) => setCustomCityDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleApplyCustomCity();
-                      }
-                    }}
-                    className="flex-1 h-9 atax-text-body"
-                  />
-                  <Button type="button" variant="secondary" size="md" onClick={handleApplyCustomCity} disabled={!customCityDraft.trim()} className="h-9 whitespace-nowrap">
-                    Save City
-                  </Button>
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2">
+                    <TextInput
+                      type="text"
+                      placeholder="Enter city name (e.g. Colombo, Kyoto, Boston)…"
+                      aria-label="Custom city name"
+                      value={customCityDraft}
+                      onChange={(e) => setCustomCityDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleApplyCustomCity();
+                        }
+                      }}
+                      className="flex-1 h-9 atax-text-body"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      onClick={() => void handleApplyCustomCity()}
+                      disabled={!customCityDraft.trim() || citySearching}
+                      className="h-9 whitespace-nowrap"
+                    >
+                      {citySearching ? 'Finding…' : 'Save City'}
+                    </Button>
+                  </div>
+                  {cityMatches.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5" role="list" aria-label="Matching cities">
+                      {cityMatches.map((match) => {
+                        const key = `${match.city}:${match.lat}:${match.lon}`;
+                        const active = selectedCity?.lat === match.lat && selectedCity?.lon === match.lon;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => applyResolvedCity(match)}
+                            className={`px-2 py-1 text-[11px] font-mono transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white/15 text-white'
+                                : 'bg-white/[0.05] text-white/70 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {[match.city, match.region, match.country].filter(Boolean).join(', ')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/65">

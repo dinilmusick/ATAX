@@ -167,6 +167,67 @@ export function stepZoom(currentZoom: number, direction: 1 | -1, step = CAMERA_Z
   return clampZoom(currentZoom + direction * step);
 }
 
+/**
+ * Selector matching overlays, dialogs, forms, and explicitly scrollable regions
+ * drawn over the constellations menu. Wheel events originating inside any of these
+ * must stay local to the overlay and never zoom the underlying constellation canvas.
+ */
+export const CONSTELLATION_WHEEL_IGNORE_SELECTOR = [
+  '[data-constellation-detail-overlay]',
+  '[data-constellation-overlay]',
+  '[role="dialog"]',
+  '[role="tooltip"]',
+  '[role="listbox"]',
+  '[role="menu"]',
+  '[data-allow-scroll="true"]',
+  'textarea',
+  'input',
+  'select',
+  'option',
+  'form',
+  '.react-flow',
+].join(', ');
+
+export interface WheelTargetLike {
+  closest?: (selector: string) => unknown;
+  parentElement?: WheelTargetLike | null;
+}
+
+/**
+ * Returns true if a native wheel event target lies inside an overlay, dialog,
+ * form control, or nested scrollable container that should consume the wheel
+ * event instead of zooming the constellation camera underneath.
+ */
+export function shouldIgnoreConstellationWheel(
+  target: EventTarget | WheelTargetLike | null | undefined,
+  boundaryEl?: EventTarget | null,
+): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as WheelTargetLike;
+  if (typeof candidate.closest === 'function') {
+    if (candidate.closest(CONSTELLATION_WHEEL_IGNORE_SELECTOR)) {
+      return true;
+    }
+  }
+  // Walk ancestors up to the stage boundary to detect any dynamically scrollable panel
+  if (typeof window !== 'undefined' && typeof Element !== 'undefined' && target instanceof Element) {
+    let curr: Element | null = target;
+    while (curr && curr !== boundaryEl) {
+      if (curr.matches?.(CONSTELLATION_WHEEL_IGNORE_SELECTOR)) {
+        return true;
+      }
+      if (curr instanceof HTMLElement && curr.scrollHeight > curr.clientHeight + 2) {
+        const overflowY = window.getComputedStyle(curr).overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll') {
+          return true;
+        }
+      }
+      curr = curr.parentElement;
+    }
+  }
+  return false;
+}
+
 export function computeNavigationState(
   rawIndex: number,
   totalPages: number,
@@ -683,3 +744,94 @@ export function computePaginatedConstellationLayout(
     shootingStars,
   };
 }
+
+export interface SelectionRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Updates a constellation selection array on click.
+ * - When `additive` is true (Cmd/Ctrl+click), toggles membership of `targetId`.
+ * - When `additive` is false (plain click), replaces the selection with `[targetId]`.
+ */
+export function toggleMultiSelection(
+  currentIds: readonly string[],
+  targetId: string,
+  additive: boolean,
+): string[] {
+  if (!targetId) return [...currentIds];
+  if (!additive) {
+    return [targetId];
+  }
+  const exists = currentIds.includes(targetId);
+  if (exists) {
+    return currentIds.filter((id) => id !== targetId);
+  }
+  return [...currentIds, targetId];
+}
+
+/**
+ * Normalizes any pair of drag points into a non-negative axis-aligned rectangle.
+ */
+export function normalizeSelectionRect(
+  start: { x: number; y: number },
+  current: { x: number; y: number },
+): SelectionRect {
+  const x = Math.min(start.x, current.x);
+  const y = Math.min(start.y, current.y);
+  return {
+    x,
+    y,
+    width: Math.abs(current.x - start.x),
+    height: Math.abs(current.y - start.y),
+  };
+}
+
+/**
+ * Returns IDs of nodes whose bounding circle intersects the given marquee selection rect.
+ */
+export function findNodeIdsInSelectionRect(
+  nodes: ReadonlyArray<{ id: string; x: number; y: number; radiusPx?: number }>,
+  rect: SelectionRect,
+): string[] {
+  const minX = rect.x;
+  const maxX = rect.x + rect.width;
+  const minY = rect.y;
+  const maxY = rect.y + rect.height;
+  const hits: string[] = [];
+  for (const node of nodes) {
+    const r = Math.max(0, node.radiusPx ?? 0);
+    const closestX = Math.max(minX, Math.min(node.x, maxX));
+    const closestY = Math.max(minY, Math.min(node.y, maxY));
+    const dx = node.x - closestX;
+    const dy = node.y - closestY;
+    if (dx * dx + dy * dy <= r * r) {
+      hits.push(node.id);
+    }
+  }
+  return hits;
+}
+
+/**
+ * Clamps a floating context menu position inside the viewport with a small safety margin.
+ */
+export function clampContextMenuPosition(
+  x: number,
+  y: number,
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  paddingPx = 10,
+): { x: number; y: number } {
+  const maxX = Math.max(paddingPx, viewportWidth - menuWidth - paddingPx);
+  const maxY = Math.max(paddingPx, viewportHeight - menuHeight - paddingPx);
+  return {
+    x: Math.round(Math.max(paddingPx, Math.min(x, maxX))),
+    y: Math.round(Math.max(paddingPx, Math.min(y, maxY))),
+  };
+}
+

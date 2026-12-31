@@ -1,5 +1,6 @@
 import React from 'react';
 import { resolveMonochromeStickyTint } from '../../utils/masterCanvas';
+import { LAYER_ATTR, LAYER_KIND_ATTR } from '../../utils/uiLayerIsolation';
 import { MasterStickyMarkdown } from '../MasterStickyMarkdown';
 
 export type TransparentWidgetVariant =
@@ -66,6 +67,17 @@ export interface BaseTransparentWidgetProps extends React.HTMLAttributes<HTMLEle
   selected?: boolean;
 }
 
+function chainStop<E extends { stopPropagation: () => void }>(
+  handler: ((event: E) => void) | undefined,
+  shouldIsolate: boolean,
+): ((event: E) => void) | undefined {
+  if (!shouldIsolate) return handler;
+  return (event: E) => {
+    handler?.(event);
+    event.stopPropagation();
+  };
+}
+
 export const BaseTransparentWidget = React.forwardRef<HTMLElement, BaseTransparentWidgetProps>(
   function BaseTransparentWidget(
     {
@@ -75,11 +87,27 @@ export const BaseTransparentWidget = React.forwardRef<HTMLElement, BaseTranspare
       className = '',
       style,
       children,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel,
+      onMouseDown,
+      onMouseMove,
+      onMouseUp,
+      onClick,
+      onDoubleClick,
+      onContextMenu,
+      onWheel,
+      onTouchStart,
+      onTouchMove,
+      onTouchEnd,
       ...rest
     },
     ref,
   ) {
     const Component = as as React.ElementType;
+    const isLayerBoundary = variant === 'overlay' || rest.role === 'dialog';
+    const layerKind = rest.role === 'dialog' ? 'dialog' : 'overlay';
     const selectedStyle: React.CSSProperties | undefined = selected
       ? {
           outline:
@@ -94,12 +122,29 @@ export const BaseTransparentWidget = React.forwardRef<HTMLElement, BaseTranspare
         ref={ref}
         data-base-transparent-widget="true"
         data-transparent-variant={variant}
+        {...(isLayerBoundary
+          ? { [LAYER_ATTR]: 'true', [LAYER_KIND_ATTR]: layerKind }
+          : {})}
         className={`${BASE_TRANSPARENT_WIDGET_CLASS} ${VARIANT_CLASSES[variant]} ${className}`.trim()}
         style={{
           ...VARIANT_DEFAULT_STYLE[variant],
           ...selectedStyle,
           ...style,
         }}
+        onPointerDown={chainStop(onPointerDown, isLayerBoundary)}
+        onPointerMove={chainStop(onPointerMove, isLayerBoundary)}
+        onPointerUp={chainStop(onPointerUp, isLayerBoundary)}
+        onPointerCancel={chainStop(onPointerCancel, isLayerBoundary)}
+        onMouseDown={chainStop(onMouseDown, isLayerBoundary)}
+        onMouseMove={chainStop(onMouseMove, isLayerBoundary)}
+        onMouseUp={chainStop(onMouseUp, isLayerBoundary)}
+        onClick={chainStop(onClick, isLayerBoundary)}
+        onDoubleClick={chainStop(onDoubleClick, isLayerBoundary)}
+        onContextMenu={chainStop(onContextMenu, isLayerBoundary)}
+        onWheel={chainStop(onWheel, isLayerBoundary)}
+        onTouchStart={chainStop(onTouchStart, isLayerBoundary)}
+        onTouchMove={chainStop(onTouchMove, isLayerBoundary)}
+        onTouchEnd={chainStop(onTouchEnd, isLayerBoundary)}
         {...rest}
       >
         {children}

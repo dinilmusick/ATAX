@@ -1022,7 +1022,6 @@ export function AgoraBoardCanvas({
           ? 'cursor-cell'
           : 'cursor-crosshair';
 
-  const selBounds = selectedElements.length > 0 ? getSelectionBounds(selectedElements, activeBoard.elements) : null;
 
   return (
     <div
@@ -1513,39 +1512,6 @@ export function AgoraBoardCanvas({
             );
           })()}
         </svg>
-
-        {/* Floating Drag-to-Chat Selection Pill */}
-        {selBounds && selectedIds.length > 0 && !editingId && (
-          <div
-            data-board-chrome="true"
-            style={{
-              left: `${selBounds.x}px`,
-              top: `${selBounds.y - 42 / viewport.zoom}px`,
-              transform: `scale(${1 / viewport.zoom})`,
-              transformOrigin: 'left bottom',
-            }}
-            className="pointer-events-auto absolute z-40 flex items-center gap-1 rounded-lg border border-sky-400/40 bg-[#080d19]/92 px-2 py-1 text-[11px] text-sky-100 backdrop-blur-md shadow-lg whitespace-nowrap"
-          >
-            <span
-              draggable
-              onDragStart={(e) => startDragToChatPayload(e, selectedIds)}
-              title="Drag directly into the chat composer"
-              className="inline-flex items-center gap-1 cursor-grab active:cursor-grabbing text-sky-200 hover:text-white pr-1"
-            >
-              <GripVertical className="w-3 h-3" />
-              <span>Drag to chat</span>
-            </span>
-            <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => handleSendElementsToChat(selectedIds)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-sky-400/20 cursor-pointer"
-            >
-              <MessageSquarePlus className="w-3 h-3" />
-              <span>Attach ({selectedIds.length})</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Empty Board Blueprint Onboarding */}

@@ -220,27 +220,27 @@ export function ProvidersAccountsView({
               onClick={() => setCapabilityFilter(f.id)}
               className={`font-sans text-xs rounded-sm whitespace-nowrap tabular-nums ${
                 active
-                  ? 'border-[#DF6B3B] bg-[#291711] text-[#F7F3EC]'
-                  : 'border-[#3F2E27] bg-[#1A110E] text-[#A89688] hover:text-[#F7F3EC]'
+                  ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
+                  : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
               }`}
             >
-              {f.label} <span className="text-[#8F7B70] ml-1">{count}</span>
+              {f.label} <span className="text-[var(--atax-theme-text-muted)] ml-1">{count}</span>
             </Button>
           );
         })}
       </div>
 
-      <section className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#3F2E27] flex flex-wrap items-center justify-between gap-2 bg-[#211613]">
-          <h2 className="text-sm font-semibold text-[#F7F3EC]">
+      <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--atax-theme-node-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel-strong)]">
+          <h2 className="text-sm font-semibold text-[var(--atax-theme-text)]">
             Provider &amp; Capability Catalog
           </h2>
-          <span className="text-[11px] font-mono text-[#A89688] tabular-nums">
+          <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] tabular-nums">
             {filteredCatalog.length}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[#2E211C]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--atax-theme-grid)]">
           {filteredCatalog.map((entry) => {
             const count = accounts.filter((a) => a.provider === entry.id).length;
             const selected = activeEntry.id === entry.id;
@@ -248,7 +248,7 @@ export function ProvidersAccountsView({
               <div
                 key={entry.id}
                 className={`p-3 flex flex-col justify-between gap-2 transition-colors ${
-                  selected ? 'bg-[#261712]' : 'bg-[#160E0C] hover:bg-[#1D120F]'
+                  selected ? 'bg-[var(--atax-theme-accent-soft)]' : 'bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)]'
                 }`}
               >
                 <div>
@@ -258,7 +258,7 @@ export function ProvidersAccountsView({
                       size="none"
                       themeSurface={false}
                       onClick={() => selectProvider(entry.id)}
-                      className="text-left text-xs font-semibold text-[#F7F3EC] hover:text-[#DF6B3B] hover:bg-transparent justify-start"
+                      className="text-left text-xs font-semibold text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:bg-transparent justify-start"
                     >
                       {entry.label}
                     </Button>
@@ -268,18 +268,18 @@ export function ProvidersAccountsView({
                       themeSurface={false}
                       aria-label={`Inspect ${entry.label} spec`}
                       onClick={() => onInspectProvider(entry)}
-                      className="text-[#8F7B70] hover:text-[#DF6B3B] hover:bg-transparent shrink-0"
+                      className="text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-accent)] hover:bg-transparent shrink-0"
                     >
                       <Info className="w-3.5 h-3.5" />
                     </Button>
                   </div>
-                  <div className="mt-1 text-[11px] font-mono text-[#A89688] truncate">
+                  <div className="mt-1 text-[11px] font-mono text-[var(--atax-theme-text-muted)] truncate">
                     {entry.capabilities.join(' · ')}
                   </div>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1 border-t border-[#261B17]">
-                  <span className="text-[#8F7B70] truncate">{entry.quotaUnit}</span>
-                  <span className={count > 0 ? 'text-[#8CD48C] tabular-nums' : 'text-[#6A4E42] tabular-nums'}>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono pt-1 border-t border-[var(--atax-theme-grid)]">
+                  <span className="text-[var(--atax-theme-text-muted)] truncate">{entry.quotaUnit}</span>
+                  <span className={count > 0 ? 'text-emerald-300 tabular-nums' : 'text-[var(--atax-theme-text-muted)] tabular-nums'}>
                     {authenticated ? `${count} acct` : entry.category}
                   </span>
                 </div>
@@ -291,10 +291,10 @@ export function ProvidersAccountsView({
 
       {authenticated ? (
         <>
-          <section className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#2E211C] pb-3">
+          <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4 rounded-sm">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--atax-theme-grid)] pb-3">
               <div>
-                <h2 className="text-sm font-semibold text-[#F7F3EC]">
+                <h2 className="text-sm font-semibold text-[var(--atax-theme-text)]">
                   {activeEntry.label} Account
                 </h2>
               </div>
@@ -305,34 +305,34 @@ export function ProvidersAccountsView({
                 aria-label="Inspect provider specification"
                 title="Inspect Spec"
                 onClick={() => onInspectProvider(activeEntry)}
-                className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B] shrink-0"
+                className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] shrink-0"
               >
-                <Info className="w-3.5 h-3.5 text-[#DF6B3B]" />
+                <Info className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               </Button>
             </div>
 
             <form onSubmit={handleSave} className="mt-3.5 grid md:grid-cols-3 gap-3">
-              <label className="text-xs text-[#B9AA9D]">
+              <label className="text-xs text-[var(--atax-theme-text-muted)]">
                 Account Alias
                 <TextInput
                   value={aliasInput}
                   onChange={(e) => setAliasInput(e.target.value)}
                   placeholder="PRIMARY"
-                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                  className="mt-1 w-full border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] font-mono"
                 />
               </label>
 
-              <label className="text-xs text-[#B9AA9D]">
+              <label className="text-xs text-[var(--atax-theme-text-muted)]">
                 {activeEntry.accountIdLabel || 'Account / Org ID (optional)'}
                 <TextInput
                   value={accountIdInput}
                   onChange={(e) => setAccountIdInput(e.target.value)}
                   placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
-                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                  className="mt-1 w-full border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] font-mono"
                 />
               </label>
 
-              <div className="text-xs text-[#B9AA9D]">
+              <div className="text-xs text-[var(--atax-theme-text-muted)]">
                 <label>
                   {activeEntry.tokenLabel || 'Credential'}
                   <div className="relative mt-1">
@@ -342,7 +342,7 @@ export function ProvidersAccountsView({
                       value={credentialInput}
                       onChange={(e) => setCredentialInput(e.target.value)}
                       placeholder={activeEntry.tokenPlaceholder}
-                      className="w-full pr-9 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                      className="w-full pr-9 border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] font-mono"
                     />
                     <Button
                       variant="ghost"
@@ -350,7 +350,7 @@ export function ProvidersAccountsView({
                       themeSurface={false}
                       aria-label="Toggle credential visibility"
                       onClick={() => setShowCredential((v) => !v)}
-                      className="absolute right-2 top-2 text-[#8F7B70] hover:text-[#F7F3EC] hover:bg-transparent"
+                      className="absolute right-2 top-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] hover:bg-transparent"
                     >
                       {showCredential ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </Button>
@@ -360,7 +360,7 @@ export function ProvidersAccountsView({
                   href={activeEntry.apiKeyUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#DF6B3B] hover:underline"
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[var(--atax-theme-accent)] hover:underline"
                 >
                   {activeEntry.apiKeyLinkLabel}
                   <ExternalLink className="w-3 h-3" />
@@ -372,7 +372,7 @@ export function ProvidersAccountsView({
                 if (field.type === 'password') {
                   const isVisible = Boolean(visibleSecretFields[field.key]);
                   return (
-                    <div key={field.key} className="text-xs text-[#B9AA9D]">
+                    <div key={field.key} className="text-xs text-[var(--atax-theme-text-muted)]">
                       <label>
                         {field.label}
                         <div className="relative mt-1">
@@ -384,7 +384,7 @@ export function ProvidersAccountsView({
                               setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                             }
                             placeholder={field.placeholder}
-                            className="w-full pr-9 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                            className="w-full pr-9 border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] font-mono"
                           />
                           <Button
                             variant="ghost"
@@ -397,7 +397,7 @@ export function ProvidersAccountsView({
                                 [field.key]: !prev[field.key],
                               }))
                             }
-                            className="absolute right-2 top-2 text-[#8F7B70] hover:text-[#F7F3EC] hover:bg-transparent"
+                            className="absolute right-2 top-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] hover:bg-transparent"
                           >
                             {isVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </Button>
@@ -410,7 +410,7 @@ export function ProvidersAccountsView({
                   return (
                     <label
                       key={field.key}
-                      className="flex items-center gap-2 text-xs text-[#D8CFC2] border border-[#3F2E27] bg-[#160E0C] px-3 py-2 rounded-sm"
+                      className="flex items-center gap-2 text-xs text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 py-2 rounded-sm"
                     >
                       <input
                         type="checkbox"
@@ -425,14 +425,14 @@ export function ProvidersAccountsView({
                 }
                 if (field.type === 'select' && field.options) {
                   return (
-                    <label key={field.key} className="text-xs text-[#B9AA9D]">
+                    <label key={field.key} className="text-xs text-[var(--atax-theme-text-muted)]">
                       {field.label}
                       <SelectInput
                         value={String(rawVal)}
                         onChange={(e) =>
                           setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                         }
-                        className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
+                        className="mt-1 w-full border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)]"
                       >
                         {field.options.map((opt) => (
                           <option key={opt} value={opt}>
@@ -444,7 +444,7 @@ export function ProvidersAccountsView({
                   );
                 }
                 return (
-                  <label key={field.key} className="text-xs text-[#B9AA9D]">
+                  <label key={field.key} className="text-xs text-[var(--atax-theme-text-muted)]">
                     {field.label}
                     <TextInput
                       value={String(rawVal)}
@@ -452,7 +452,7 @@ export function ProvidersAccountsView({
                         setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                       }
                       placeholder={field.placeholder}
-                      className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                      className="mt-1 w-full border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] font-mono"
                     />
                   </label>
                 );
@@ -464,7 +464,7 @@ export function ProvidersAccountsView({
                   variant="primary"
                   size="lg"
                   disabled={saving}
-                  className="bg-[#C94A1B] border-transparent text-white font-medium"
+                  className="bg-[var(--atax-theme-accent)] border-transparent text-white font-medium"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   {saving ? 'Saving...' : 'Save / Rotate Account'}
@@ -474,23 +474,23 @@ export function ProvidersAccountsView({
 
             {feedback && (
               <div
-                className={`mt-3 text-xs ${feedback.kind === 'success' ? 'text-[#8CD48C]' : 'text-[#FF9A7B]'}`}
+                className={`mt-3 text-xs ${feedback.kind === 'success' ? 'text-emerald-300' : 'text-red-300'}`}
               >
                 {feedback.message}
               </div>
             )}
           </section>
 
-          <section className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm space-y-3">
+          <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4 rounded-sm space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[11px] font-mono uppercase tracking-wider text-[#A89688]">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                 Registered Accounts ({filteredAccounts.length})
               </div>
-              {loadingAccounts && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />}
+              {loadingAccounts && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--atax-theme-text-muted)]" />}
             </div>
 
             {filteredAccounts.length === 0 && !loadingAccounts ? (
-              <div className="text-xs text-[#7D6C61] py-2">
+              <div className="text-xs text-[var(--atax-theme-text-muted)] py-2">
                 No accounts configured matching this capability filter yet.
               </div>
             ) : (
@@ -510,29 +510,29 @@ export function ProvidersAccountsView({
                   return (
                     <div
                       key={key}
-                      className="border border-[#3F2E27] bg-[#160E0C] rounded-sm p-3.5 space-y-2"
+                      className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-sm p-3.5 space-y-2"
                     >
                       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-semibold text-[#F7F3EC]">
+                            <span className="font-semibold text-[var(--atax-theme-text)]">
                               {entry?.label || acct.provider}
                             </span>
-                            <span className="font-mono text-[#DF6B3B]">{acct.alias}</span>
+                            <span className="font-mono text-[var(--atax-theme-accent)]">{acct.alias}</span>
                             {acct.verifiedIdentity && (
-                              <span className="font-mono text-[11px] text-[#B9AA9D]">
+                              <span className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
                                 {acct.verifiedIdentity}
                               </span>
                             )}
                             <StatusLed status={!acct.enabled || isNotWorking ? 'blocked' : 'active'} size="sm" />
                             {isNotWorking && (
-                              <span className="rounded-sm border border-[#C83214]/60 bg-[#C83214]/15 px-1.5 py-0.5 text-[10px] font-mono uppercase text-[#FF9A7B]">
+                              <span className="rounded-sm border border-red-500/60 bg-red-500/15 px-1.5 py-0.5 text-[10px] font-mono uppercase text-red-300">
                                 Not Working
                               </span>
                             )}
                           </div>
 
-                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#A89688] font-mono">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--atax-theme-text-muted)] font-mono">
                             <span>
                               caps: {caps.map((c) => CAPABILITY_LABELS[c] || c).join(', ') || 'none'}
                             </span>
@@ -547,7 +547,7 @@ export function ProvidersAccountsView({
                               </span>
                             )}
                             {primaryWeight && (
-                              <span className="tabular-nums text-[#F7F3EC]">
+                              <span className="tabular-nums text-[var(--atax-theme-text)]">
                                 w={primaryWeight.weight}
                               </span>
                             )}
@@ -563,7 +563,7 @@ export function ProvidersAccountsView({
                               aria-label="Inspect account"
                               title="Inspect"
                               onClick={() => onInspectProvider(entry, acct)}
-                              className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
+                              className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)]"
                             >
                               <Info className="w-3.5 h-3.5" />
                             </Button>
@@ -576,7 +576,7 @@ export function ProvidersAccountsView({
                             title="Probe"
                             disabled={busyKey === key}
                             onClick={() => void onTestAccount(acct)}
-                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
+                            className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)]"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           </Button>
@@ -589,7 +589,7 @@ export function ProvidersAccountsView({
                               title="Run model readiness test on this key"
                               disabled={busyKey === key || retestingKey === key}
                               onClick={() => void handleRetestInferenceKey(acct)}
-                              className="border-[#4A362D] bg-transparent text-[#D8CFC2] text-[11px] font-mono px-2"
+                              className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)] text-[11px] font-mono px-2"
                             >
                               {retestingKey === key ? 'Testing…' : isNotWorking ? 'Retest Key' : 'Test Models'}
                             </Button>
@@ -602,7 +602,7 @@ export function ProvidersAccountsView({
                             title="Usage"
                             disabled={busyKey === key}
                             onClick={() => void onRefreshUsage(acct)}
-                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
+                            className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)]"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                           </Button>
@@ -614,7 +614,7 @@ export function ProvidersAccountsView({
                             title="Rotate"
                             disabled={busyKey === key}
                             onClick={() => startRotate(acct)}
-                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
+                            className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)]"
                           >
                             <RotateCw className="w-3.5 h-3.5" />
                           </Button>
@@ -626,7 +626,7 @@ export function ProvidersAccountsView({
                             title={acct.enabled ? 'Disable' : 'Enable'}
                             disabled={busyKey === key}
                             onClick={() => void onToggleAccount(acct)}
-                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
+                            className="border-[var(--atax-theme-node-border)] bg-transparent text-[var(--atax-theme-text)]"
                           >
                             <Power className="w-3.5 h-3.5" />
                           </Button>
@@ -642,7 +642,7 @@ export function ProvidersAccountsView({
                                   setConfirmDeleteKey(null);
                                   void onDeleteAccount(acct);
                                 }}
-                                className="border-[#C83214] bg-transparent text-[#FF9A7B] hover:bg-transparent"
+                                className="border-red-500/70 bg-transparent text-red-300 hover:bg-transparent"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </Button>
@@ -653,7 +653,7 @@ export function ProvidersAccountsView({
                                 aria-label="Cancel revoke"
                                 title="Cancel"
                                 onClick={() => setConfirmDeleteKey(null)}
-                                className="border-[#3F2E27] text-[#A89688]"
+                                className="border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </Button>
@@ -667,7 +667,7 @@ export function ProvidersAccountsView({
                               title="Revoke"
                               disabled={busyKey === key}
                               onClick={() => setConfirmDeleteKey(key)}
-                              className="border-[#4A362D] bg-transparent text-[#FF9A7B] hover:bg-transparent"
+                              className="border-[var(--atax-theme-node-border)] bg-transparent text-red-300 hover:bg-transparent"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </Button>
@@ -676,7 +676,7 @@ export function ProvidersAccountsView({
                       </div>
 
                       {isNotWorking && inferenceSnap?.note && (
-                        <div className="text-[11px] text-[#FF9A7B]">
+                        <div className="text-[11px] text-red-300">
                           {inferenceSnap.note}
                         </div>
                       )}
@@ -684,8 +684,8 @@ export function ProvidersAccountsView({
                         <div
                           className={`text-[11px] ${
                             (testRes ? testRes.ok : acct.lastProbeOk)
-                              ? 'text-[#8CD48C]'
-                              : 'text-[#FF9A7B]'
+                              ? 'text-emerald-300'
+                              : 'text-red-300'
                           }`}
                         >
                           {testRes
@@ -703,7 +703,7 @@ export function ProvidersAccountsView({
           </section>
         </>
       ) : (
-        <div className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm text-xs text-[#A89688]">
+        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4 rounded-sm text-xs text-[var(--atax-theme-text-muted)]">
           Sign in to register accounts, probe identities, and inspect live quota balances.
         </div>
       )}

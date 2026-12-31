@@ -18,6 +18,7 @@ import {
   fetchLiveWeather,
   loadCachedWeather,
   loadSavedWeatherUnit,
+  resolveActiveLocation,
   saveWeatherUnit,
   type WeatherIconKind,
   type WeatherSnapshot,
@@ -90,16 +91,36 @@ export function AnalogClockFace({
 }: AnalogClockFaceProps) {
   const formatted = useMemo(() => formatIosClock(date, '24h'), [date]);
 
-  const [weather, setWeather] = useState<WeatherSnapshot>(
-    () => loadCachedWeather() || DEFAULT_FALLBACK_WEATHER,
-  );
+  const [weather, setWeather] = useState<WeatherSnapshot>(() => {
+    const activeLoc = resolveActiveLocation();
+    return (
+      loadCachedWeather(activeLoc.city) || {
+        ...DEFAULT_FALLBACK_WEATHER,
+        city: activeLoc.city,
+        condition: 'Loading…',
+      }
+    );
+  });
   const [unit, setUnit] = useState<WeatherUnit>(() => loadSavedWeatherUnit());
   const weatherPointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     const updateWeather = () => {
-      void fetchLiveWeather().then((live) => {
+      const activeLoc = resolveActiveLocation();
+      const matchedCache = loadCachedWeather(activeLoc.city);
+      if (isMounted) {
+        setWeather((prev) => {
+          if (matchedCache) return matchedCache;
+          if (prev.city.toLowerCase() === activeLoc.city.toLowerCase()) return prev;
+          return {
+            ...DEFAULT_FALLBACK_WEATHER,
+            city: activeLoc.city,
+            condition: 'Updating…',
+          };
+        });
+      }
+      void fetchLiveWeather(activeLoc).then((live) => {
         if (isMounted) setWeather(live);
       });
     };

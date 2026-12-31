@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
+import { createSettingsControlPlane, dispatchSettingsRequest, isSameOriginRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
@@ -67,6 +67,8 @@ import {
   dispatchTerraRequest,
   type TerraRouteRuntime,
 } from './server/elements/terra/routes.ts';
+import { dispatchAgoraApprovalRequest } from './server/elements/agora/destructiveApprovals.ts';
+import { createRemoteControlStore } from './tools/atax-mcp/remote-control-store.mjs';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -621,6 +623,284 @@ app.get('/api/substrate/remote-compute-environments', (_req, res) => {
   );
 });
 
+app.use('/api/agora/approvals', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({
+      ok: false,
+      configured: false,
+      pendingCount: 0,
+      approvals: [],
+      error: 'Supabase ledger is not configured for Agora approvals.',
+    });
+    return;
+  }
+  const request = toWebRequest(req);
+  const controller = createSettingsControlPlane(process.env);
+  try {
+    const result = await dispatchAgoraApprovalRequest(request, {
+      env: process.env as Record<string, string | undefined>,
+      authenticate: async (r: Request) => {
+        const ok = await controller.authenticated(r);
+        return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+      },
+    });
+    if (!result) {
+      res.status(404).json({ ok: false, error: 'Agora approvals route not found.' });
+      return;
+    }
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Agora approvals.',
+    });
+  }
+});
+
+const requireOperatorMutation = async (
+  req: express.Request,
+  res: express.Response,
+): Promise<boolean> => {
+  const request = toWebRequest(req);
+  if (!isSameOriginRequest(request)) {
+    res.status(403).json({ ok: false, error: 'Cross-origin mutation rejected.' });
+    return false;
+  }
+  const controller = createSettingsControlPlane(process.env);
+  const ok = await controller.authenticated(request);
+  if (!ok) {
+    res.status(401).json({ ok: false, error: 'Operator authentication required.' });
+    return false;
+  }
+  return true;
+};
+
+app.get('/api/substrate/remote-chat-groups', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({
+      ok: false,
+      configured: false,
+      groups: [],
+      error: 'Supabase ledger is not configured for Agora chat groups.',
+    });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 100)));
+    const memberWorkerId =
+      typeof req.query.memberWorkerId === 'string' ? req.query.memberWorkerId.trim() || null : null;
+    const groups = await store.listChatGroups({ memberWorkerId, limit });
+    res.json({ ok: true, configured: true, groups });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 502;
+    res.status(status).json({
+      ok: false,
+      groups: [],
+      error: err instanceof Error ? err.message : 'Unable to list chat groups.',
+    });
+  }
+});
+
+app.post('/api/substrate/remote-chat-groups', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const group = await store.createChatGroup({
+      name: body.name,
+      description: body.description,
+      topic: body.topic,
+      memberWorkerIds: Array.isArray(body.memberWorkerIds) ? body.memberWorkerIds : [],
+      createdBy: 'owner',
+      metadata: typeof body.metadata === 'object' && body.metadata !== null ? body.metadata : {},
+    });
+    res.status(201).json({ ok: true, group });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to create chat group.' });
+  }
+});
+
+app.patch('/api/substrate/remote-chat-groups/:groupId', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const group = await store.updateChatGroup(String(req.params.groupId || ''), body);
+    res.json({ ok: true, group });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to update chat group.' });
+  }
+});
+
+app.delete('/api/substrate/remote-chat-groups/:groupId', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const result = await store.deleteChatGroup(String(req.params.groupId || ''));
+    res.json(result);
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to delete chat group.' });
+  }
+});
+
+app.get('/api/substrate/remote-worker-messages/mentions', async (_req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({
+      ok: false,
+      configured: false,
+      models: [],
+      entities: [],
+      error: 'Supabase ledger is not configured for Agora mentions.',
+    });
+    return;
+  }
+  try {
+    const [modelsPayload, workers] = await Promise.all([
+      substrateService.getIntelligenceRouterModels().catch(() => ({ models: [] })),
+      substrateService.getLocalComputeEnvironments().catch(() => ({ workers: [] })),
+    ]);
+    const workerList = Array.isArray((workers as { workers?: unknown[] })?.workers)
+      ? (workers as { workers: Array<Record<string, unknown>> }).workers
+      : [];
+    const modelsList = Array.isArray(modelsPayload)
+      ? modelsPayload
+      : Array.isArray((modelsPayload as { models?: unknown[] })?.models)
+        ? (modelsPayload as { models: unknown[] }).models
+        : [];
+    res.json({
+      ok: true,
+      configured: true,
+      models: modelsList,
+      entities: workerList.map((w) => ({
+        id: String(w.worker_id || w.hostname || ''),
+        label: String(w.display_name || w.hostname || w.worker_id || ''),
+        kind: 'worker',
+      })),
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, models: [], entities: [], error: err instanceof Error ? err.message : 'Unable to load mentions.' });
+  }
+});
+
+app.get('/api/substrate/remote-worker-messages', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({
+      ok: false,
+      configured: false,
+      messages: [],
+      error: 'Supabase ledger is not configured for Agora messages.',
+    });
+    return;
+  }
+  const channelId = String(req.query.groupId || req.query.workerId || '').trim();
+  if (!channelId) {
+    res.status(400).json({ ok: false, messages: [], error: 'groupId or workerId query parameter is required.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 100)));
+    const since = typeof req.query.since === 'string' ? req.query.since : null;
+    const messages = await store.listMessages(channelId, { limit, since });
+    res.json({ ok: true, configured: true, messages });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 502;
+    res.status(status).json({ ok: false, messages: [], error: err instanceof Error ? err.message : 'Unable to load messages.' });
+  }
+});
+
+app.post('/api/substrate/remote-worker-messages', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  const body = (req.body || {}) as Record<string, unknown>;
+  const channelId = String(body.groupId || body.workerId || '').trim();
+  if (!channelId) {
+    res.status(400).json({ ok: false, error: 'groupId or workerId is required.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const message = await store.postMessage(channelId, {
+      senderType: 'owner',
+      senderLabel: String(body.senderLabel || 'Owner').slice(0, 120),
+      body: String(body.body || ''),
+      contentFormat: typeof body.contentFormat === 'string' ? body.contentFormat : undefined,
+      metadata: typeof body.metadata === 'object' && body.metadata !== null ? body.metadata : {},
+    });
+    res.status(201).json({ ok: true, message });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to post message.' });
+  }
+});
+
+app.post('/api/substrate/remote-worker-messages/poll-vote', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const channelId = String(body.groupId || body.workerId || '').trim();
+    const messageId = String(body.messageId || '').trim();
+    const result = await store.voteOnMessagePoll(channelId, messageId, body);
+    res.json({ ok: true, result });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to submit vote.' });
+  }
+});
+
+app.post('/api/substrate/remote-worker-messages/questionnaire-submit', async (req, res) => {
+  if (!(await requireOperatorMutation(req, res))) return;
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ ok: false, configured: false, error: 'Supabase ledger is not configured.' });
+    return;
+  }
+  try {
+    const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const channelId = String(body.groupId || body.workerId || '').trim();
+    const messageId = String(body.messageId || '').trim();
+    const result = await store.submitMessageQuestionnaire(channelId, messageId, body);
+    res.json({ ok: true, result });
+  } catch (err) {
+    const status = (err as { status?: number })?.status || 400;
+    res.status(status).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to submit questionnaire.' });
+  }
+});
+
 app.get('/api/substrate/agents', (_req, res) => {
   void handleSubstrate(
     res,
@@ -1135,8 +1415,16 @@ app.post('/api/substrate/visual-state', async (req, res) => {
     const beforeState = getBrainState();
     const updated = setBrainState(req.body);
     await syncWorkflowRecordsDiffToSupabase(typedEnv, beforeState, updated);
-    await persistBrainStateToSupabase(typedEnv);
-    res.json(updated);
+    const persistResult = await persistBrainStateToSupabase(typedEnv);
+    const conn = inspectSupabaseConnection(typedEnv);
+    res.json({
+      ...updated,
+      _persistence: {
+        supabaseConfigured: conn.configured,
+        supabasePersisted: persistResult.persisted,
+        ...(persistResult.error ? { warning: persistResult.error } : {}),
+      },
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Brain state update' });
   }

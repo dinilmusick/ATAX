@@ -1,38 +1,39 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-28T11:25:48.650Z",
+  "updatedAt": "2026-12-31T14:13:47.699Z",
   "stickyNotes": [
     {
-      "id": "sticky-1798457148015-9cekk",
-      "scopeKey": "master:screensaver",
-      "noteType": "context",
+      "x": 1070,
+      "y": 159,
+      "id": "sticky-1798725098722-vteow",
       "name": "Context 1",
       "text": "# Focus\nPin ideas, handoffs, or reminders right on the sky.\nDouble-click anywhere to drop a note.",
       "color": "rgba(255, 255, 255, 0.05)",
-      "x": 1130,
-      "y": 153,
       "width": 236,
       "height": 138,
-      "sourceNoteId": null,
       "isProxy": false,
-      "readOnly": false
+      "noteType": "context",
+      "readOnly": false,
+      "scopeKey": "master:screensaver",
+      "sourceNoteId": null
     },
     {
-      "id": "sticky-1798457148015-21lon",
-      "scopeKey": "master:screensaver",
-      "noteType": "context",
+      "x": 69,
+      "y": 178,
+      "id": "sticky-1798725098722-wdwkk",
       "name": "Context 2",
       "text": "# Quick Rules\n1. Keep top priorities visible\n2. Review unread Agora pings",
       "color": "rgba(255, 255, 255, 0.10)",
-      "x": 72,
-      "y": 171,
       "width": 232,
       "height": 136,
-      "sourceNoteId": null,
       "isProxy": false,
-      "readOnly": false
+      "noteType": "context",
+      "readOnly": false,
+      "scopeKey": "master:screensaver",
+      "sourceNoteId": null
     }
   ],
+  "customAccountGroups": [],
   "groupBoxes": [],
   "branchingNodes": [],
   "customDomainNodes": [],
@@ -77,33 +78,33 @@
   },
   "nodeIcons": {
     "byType": {
-      "vision": "vision-beacon",
       "goal": "goal-flag",
       "task": "agent-bot",
-      "agent_task": "agent-bot",
-      "human_task": "human-engineer",
       "system": "system-core",
-      "subsystem": "gear-engine",
-      "capability": "magic-orb",
-      "capability_aspect": "gear-engine",
-      "sub_workflow": "starship-craft",
-      "object_variable": "star-coin",
-      "field_break": "gear-engine",
+      "vision": "vision-beacon",
+      "fan_out": "starship-craft",
       "eval_node": "eval-shield",
-      "attached_capability": "magic-orb",
+      "subsystem": "gear-engine",
+      "agent_task": "agent-bot",
+      "capability": "magic-orb",
+      "human_task": "human-engineer",
+      "bound_agent": "agent-bot",
+      "field_break": "gear-engine",
       "script_node": "flame-forge",
+      "sub_workflow": "starship-craft",
+      "unbound_agent": "explorer-bot",
       "task_checklist": "goal-flag",
+      "capability_tile": "magic-orb",
+      "object_variable": "star-coin",
+      "worksocket_task": "explorer-bot",
+      "capability_aspect": "gear-engine",
+      "worksocket_worker": "cyber-crawler",
+      "attached_capability": "magic-orb",
       "multi_in_single_out": "cyber-crawler",
       "single_in_multi_out": "wing-drone",
-      "fan_out": "starship-craft",
-      "worksocket_task": "explorer-bot",
       "worksocket_agent_task": "agent-bot",
-      "worksocket_human_task": "human-engineer",
       "worksocket_coord_task": "wing-drone",
-      "worksocket_worker": "cyber-crawler",
-      "capability_tile": "magic-orb",
-      "unbound_agent": "explorer-bot",
-      "bound_agent": "agent-bot"
+      "worksocket_human_task": "human-engineer"
     },
     "byNodeId": {}
   },
@@ -1108,8 +1109,37 @@
       "createdAt": "2026-12-27T06:01:50.493Z",
       "isDefault": false,
       "updatedAt": "2026-12-27T06:01:50.493Z",
+      "lastUsedAt": "2026-12-31T07:02:26.527Z",
       "description": "Complete the Linux ATAX Remote full-application transformation in dinilsdesktopapps/atax-remote-linux branch feat/remote-shared-atax-core-foundation-20261227 PR #17, coordinating with dinilmusick/ATAX PR #2089.",
-      "autoMountMode": "auto"
+      "usageHistory": [
+        {
+          "mode": "query",
+          "usedAt": "2026-12-31T07:02:26.527Z",
+          "purpose": "query:Existing Linux ATAX Remote machine inventory, how to run remote shell commands on the connected DebianHunter machine, cu",
+          "actionId": null,
+          "cacheHit": false,
+          "semanticTags": [
+            "atax",
+            "ci-cd",
+            "remote",
+            "machine",
+            "capabilities",
+            "commands",
+            "connected",
+            "constraints",
+            "debianhunter",
+            "display",
+            "how",
+            "identifiers",
+            "existing",
+            "linux",
+            "inventory",
+            "to"
+          ]
+        }
+      ],
+      "autoMountMode": "auto",
+      "lastUsedPurpose": "query:Existing Linux ATAX Remote machine inventory, how to run remote shell commands on the connected DebianHunter machine, cu"
     },
     {
       "id": "working-kv6r8bdz",
@@ -1134,7 +1164,7 @@
       "scopeKey": "visions:working:working-kv6r8bdz",
       "viewport": {
         "radius": 1,
-        "focusId": "custom-vision-1798400634438-13c4q",
+        "focusId": "custom-vision-1798612155179-6mn0n",
         "history": [
           {
             "title": "Repositories & Blood Toolchain Bootstrap",
@@ -1143,19 +1173,204 @@
             "visitedAt": "2026-12-27T19:43:54.438Z",
             "focusBrainId": "working-kv6r8bdz",
             "focusScopeKey": "visions:working:working-kv6r8bdz"
+          },
+          {
+            "title": "Phase 1-2: Authoritative Kernel Constraints & KrnlBLOOD Enforcement (PR #2)",
+            "focusId": "custom-vision-1798612155179-oswp0",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-30T06:29:15.179Z",
+            "focusBrainId": "working-kv6r8bdz",
+            "focusScopeKey": "visions:working:working-kv6r8bdz"
+          },
+          {
+            "title": "Phase 4 & 5B: Complete Mycelium Alpha & Omega in KloksBLOOD (PR #6)",
+            "focusId": "custom-vision-1798612155179-s6aqx",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-30T10:00:37.468Z",
+            "focusBrainId": "working-kv6r8bdz",
+            "focusScopeKey": "visions:working:working-kv6r8bdz"
+          },
+          {
+            "title": "Phase 7: Ferna Mycelium Integration & Compliance (KloksBLOOD PR #5)",
+            "focusId": "custom-vision-1798612155179-6mn0n",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-30T15:16:59.789Z",
+            "focusBrainId": "working-kv6r8bdz",
+            "focusScopeKey": "visions:working:working-kv6r8bdz"
           }
         ],
         "focusKind": "vision",
-        "updatedAt": "2026-12-27T19:43:54.438Z",
+        "updatedAt": "2026-12-30T15:16:59.789Z",
         "focusBrainId": "working-kv6r8bdz",
-        "historyIndex": 0,
+        "historyIndex": 3,
         "maxNeighbors": 6,
         "focusScopeKey": "visions:working:working-kv6r8bdz"
       },
       "createdAt": "2026-12-27T19:41:51.143Z",
       "isDefault": false,
-      "updatedAt": "2026-12-27T19:41:51.143Z",
+      "updatedAt": "2026-12-30T15:16:59.789Z",
+      "lastUsedAt": "2026-12-31T05:02:25.688Z",
       "description": "Build, test, and back up the Blood programming language (.blood) variant of all six Skipo libraries (GutBLOOD, KrnlBLOOD, FrnlBLOOD, KloksBLOOD, FloksBLOOD, SkipoBLOOD) as public repositories under dinilmusick, then mirror to GitLab and back up to Hydrive/Backblaze B2 bucket.",
+      "usageHistory": [
+        {
+          "mode": "query",
+          "usedAt": "2026-12-31T05:02:25.688Z",
+          "purpose": "query:Find prior decisions and current status about consolidating Terra, Agora, Workspaces, Neura and other ATAX or Kloks modu",
+          "actionId": null,
+          "cacheHit": false,
+          "semanticTags": [
+            "atax",
+            "modules",
+            "agora",
+            "are",
+            "atax-only",
+            "completed",
+            "consolidating",
+            "decisions",
+            "deferred",
+            "include",
+            "kloks",
+            "prior",
+            "current",
+            "terra",
+            "workspaces",
+            "neura"
+          ]
+        },
+        {
+          "mode": "query",
+          "usedAt": "2026-12-30T18:34:23.630Z",
+          "purpose": "query:Repositories and GitHub projects worked on during December 30, 2026, including PRs created or modified, repo names, bran",
+          "actionId": null,
+          "cacheHit": false,
+          "semanticTags": [
+            "github",
+            "github-vcs",
+            "backup",
+            "branches",
+            "created",
+            "december",
+            "hydra",
+            "hydrive",
+            "including",
+            "modified",
+            "names",
+            "projects",
+            "repositories",
+            "worked",
+            "on",
+            "during"
+          ]
+        },
+        {
+          "mode": "action",
+          "usedAt": "2026-12-30T18:34:18.525Z",
+          "purpose": "action:atax_working_brain_load",
+          "actionId": "1b3a5737-5f39-46e8-814d-5896cb16265d",
+          "cacheHit": false,
+          "semanticTags": [
+            "brain",
+            "focal_viewport",
+            "load",
+            "working-kv6r8bdz",
+            "cloud_infra",
+            "memory_knowledge"
+          ]
+        }
+      ],
+      "autoMountMode": "auto",
+      "lastUsedPurpose": "query:Find prior decisions and current status about consolidating Terra, Agora, Workspaces, Neura and other ATAX or Kloks modu"
+    },
+    {
+      "id": "working-ipw9ev1q",
+      "kind": "working",
+      "name": "ATAX 4 Architecture & Repository Foundations",
+      "tags": [
+        "atax4",
+        "architecture",
+        "blood",
+        "react",
+        "cloudflare",
+        "vercel",
+        "remote",
+        "github",
+        "hydra"
+      ],
+      "color": "#38BDF8",
+      "masks": [],
+      "mounts": [],
+      "scopeKey": "visions:working:working-ipw9ev1q",
+      "viewport": {
+        "radius": 1,
+        "focusId": "custom-vision-1798534119277-szcfz",
+        "history": [
+          {
+            "title": "ATAX GitHub Repository Rename Capability",
+            "focusId": "custom-vision-1798534119277-szcfz",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-29T08:48:39.277Z",
+            "focusBrainId": "working-ipw9ev1q",
+            "focusScopeKey": "visions:working:working-ipw9ev1q"
+          },
+          {
+            "title": "Design & Scope: ATAX GitHub Repository Rename Capability",
+            "focusId": "custom-goal-1798534127164-5mg3v",
+            "focusKind": "goal",
+            "visitedAt": "2026-12-29T09:27:36.699Z",
+            "focusBrainId": "working-ipw9ev1q",
+            "focusScopeKey": "visions:vision:custom-vision-1798534119277-szcfz"
+          },
+          {
+            "title": "ATAX GitHub Repository Rename Capability",
+            "focusId": "custom-vision-1798534119277-szcfz",
+            "focusKind": "vision",
+            "visitedAt": "2026-12-29T10:52:35.473Z",
+            "focusBrainId": "working-ipw9ev1q",
+            "focusScopeKey": "visions:working:working-ipw9ev1q"
+          }
+        ],
+        "focusKind": "vision",
+        "updatedAt": "2026-12-29T10:52:35.473Z",
+        "focusBrainId": "working-ipw9ev1q",
+        "historyIndex": 2,
+        "maxNeighbors": 6,
+        "focusScopeKey": "visions:working:working-ipw9ev1q"
+      },
+      "createdAt": "2026-12-29T08:38:26.222Z",
+      "isDefault": false,
+      "updatedAt": "2026-12-29T10:52:35.473Z",
+      "description": "Establish ATAX 4 as independent Blood backend core, TypeScript/React UI core, deployment variants for Cloudflare/Vercel and other targets, plus platform-specific ATAX Remote applications in their existing desktop and mobile GitHub accounts. Audit current remote apps, preserve existing functionality, define API/release contracts, and establish GitHub/GitLab/Hydra backup foundations.",
+      "autoMountMode": "auto"
+    },
+    {
+      "id": "working-f15184c",
+      "kind": "working",
+      "name": "KloksBLOOD Techne Consolidation",
+      "tags": [
+        "KloksBLOOD",
+        "Techne",
+        "workflow-engine",
+        "repository-integration"
+      ],
+      "color": "#38BDF8",
+      "masks": [],
+      "mounts": [],
+      "scopeKey": "visions:working:working-f15184c",
+      "viewport": {
+        "radius": 1,
+        "focusId": null,
+        "history": [],
+        "focusKind": null,
+        "updatedAt": null,
+        "focusBrainId": null,
+        "historyIndex": -1,
+        "maxNeighbors": 6,
+        "focusScopeKey": null
+      },
+      "createdAt": "2026-12-30T11:31:27.708Z",
+      "isDefault": false,
+      "updatedAt": "2026-12-30T11:31:27.708Z",
+      "description": "Consolidate ATAX Techne workflow service into KloksBLOOD, establish PR foundation and handoff implementation scope. Preserve current KloksBLOOD architecture and integrate the mature Techne workflow engine without adding Aiko agent capabilities.",
       "autoMountMode": "auto"
     }
   ],
@@ -1242,6 +1457,12 @@
     "sticky-1798034404564-uj9y8": 334753,
     "sticky-1798046682661-v94i2": 557016,
     "sticky-1798053377881-88b3m": 611646,
+    "custom-goal-1798534127164-5mg3v": 721475,
+    "custom-goal-1798534127164-r9pwe": 533902,
+    "custom-goal-1798534136430-hbjjn": 897122,
+    "custom-goal-1798534136430-vdkwd": 315806,
+    "custom-goal-1798534149269-ghc1j": 467989,
+    "custom-goal-1798534149269-q2l1u": 202184,
     "custom-vision-1798015384810-qx1en": 261584,
     "custom-vision-1798015384810-tn60t": 372292,
     "custom-vision-1798015384810-ving1": 783262,
@@ -1251,7 +1472,18 @@
     "custom-vision-1798400634438-13c4q": 695198,
     "custom-vision-1798400634438-g6fkn": 629531,
     "custom-vision-1798400634438-rlsbd": 619279,
-    "custom-vision-1798400634438-tcv4q": 82076
+    "custom-vision-1798400634438-tcv4q": 82076,
+    "custom-vision-1798534119277-da847": 744830,
+    "custom-vision-1798534119277-ruw2p": 756860,
+    "custom-vision-1798534119277-szcfz": 753658,
+    "custom-vision-1798612155179-3sfni": 777892,
+    "custom-vision-1798612155179-6mn0n": 43555,
+    "custom-vision-1798612155179-816rd": 16503,
+    "custom-vision-1798612155179-d9ed8": 68749,
+    "custom-vision-1798612155179-ikylc": 138066,
+    "custom-vision-1798612155179-oswp0": 454750,
+    "custom-vision-1798612155179-qydyc": 425996,
+    "custom-vision-1798612155179-s6aqx": 817793
   },
   "ataxGitHubAccount": {
     "alias": "THESHROOMROOM",

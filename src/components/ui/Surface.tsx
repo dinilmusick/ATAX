@@ -52,7 +52,7 @@ export const TextInput = React.forwardRef<
     <input
       ref={ref}
       className={cn(
-        'bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] placeholder-[var(--atax-theme-text-muted)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
+        'w-full min-w-0 max-w-full box-border bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] placeholder-[var(--atax-theme-text-muted)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
         className
       )}
       {...props}
@@ -68,7 +68,7 @@ export const SelectInput = React.forwardRef<
     <select
       ref={ref}
       className={cn(
-        'bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
+        'w-full min-w-0 max-w-full box-border bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
         className
       )}
       {...props}
@@ -86,7 +86,7 @@ export const TextAreaInput = React.forwardRef<
     <textarea
       ref={ref}
       className={cn(
-        'bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] placeholder-[var(--atax-theme-text-muted)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
+        'w-full min-w-0 max-w-full box-border bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] placeholder-[var(--atax-theme-text-muted)] px-3 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60',
         className
       )}
       {...props}
