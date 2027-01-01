@@ -17,7 +17,7 @@ import {
   type TerraShardCategory,
   type TerraShardRecord,
 } from '../../../shared/elements/terra/contract.mjs';
-import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
+import { createD1Fetch } from '../../d1-ledger.ts';
 import { createSubstrateService } from '../../supabaseSubstrate.ts';
 import { createVaultService } from '../../supabaseVault.ts';
 
