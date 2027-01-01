@@ -1,4 +1,5 @@
 import {
+import { createD1Fetch } from '../../tools/atax-mcp/d1-ledger.mjs';
   FERNA_FMRL_POLICY,
   FERNA_PROVIDER_CATALOG,
   FERNA_SHARD_CATEGORIES,
@@ -164,13 +165,13 @@ export class SupabaseFernaRepository implements FernaRepository {
   private url: string;
   private serviceKey: string;
 
-  constructor(url: string, serviceKey: string) {
+  constructor(url: string, serviceKey: string, private readonly fetchImpl: typeof fetch = fetch) {
     this.url = url.replace(/\/+$/, '');
     this.serviceKey = serviceKey;
   }
 
   private async rest<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(`${this.url}/rest/v1/${path}`, {
+    const res = await this.fetchImpl(`${this.url}/rest/v1/${path}`, {
       ...init,
       headers: {
         apikey: this.serviceKey,
@@ -973,8 +974,10 @@ export function createFernaServiceFromEnv(env: Record<string, string | undefined
     env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
   ).trim();
   const repo: FernaRepository =
-    supabaseUrl && serviceKey
-      ? new SupabaseFernaRepository(supabaseUrl, serviceKey)
-      : new InMemoryFernaRepository();
+    env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function'
+      ? new SupabaseFernaRepository('https://d1.internal', 'd1-internal', createD1Fetch(env.ATAX_DB, env as Record<string, any>))
+      : supabaseUrl && serviceKey
+        ? new SupabaseFernaRepository(supabaseUrl, serviceKey)
+        : new InMemoryFernaRepository();
   return new FernaService({ repo, env });
 }
