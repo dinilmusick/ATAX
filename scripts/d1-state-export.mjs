@@ -152,7 +152,6 @@ const TABLES = [
   'public.browser_sessions',
   'public.browser_interventions',
   'public.browser_session_events',
-  'public.atax_remote_worker_jobs',
   'public.domain_tags',
   'public.entity_domain_tags',
   'public.entity_domain_coordinates',
