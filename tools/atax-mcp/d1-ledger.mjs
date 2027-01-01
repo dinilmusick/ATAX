@@ -265,9 +265,29 @@ export function createD1Fetch(database, env = {}) {
       const f = parseFilter(key, raw);
       if (f) filters.push(f);
     }
+    const sqlParams = [table];
+    const where = ['table_name = ?'];
+    const indexedFields = new Map([
+      ['id', 'field_id'],
+      ['workflow_id', 'field_workflow_id'],
+      ['run_id', 'field_run_id'],
+      ['node_id', 'field_node_id'],
+      ['session_id', 'field_session_id'],
+      ['cache_key', 'field_cache_key'],
+      ['provider', 'field_provider'],
+      ['alias', 'field_alias'],
+      ['slug', 'field_slug'],
+      ['status', 'field_status'],
+    ]);
+    for (const filter of filters) {
+      if (filter.op === 'eq' && indexedFields.has(filter.field)) {
+        where.push(indexedFields.get(filter.field) + ' = ?');
+        sqlParams.push(decodeURIComponent(filter.value));
+      }
+    }
     const results = await all(
-      'SELECT row_json FROM atax_state_records WHERE table_name = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?',
-      [table, MAX_QUERY_ROWS, 0],
+      'SELECT row_json FROM atax_state_records WHERE ' + where.join(' AND ') + ' ORDER BY updated_at DESC LIMIT ? OFFSET ?',
+      [...sqlParams, MAX_QUERY_ROWS, 0],
     );
     let rows = results.results.map((r) => parseJson(r.row_json, {})).filter((row) => matches(row, filters));
     const order = query.get('order');
@@ -297,10 +317,22 @@ export function createD1Fetch(database, env = {}) {
       }, 413);
     }
     const recordKey = stableRecordKey(row, keys);
+    const fieldValues = [
+      row?.id ?? null,
+      row?.workflow_id ?? row?.workflowId ?? null,
+      row?.run_id ?? row?.runId ?? null,
+      row?.node_id ?? row?.nodeId ?? null,
+      row?.session_id ?? row?.sessionId ?? null,
+      row?.cache_key ?? row?.cacheKey ?? null,
+      row?.provider ?? null,
+      row?.alias ?? null,
+      row?.slug ?? null,
+      row?.status ?? null,
+    ].map((value) => value === null || value === undefined ? null : String(value));
     await run(
-      'INSERT INTO atax_state_records(table_name,record_key,owner_subject,row_json,updated_at,expires_at) VALUES(?,?,?,?,?,?) ' +
-      'ON CONFLICT(table_name,record_key) DO UPDATE SET owner_subject=excluded.owner_subject,row_json=excluded.row_json,updated_at=excluded.updated_at,expires_at=excluded.expires_at',
-      [table, recordKey, ownerOf(row), payload, timestampOf(row), expiresOf(row)],
+      'INSERT INTO atax_state_records(table_name,record_key,owner_subject,field_id,field_workflow_id,field_run_id,field_node_id,field_session_id,field_cache_key,field_provider,field_alias,field_slug,field_status,row_json,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ' +
+      'ON CONFLICT(table_name,record_key) DO UPDATE SET owner_subject=excluded.owner_subject,field_id=excluded.field_id,field_workflow_id=excluded.field_workflow_id,field_run_id=excluded.field_run_id,field_node_id=excluded.field_node_id,field_session_id=excluded.field_session_id,field_cache_key=excluded.field_cache_key,field_provider=excluded.field_provider,field_alias=excluded.field_alias,field_slug=excluded.field_slug,field_status=excluded.field_status,row_json=excluded.row_json,updated_at=excluded.updated_at,expires_at=excluded.expires_at',
+      [table, recordKey, ownerOf(row), ...fieldValues, payload, timestampOf(row), expiresOf(row)],
     );
     return row;
   }
