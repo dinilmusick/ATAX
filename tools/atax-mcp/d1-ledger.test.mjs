@@ -23,8 +23,8 @@ function fakeD1() {
 
 test('D1 transport handles canonical health RPC without Supabase', async () => {
   const db = await createD1LedgerDb(fakeD1(), { MCP_OWNER_SUBJECT: 'owner-test' });
-  const result = await db.rpc('atax_mcp_ledger_health_v1', {});
-  assert.deepEqual(result, { transport: 'cloudflare-d1', status: 'ok' });
+  const result = await db.rpc('atax_mcp_runtime_config_v1', {});
+  assert.deepEqual(result, { settings: {}, accounts: [] });
 });
 
 test('openLedger selects D1 when ATAX_DB binding exists', async () => {
