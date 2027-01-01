@@ -736,23 +736,55 @@ export function createD1Fetch(database, env = {}) {
       return { ok: true, reconciled: 0 };
     }
 
+    if (name === 'atax_inference_capacity_observe_v1') {
+      const row = {
+        ...(p.payload || {}),
+        worker_id: p.worker_id_in || p.payload?.worker_id || null,
+        provider: p.provider_in || p.payload?.provider || null,
+        updated_at: new Date().toISOString(),
+      };
+      await upsert('atax_inference_capacity', row, ['id', 'worker_id', 'provider']);
+      return row;
+    }
+
     if (name === 'atax_mcp_activity_log_v1') {
-      return { ok: true };
+      const row = {
+        ...(p.payload || {}),
+        owner_subject: p.owner_subject_in || p.payload?.owner_subject || null,
+        recorded_at: new Date().toISOString(),
+      };
+      await upsert('atax_activity_log', row, ['id']);
+      return row;
     }
 
     if (name === 'atax_mcp_atx_usage_v1') {
-      return { ok: true };
+      const row = {
+        ...(p.payload || {}),
+        owner_subject: p.owner_subject_in || p.payload?.owner_subject || null,
+        recorded_at: new Date().toISOString(),
+      };
+      await upsert('atax_usage_events', row, ['id']);
+      return row;
     }
 
     if (name === 'atax_mcp_metrics_record_v1') {
-      return { ok: true };
+      const row = {
+        ...(p.payload || {}),
+        owner_subject: p.owner_subject_in || p.payload?.owner_subject || null,
+        recorded_at: new Date().toISOString(),
+      };
+      await upsert('atax_metrics', row, ['id']);
+      return row;
     }
 
     if (name === 'atax_mcp_ledger_health_v1') {
       return { transport: 'cloudflare-d1', status: 'ok' };
     }
 
-    return { ok: true };
+    throw Object.assign(new Error(`D1 RPC not implemented: ${name}`), {
+      code: 'RPC_NOT_IMPLEMENTED',
+      status: 501,
+    });
   }
 
   async function handleRest(path, options = {}) {
