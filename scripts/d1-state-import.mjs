@@ -157,7 +157,7 @@ function rowsToSql(rows) {
   const sql =
     'INSERT INTO atax_state_records(' +
     'table_name,record_key,owner_subject,field_id,field_workflow_id,field_run_id,' +
-    'field_node_id,field_session_id,field_cache_key,field_provider,field_alias,' +
+    'field_node_id,field_session_id,field_session_hash,field_cache_key,field_provider,field_alias,' +
     'field_slug,field_status,row_json,updated_at,expires_at' +
     ') VALUES ' +
     valuesSql.join(',') +
