@@ -4,6 +4,16 @@ CREATE TABLE IF NOT EXISTS atax_state_records (
   table_name TEXT NOT NULL,
   record_key TEXT NOT NULL,
   owner_subject TEXT,
+  field_id TEXT,
+  field_workflow_id TEXT,
+  field_run_id TEXT,
+  field_node_id TEXT,
+  field_session_id TEXT,
+  field_cache_key TEXT,
+  field_provider TEXT,
+  field_alias TEXT,
+  field_slug TEXT,
+  field_status TEXT,
   row_json TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   expires_at TEXT,
@@ -15,6 +25,27 @@ CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_updated
 
 CREATE INDEX IF NOT EXISTS idx_atax_state_records_owner_updated
   ON atax_state_records(owner_subject, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_id
+  ON atax_state_records(table_name, field_id);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_workflow
+  ON atax_state_records(table_name, field_workflow_id);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_run
+  ON atax_state_records(table_name, field_run_id);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_session
+  ON atax_state_records(table_name, field_session_id);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_provider_alias
+  ON atax_state_records(table_name, field_provider, field_alias);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_slug
+  ON atax_state_records(table_name, field_slug);
+
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_status
+  ON atax_state_records(table_name, field_status);
 
 CREATE INDEX IF NOT EXISTS idx_atax_state_records_expires
   ON atax_state_records(expires_at);
