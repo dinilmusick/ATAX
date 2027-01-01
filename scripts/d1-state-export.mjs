@@ -22,6 +22,21 @@ const PAGE_SIZE = 500;
 const COMPACT_ROW_BYTES = 64 * 1024;
 const MAX_TABLES = 220;
 
+const ATAX_PRIVATE_TABLES = [
+  'provider_accounts',
+  'provider_credential_audit',
+  'instance_auth',
+  'instance_sessions',
+  'mcp_server_settings',
+  'mcp_preemptive_guidance',
+  'mcp_working_brain_sessions',
+  'account_groups',
+  'provider_service_connections',
+  'fmrl_pools',
+  'fmrl_runs',
+  'repo_backup_policies',
+];
+
 const EXCLUDED_TABLES = new Set([
   'vault.secrets',
   'atax_private.provider_credentials',
@@ -54,7 +69,10 @@ async function discoverTables() {
       const schema = name.includes('.') ? name.split('.')[0] : 'public';
       return schema === 'public' || schema === 'atax_private';
     });
-  return [...new Set(tables)].sort();
+  for (const table of ATAX_PRIVATE_TABLES) {
+    tables.push('atax_private.' + table);
+  }
+  return [...new Set(tables)].sort().slice(0, MAX_TABLES);
 }
 
 function env(name, fallback = '') {
@@ -102,14 +120,17 @@ async function supabaseGet(table, query = '') {
   const base = env('ATAX_SUPABASE_URL').replace(/\/+$/, '');
   const key = env('ATAX_SUPABASE_SECRET_KEY');
   if (!base || !key) throw new Error('ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY are required');
-  const url = base + '/rest/v1/' + table + '?select=*' + query;
-  const response = await fetch(url, {
-    headers: {
-      apikey: key,
-      Authorization: 'Bearer ' + key,
-      Accept: 'application/json',
-    },
-  });
+  const qualified = String(table);
+  const schema = qualified.includes('.') ? qualified.split('.')[0] : 'public';
+  const relation = qualified.includes('.') ? qualified.slice(qualified.indexOf('.') + 1) : qualified;
+  const url = base + '/rest/v1/' + encodeURIComponent(relation) + '?select=*' + query;
+  const headers = {
+    apikey: key,
+    Authorization: 'Bearer ' + key,
+    Accept: 'application/json',
+  };
+  if (schema !== 'public') headers['Accept-Profile'] = schema;
+  const response = await fetch(url, { headers });
   if (!response.ok) {
     throw new Error('Supabase export failed for ' + table + ' (HTTP ' + response.status + ')');
   }
