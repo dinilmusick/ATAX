@@ -1,5 +1,4 @@
 import {
-import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
   FERNA_FMRL_POLICY,
   FERNA_PROVIDER_CATALOG,
   FERNA_SHARD_CATEGORIES,
@@ -15,6 +14,7 @@ import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
   type FernaShardCategory,
   type FernaShardRecord,
 } from '../../../shared/elements/ferna/contract.mjs';
+import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
 import { createSubstrateService } from '../../supabaseSubstrate.ts';
 import { createVaultService } from '../../supabaseVault.ts';
 
