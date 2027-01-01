@@ -53,7 +53,7 @@ import {
   saveTaskAsCapabilityWorkflow,
   convertVisionToSystemInStore,
 } from '../tools/atax-mcp/brain-store.mjs';
-import { createD1Fetch } from '../tools/atax-mcp/d1-ledger.mjs';
+import { createD1Fetch } from './d1-ledger.ts';
 import {
   DOMAIN_ENTITY_TYPES,
   DOMAIN_SPACE_PROJECTION_VERSION,
