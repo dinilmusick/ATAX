@@ -53,6 +53,7 @@ import {
   saveTaskAsCapabilityWorkflow,
   convertVisionToSystemInStore,
 } from '../tools/atax-mcp/brain-store.mjs';
+import { createD1Fetch } from '../tools/atax-mcp/d1-ledger.mjs';
 import {
   DOMAIN_ENTITY_TYPES,
   DOMAIN_SPACE_PROJECTION_VERSION,
@@ -102,6 +103,42 @@ function asRecord(val: unknown): Record<string, unknown> {
 }
 
 function createRestClient(env: Record<string, string | undefined>, fetcher: typeof fetch) {
+  if (env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function') {
+    const d1Fetch = createD1Fetch(env.ATAX_DB, env as Record<string, any>);
+    const endpoint = 'https://d1.internal';
+    return {
+      async select(path: string): Promise<Array<Record<string, unknown>>> {
+        const response = await d1Fetch(endpoint + '/rest/v1/' + path, { method: 'GET' });
+        if (!response.ok) throw new Error('Cloudflare D1 query failed (HTTP ' + response.status + ')');
+        const data = await response.json();
+        return Array.isArray(data) ? data.map(asRecord) : [];
+      },
+      async rpc(name: string, body: Record<string, unknown>): Promise<unknown> {
+        const response = await d1Fetch(endpoint + '/rest/v1/rpc/' + encodeURIComponent(name), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error('Cloudflare D1 RPC ' + name + ' failed (HTTP ' + response.status + ')');
+        const text = await response.text();
+        return text.trim() ? JSON.parse(text) : null;
+      },
+      async upsert(table: string, rows: Array<Record<string, unknown>>, onConflict: string) {
+        const response = await d1Fetch(
+          endpoint + '/rest/v1/' + encodeURIComponent(table) + '?on_conflict=' + encodeURIComponent(onConflict),
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(rows),
+          },
+        );
+        if (!response.ok) throw new Error('Cloudflare D1 upsert failed (HTTP ' + response.status + ')');
+        const text = await response.text();
+        return text.trim() ? JSON.parse(text) : [];
+      },
+    };
+  }
+
   const conn = inspectSupabaseConnection({
     ATAX_SUPABASE_URL: env.ATAX_SUPABASE_URL || env.SUPABASE_URL,
     ATAX_SUPABASE_SECRET_KEY:
