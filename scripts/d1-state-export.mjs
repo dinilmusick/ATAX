@@ -46,16 +46,150 @@ async function discoverTables() {
   const openapi = await response.json();
   const paths = Object.keys(openapi?.paths || {});
   const tables = paths
-    .filter((p) => /^\\/[^/]+$/.test(p))
+    .filter((p) => /^\/[^/]+$/.test(p))
     .map((p) => p.slice(1))
     .filter((name) => name && !name.startsWith('rpc/') && !EXCLUDED_TABLES.has(name))
-    .filter((name) => /^([A-Za-z0-9_]+\\.)?[A-Za-z0-9_]+$/.test(name))
+    .filter((name) => /^([A-Za-z0-9_]+\.)?[A-Za-z0-9_]+$/.test(name))
     .filter((name) => {
       const schema = name.includes('.') ? name.split('.')[0] : 'public';
       return schema === 'public' || schema === 'atax_private';
     });
   return [...new Set(tables)].sort();
 }
+
+function env(name, fallback = '') {
+  return String(process.env[name] ?? fallback).trim();
+}
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function stableKey(row) {
+  for (const keys of [
+    ['id'],
+    ['request_id'],
+    ['session_id', 'owner_subject'],
+    ['owner_subject', 'provider', 'alias'],
+    ['workflow_id', 'run_id', 'node_id', 'phase'],
+    ['workflow_id', 'run_id'],
+    ['slug'],
+  ]) {
+    const values = keys.map((key) => row?.[key]);
+    if (values.every((value) => value !== undefined && value !== null && value !== '')) {
+      return values.map((value) => String(value)).join('|');
+    }
+  }
+  return sha256(JSON.stringify(row));
+}
+
+function indexFields(row) {
+  return {
+    field_id: row?.id == null ? null : String(row.id),
+    field_workflow_id: row?.workflow_id == null ? (row?.workflowId == null ? null : String(row.workflowId)) : String(row.workflow_id),
+    field_run_id: row?.run_id == null ? (row?.runId == null ? null : String(row.runId)) : String(row.run_id),
+    field_node_id: row?.node_id == null ? (row?.nodeId == null ? null : String(row.nodeId)) : String(row.node_id),
+    field_session_id: row?.session_id == null ? (row?.sessionId == null ? null : String(row.sessionId)) : String(row.session_id),
+    field_cache_key: row?.cache_key == null ? null : String(row.cache_key),
+    field_provider: row?.provider == null ? null : String(row.provider),
+    field_alias: row?.alias == null ? null : String(row.alias),
+    field_slug: row?.slug == null ? null : String(row.slug),
+    field_status: row?.status == null ? null : String(row.status),
+  };
+}
+
+async function supabaseGet(table, query = '') {
+  const base = env('ATAX_SUPABASE_URL').replace(/\/+$/, '');
+  const key = env('ATAX_SUPABASE_SECRET_KEY');
+  if (!base || !key) throw new Error('ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY are required');
+  const url = base + '/rest/v1/' + table + '?select=*' + query;
+  const response = await fetch(url, {
+    headers: {
+      apikey: key,
+      Authorization: 'Bearer ' + key,
+      Accept: 'application/json',
+    },
+  });
+  if (!response.ok) {
+    throw new Error('Supabase export failed for ' + table + ' (HTTP ' + response.status + ')');
+  }
+  const data = await response.json();
+  if (!Array.isArray(data)) throw new Error('Unexpected Supabase response for ' + table);
+  return data;
+}
+
+async function writeHydra(table, key, text) {
+  const hydraUrl = env('ATAX_HYDRA_URL').replace(/\/+$/, '');
+  if (!hydraUrl) {
+    throw new Error(
+      'Large record requires Hydra but ATAX_HYDRA_URL is not configured: ' + table + '/' + key,
+    );
+  }
+  const logicalPath = '_migrations/d1/' + table.replaceAll('.', '/') + '/' + encodeURIComponent(key) + '.json';
+  const body = {
+    logicalPath,
+    mimeType: 'application/json',
+    contentBase64: Buffer.from(text, 'utf8').toString('base64'),
+    metadata: {
+      source: 'supabase-d1-migration',
+      sourceTable: table,
+      sourceRecordKey: key,
+      ownerSubject: env('ATAX_OWNER_SUBJECT') || null,
+    },
+  };
+  const headers = {
+    'content-type': 'application/json',
+  };
+  const auth = env('ATAX_HYDRA_AUTHORIZATION');
+  if (auth) headers.authorization = auth;
+  const response = await fetch(hydraUrl + '/api/hydra/assets', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error('Hydra migration write failed for ' + table + '/' + key + ' (HTTP ' + response.status + ')');
+  }
+  const result = await response.json();
+  const ref = result?.asset?.assetId || result?.asset?.asset_id || result?.assetId || result?.hydra_ref;
+  if (!ref) throw new Error('Hydra write did not return a durable asset reference for ' + table + '/' + key);
+  return {
+    hydra_ref: String(ref),
+    hydra_size: Buffer.byteLength(text),
+    hydra_sha256: sha256(text),
+    hydra_media_type: 'application/json',
+  };
+}
+
+function compactRow(row, hydraRef) {
+  if (!hydraRef) return row;
+  const keep = {};
+  for (const key of [
+    'id',
+    'owner_subject',
+    'owner_user_id',
+    'provider',
+    'alias',
+    'provider_account_id',
+    'workflow_id',
+    'run_id',
+    'node_id',
+    'phase',
+    'session_id',
+    'cache_key',
+    'slug',
+    'status',
+    'enabled',
+    'created_at',
+    'updated_at',
+    'expires_at',
+    'started_at',
+    'completed_at',
+    'kind',
+    'type',
+    'category',
+  ]) {
+    if (row?.[key] !== undefined) keep[key] = row[key];
   }
   return { ...keep, ...hydraRef };
 }
@@ -129,7 +263,7 @@ async function main() {
   const report = {
     output,
     exportedAt: new Date().toISOString(),
-    tableCount: TABLES.length,
+    tableCount: tables.length,
     totalRows,
     counts,
   };
