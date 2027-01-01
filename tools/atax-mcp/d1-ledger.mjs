@@ -337,7 +337,7 @@ export function createD1Fetch(database, env = {}) {
       row?.status ?? null,
     ].map((value) => value === null || value === undefined ? null : String(value));
     await run(
-      'INSERT INTO atax_state_records(table_name,record_key,owner_subject,field_id,field_workflow_id,field_run_id,field_node_id,field_session_id,field_cache_key,field_provider,field_alias,field_slug,field_status,row_json,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ' +
+      'INSERT INTO atax_state_records(table_name,record_key,owner_subject,field_id,field_workflow_id,field_run_id,field_node_id,field_session_id,field_session_hash,field_cache_key,field_provider,field_alias,field_slug,field_status,row_json,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ' +
       'ON CONFLICT(table_name,record_key) DO UPDATE SET owner_subject=excluded.owner_subject,field_id=excluded.field_id,field_workflow_id=excluded.field_workflow_id,field_run_id=excluded.field_run_id,field_node_id=excluded.field_node_id,field_session_id=excluded.field_session_id,field_session_hash=excluded.field_session_hash,field_cache_key=excluded.field_cache_key,field_provider=excluded.field_provider,field_alias=excluded.field_alias,field_slug=excluded.field_slug,field_status=excluded.field_status,row_json=excluded.row_json,updated_at=excluded.updated_at,expires_at=excluded.expires_at',
       [table, recordKey, ownerOf(row), ...fieldValues, payload, timestampOf(row), expiresOf(row)],
     );
