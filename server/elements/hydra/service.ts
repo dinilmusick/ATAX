@@ -1411,7 +1411,7 @@ export class HydraService {
         ? new SupabaseHydraStore(
             'https://d1.internal',
             'd1-internal',
-            createD1Fetch(this.env.ATAX_DB, this.env as Record<string, any>),
+            createD1Fetch(this.env.ATAX_DB as any, this.env as Record<string, any>),
           )
         : supabaseUrl && serviceKey
           ? new SupabaseHydraStore(supabaseUrl, serviceKey)
