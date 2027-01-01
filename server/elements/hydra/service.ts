@@ -85,7 +85,7 @@ import {
   type RemoteVolumeClient,
 } from './adapters.ts';
 import { createLocalWorkerStore } from '../../../tools/atax-mcp/local-worker-store.mjs';
-import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
+import { createD1Fetch } from '../../d1-ledger.ts';
 import {
   HydraMultiLaneOnboardingEngine,
   InMemoryHydraMultiLaneStore,
