@@ -104,7 +104,7 @@ function asRecord(val: unknown): Record<string, unknown> {
 
 function createRestClient(env: Record<string, string | undefined>, fetcher: typeof fetch) {
   if (env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function') {
-    const d1Fetch = createD1Fetch(env.ATAX_DB, env as Record<string, any>);
+    const d1Fetch = createD1Fetch(env.ATAX_DB as any, env as Record<string, any>);
     const endpoint = 'https://d1.internal';
     return {
       async select(path: string): Promise<Array<Record<string, unknown>>> {
