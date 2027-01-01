@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS atax_state_records (
   field_run_id TEXT,
   field_node_id TEXT,
   field_session_id TEXT,
+  field_session_hash TEXT,
   field_cache_key TEXT,
   field_provider TEXT,
   field_alias TEXT,
@@ -37,6 +38,8 @@ CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_run
 
 CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_session
   ON atax_state_records(table_name, field_session_id);
+CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_session_hash
+  ON atax_state_records(table_name, field_session_hash);
 
 CREATE INDEX IF NOT EXISTS idx_atax_state_records_table_provider_alias
   ON atax_state_records(table_name, field_provider, field_alias);
