@@ -1,4 +1,5 @@
 import {
+import { createD1Fetch } from '../../tools/atax-mcp/d1-ledger.mjs';
   TERRA_BURROW_ACTIONS,
   TERRA_BURROW_LINK_MODES,
   TERRA_PROVIDER_CATALOG,
@@ -219,13 +220,13 @@ export class SupabaseTerraRepository implements TerraRepository {
   private url: string;
   private serviceKey: string;
 
-  constructor(url: string, serviceKey: string) {
+  constructor(url: string, serviceKey: string, private readonly fetchImpl: typeof fetch = fetch) {
     this.url = url.replace(/\/+$/, '');
     this.serviceKey = serviceKey;
   }
 
   private async rest<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(`${this.url}/rest/v1/${path}`, {
+    const res = await this.fetchImpl(`${this.url}/rest/v1/${path}`, {
       ...init,
       headers: {
         apikey: this.serviceKey,
@@ -976,8 +977,10 @@ export function createTerraServiceFromEnv(env: Record<string, string | undefined
     env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
   ).trim();
   const repo: TerraRepository =
-    supabaseUrl && serviceKey
-      ? new SupabaseTerraRepository(supabaseUrl, serviceKey)
-      : new InMemoryTerraRepository();
+    env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function'
+      ? new SupabaseTerraRepository('https://d1.internal', 'd1-internal', createD1Fetch(env.ATAX_DB, env as Record<string, any>))
+      : supabaseUrl && serviceKey
+        ? new SupabaseTerraRepository(supabaseUrl, serviceKey)
+        : new InMemoryTerraRepository();
   return new TerraService({ repo, env });
 }
