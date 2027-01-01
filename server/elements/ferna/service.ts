@@ -975,7 +975,7 @@ export function createFernaServiceFromEnv(env: Record<string, string | undefined
   ).trim();
   const repo: FernaRepository =
     env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function'
-      ? new SupabaseFernaRepository('https://d1.internal', 'd1-internal', createD1Fetch(env.ATAX_DB, env as Record<string, any>))
+      ? new SupabaseFernaRepository('https://d1.internal', 'd1-internal', createD1Fetch(env.ATAX_DB as any, env as Record<string, any>))
       : supabaseUrl && serviceKey
         ? new SupabaseFernaRepository(supabaseUrl, serviceKey)
         : new InMemoryFernaRepository();
