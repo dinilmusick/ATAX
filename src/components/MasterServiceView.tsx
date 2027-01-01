@@ -209,7 +209,7 @@ export function MasterServiceView({
           const h = (await healthRes.value.json().catch(() => ({}))) as {
             databaseTransport?: string;
           };
-          if (h.databaseTransport === 'supabase-data-api') {
+          if (h.databaseTransport === 'supabase-data-api' || h.databaseTransport === 'cloudflare-d1') {
             setLedgerConfigured(true);
           } else if (h.databaseTransport === 'unconfigured') {
             setLedgerConfigured(false);

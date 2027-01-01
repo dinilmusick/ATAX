@@ -988,6 +988,10 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
  * @param {typeof fetch} [fetcher=fetch]
  */
 export async function openLedger(bootstrapEnv, fetcher = fetch) {
+  if (bootstrapEnv && bootstrapEnv.ATAX_DB && typeof bootstrapEnv.ATAX_DB.prepare === 'function') {
+    const mod = await import('./d1-ledger.mjs');
+    return mod.createD1LedgerDb(bootstrapEnv.ATAX_DB, bootstrapEnv, false);
+  }
   const config = parseDataApiConfig(bootstrapEnv);
   return createLedgerDb(config, fetcher, CANONICAL_RPC_ALLOWLIST);
 }
@@ -999,6 +1003,10 @@ export async function openLedger(bootstrapEnv, fetcher = fetch) {
  * @param {typeof fetch} [fetcher=fetch]
  */
 export async function openControlPlaneLedger(bootstrapEnv, fetcher = fetch) {
+  if (bootstrapEnv && bootstrapEnv.ATAX_DB && typeof bootstrapEnv.ATAX_DB.prepare === 'function') {
+    const mod = await import('./d1-ledger.mjs');
+    return mod.createD1LedgerDb(bootstrapEnv.ATAX_DB, bootstrapEnv, true);
+  }
   const config = parseDataApiConfig(bootstrapEnv);
   return createLedgerDb(config, fetcher, CONTROL_PLANE_RPC_ALLOWLIST);
 }

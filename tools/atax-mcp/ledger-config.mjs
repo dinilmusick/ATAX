@@ -51,6 +51,9 @@ export function invalidateMcpRuntimeConfigCache() {
 }
 
 function runtimeConfigCacheKey(bootstrapEnv) {
+  if (bootstrapEnv?.ATAX_DB && typeof bootstrapEnv.ATAX_DB.prepare === 'function') {
+    return 'cloudflare-d1:atax-state';
+  }
   const url = String(bootstrapEnv?.ATAX_SUPABASE_URL || bootstrapEnv?.SUPABASE_URL || '').trim();
   const key = String(
     bootstrapEnv?.ATAX_SUPABASE_SECRET_KEY ||
@@ -59,7 +62,7 @@ function runtimeConfigCacheKey(bootstrapEnv) {
     ''
   ).trim();
   if (!url || !key) return null;
-  return `${url}|${key.slice(0, 8)}:${key.length}`;
+  return url + '|' + key.slice(0, 8) + ':' + key.length;
 }
 
 /** Use openLedger() by default, inject a fake for isolated tests only. */

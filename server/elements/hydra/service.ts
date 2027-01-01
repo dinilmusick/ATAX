@@ -85,6 +85,7 @@ import {
   type RemoteVolumeClient,
 } from './adapters.ts';
 import { createLocalWorkerStore } from '../../../tools/atax-mcp/local-worker-store.mjs';
+import { createD1Fetch } from '../../d1-ledger.ts';
 import {
   HydraMultiLaneOnboardingEngine,
   InMemoryHydraMultiLaneStore,
@@ -1406,9 +1407,15 @@ export class HydraService {
     } else {
       const supabaseUrl = (this.env.ATAX_SUPABASE_URL || this.env.SUPABASE_URL || '').trim();
       const serviceKey = (this.env.ATAX_SUPABASE_SECRET_KEY || this.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-      this.store = supabaseUrl && serviceKey
-        ? new SupabaseHydraStore(supabaseUrl, serviceKey)
-        : new InMemoryHydraStore();
+      this.store = this.env.ATAX_DB && typeof (this.env.ATAX_DB as any).prepare === 'function'
+        ? new SupabaseHydraStore(
+            'https://d1.internal',
+            'd1-internal',
+            createD1Fetch(this.env.ATAX_DB as any, this.env as Record<string, any>),
+          )
+        : supabaseUrl && serviceKey
+          ? new SupabaseHydraStore(supabaseUrl, serviceKey)
+          : new InMemoryHydraStore();
     }
 
     const isProduction =

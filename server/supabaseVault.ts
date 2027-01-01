@@ -204,8 +204,19 @@ export function sanitizeVaultMessage(
 }
 
 export function inspectSupabaseConnection(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, any> = process.env
 ): ConnectionInspection {
+  if (env?.ATAX_DB && typeof env.ATAX_DB.prepare === 'function') {
+    return {
+      configured: true,
+      reachable: undefined,
+      hostLabel: null,
+      error: null,
+      baseUrl: null,
+      apiKey: null,
+    };
+  }
+
   const urlRaw = typeof (env.ATAX_SUPABASE_URL || env.SUPABASE_URL) === 'string'
     ? String(env.ATAX_SUPABASE_URL || env.SUPABASE_URL).trim()
     : '';

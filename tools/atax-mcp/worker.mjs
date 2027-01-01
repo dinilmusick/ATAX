@@ -1390,7 +1390,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
   const jwksCache=new Map();
   async function dispatch(req,env={},ctx=null){
     const url=new URL(req.url);
-    if(url.pathname==='/health'&&req.method==='GET')return json({service:'atax-mcp',status:'ok',protocol:PROTOCOL,databaseTransport:'supabase-data-api'});
+    if(url.pathname==='/health'&&req.method==='GET')return json({service:'atax-mcp',status:'ok',protocol:PROTOCOL,databaseTransport:env.ATAX_DB&&typeof env.ATAX_DB.prepare==='function'?'cloudflare-d1':'supabase-data-api'});
     // Claude/Gemini connector discovery: HEAD /mcp -> 200 (server reachability probe)
     if(url.pathname==='/mcp'&&req.method==='HEAD')return new Response(null,{status:200,headers:{...safeHeaders,'allow':'POST, GET, HEAD, OPTIONS'}});
     if((url.pathname==='/.well-known/oauth-protected-resource'||url.pathname==='/.well-known/oauth-protected-resource/mcp')&&(req.method==='GET'||req.method==='HEAD')){

@@ -12,7 +12,10 @@
     "test": "node --import tsx --test worker-dashboard.test.ts browser/*.test.ts server/*.test.ts shared/core/*.test.mjs shared/neura/indra-contract.test.mjs tools/atax-mcp/*.test.mjs tools/atax-mcp/elements/hydra-gravity-routing.test.mjs",
     "test:settings": "node --import tsx --test server/settingsControlPlane.test.ts server/vaultAndAuth.test.ts",
     "test:shared-core": "node --test shared/core/shared-core-parity.test.mjs shared/neura/indra-contract.test.mjs tools/atax-mcp/shared-core-routes.test.mjs tools/atax-mcp/gravity-engine.test.mjs tools/atax-mcp/gravity-only-migration.test.mjs tools/atax-mcp/intelligence-routing.test.mjs tools/atax-mcp/indra-unified-intelligence.test.mjs",
-    "build:shared-core": "node scripts/build-shared-core-release.mjs"
+    "build:shared-core": "node scripts/build-shared-core-release.mjs",
+    "d1:export": "node scripts/d1-state-export.mjs",
+    "d1:import": "node scripts/d1-state-import.mjs",
+    "d1:migrate-secrets": "node scripts/d1-provider-secret-migrate.mjs"
   },
   "dependencies": {
     "@ultrst-armada/floks": "2.0.48",

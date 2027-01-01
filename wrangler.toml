@@ -14,8 +14,12 @@ run_worker_first = ["/api/*", "/internal/*", "/health", "/mcp", "/socket", "/.we
 [ai]
 binding = "AI"
 
-# Production MCP database transport: Supabase Data API / PostgREST over HTTPS.
-# Set ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY via `wrangler secret put`. Never in [vars].
+# Canonical ATAX state transport: Cloudflare D1.
+# Large payloads are stored through the existing Hydra abstraction; no R2 binding is used.
+[[d1_databases]]
+binding = "ATAX_DB"
+database_name = "atax-state"
+database_id = "6c2e7da4-196b-4167-acac-1c260bd11a7f"
 
 # Heartbeat only. Work Trigger dispatch is centralized in Supabase and is never a per-worker cron.
 [triggers]
