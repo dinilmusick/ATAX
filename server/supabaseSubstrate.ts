@@ -359,6 +359,8 @@ function createDataApiClient(config: DataApiConfig, fetcher: typeof fetch) {
   }
 
   return { selectAll, callRpc };
+}
+
 function createD1DataApiClient(database: any, env: Record<string, any>) {
   const d1Fetch = createD1Fetch(database, env);
   const endpoint = 'https://d1.internal';
@@ -412,7 +414,6 @@ function createD1DataApiClient(database: any, env: Record<string, any>) {
   };
 }
 
-}
 
 export function isLocalComputeWorkerOnline(
   row: { status?: unknown; last_heartbeat_at?: unknown; metadata?: unknown },
