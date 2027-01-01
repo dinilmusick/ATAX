@@ -10,12 +10,12 @@ export type D1TransportEnv = Record<string, unknown>;
 export function createD1Fetch(
   database: unknown,
   env: D1TransportEnv = {},
-): (input: string | URL, options?: RequestInit) => Promise<Response> {
+): typeof fetch {
   const runtime = runtimeModule as unknown as {
     createD1Fetch: (db: unknown, runtimeEnv: D1TransportEnv) => (
       input: string | URL,
       options?: RequestInit,
     ) => Promise<Response>;
   };
-  return runtime.createD1Fetch(database, env);
+  return runtime.createD1Fetch(database, env) as unknown as typeof fetch;
 }
