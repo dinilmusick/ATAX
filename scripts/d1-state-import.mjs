@@ -69,115 +69,31 @@ function paramValue(value) {
 }
 
 function rowsToSql(rows) {
-  const statements = [];
-  const params = [];
-  for (const item of rows) {
-    const table = canonicalTable(item.table);
-    const row = item.row || {};
-    const fields = [
-      item.recordKey,
-      item.owner_subject ?? row.owner_subject ?? row.ownerSubject ?? null,
-      item.field_id ?? row.id ?? null,
-      item.field_workflow_id ?? row.workflow_id ?? row.workflowId ?? null,
-      item.field_run_id ?? row.run_id ?? row.runId ?? null,
-      item.field_node_id ?? row.node_id ?? row.nodeId ?? null,
-      item.field_session_id ?? row.session_id ?? row.sessionId ?? null,
-      item.field_cache_key ?? row.cache_key ?? row.cacheKey ?? null,
-      item.field_provider ?? row.provider ?? null,
-      item.field_alias ?? row.alias ?? null,
-      item.field_slug ?? row.slug ?? null,
-      item.field_status ?? row.status ?? null,
-      JSON.stringify(row),
-      row.updated_at ?? row.updatedAt ?? new Date().toISOString(),
-      row.expires_at ?? row.expiresAt ?? null,
-    ];
-    const offset = params.length;
-    params.push(
-      table,
-      ...fields.map(paramValue),
-    );
-    const placeholders = Array.from({ length: 15 }, (_v, i) => '?' + (offset + i + 2));
-    statements.push(
-      '(?)',
-    );
-  }
-
   const valuesSql = [];
+  const params = [];
   let cursor = 0;
   for (const item of rows) {
-    valuesSql.push(
-      '(' +
-      [
-        '?' + (cursor + 1),
-        '?' + (cursor + 2),
-        '?' + (cursor + 3),
-        '?' + (cursor + 4),
-        '?' + (cursor + 5),
-        '?' + (cursor + 6),
-        '?' + (cursor + 7),
-        '?' + (cursor + 8),
-        '?' + (cursor + 9),
-        '?' + (cursor + 10),
-        '?' + (cursor + 11),
-        '?' + (cursor + 12),
-        '?' + (cursor + 13),
-        '?' + (cursor + 14),
-        '?' + (cursor + 15),
-        '?' + (cursor + 16),
-      ].join(',') +
-      ')',
-    );
-    cursor += 16;
-  }
-
-  const flat = [];
-  for (const item of rows) {
-    const table = canonicalTable(item.table);
     const row = item.row || {};
-    flat.push(
-      table,
-      paramValue(item.recordKey),
-      paramValue(item.owner_subject ?? row.owner_subject ?? row.ownerSubject),
-      paramValue(item.field_id ?? row.id),
-      paramValue(item.field_workflow_id ?? row.workflow_id ?? row.workflowId),
-      paramValue(item.field_run_id ?? row.run_id ?? row.runId),
-      paramValue(item.field_node_id ?? row.node_id ?? row.nodeId),
-      paramValue(item.field_session_id ?? row.session_id ?? row.sessionId),
-      paramValue(item.field_cache_key ?? row.cache_key ?? row.cacheKey),
-      paramValue(item.field_provider ?? row.provider),
-      paramValue(item.field_alias ?? row.alias),
-      paramValue(item.field_slug ?? row.slug),
-      paramValue(item.field_status ?? row.status),
+    valuesSql.push(
+      '(' + ['?' + (cursor + 1),'?' + (cursor + 2),'?' + (cursor + 3),'?' + (cursor + 4),'?' + (cursor + 5),'?' + (cursor + 6)].join(',') + ')',
+    );
+    cursor += 6;
+    params.push(
+      canonicalTable(item.table),
+      String(item.recordKey),
+      String(item.owner_subject ?? row.owner_subject ?? row.ownerSubject ?? ''),
       JSON.stringify(row),
       String(row.updated_at ?? row.updatedAt ?? new Date().toISOString()),
-      paramValue(row.expires_at ?? row.expiresAt),
+      row.expires_at ?? row.expiresAt ?? null,
     );
   }
 
   const sql =
-    'INSERT INTO atax_state_records(' +
-    'table_name,record_key,owner_subject,field_id,field_workflow_id,field_run_id,' +
-    'field_node_id,field_session_id,field_session_hash,field_cache_key,field_provider,field_alias,' +
-    'field_slug,field_status,row_json,updated_at,expires_at' +
-    ') VALUES ' +
-    valuesSql.join(',') +
-    ' ON CONFLICT(table_name,record_key) DO UPDATE SET ' +
-    'owner_subject=excluded.owner_subject,' +
-    'field_id=excluded.field_id,' +
-    'field_workflow_id=excluded.field_workflow_id,' +
-    'field_run_id=excluded.field_run_id,' +
-    'field_node_id=excluded.field_node_id,' +
-    'field_session_id=excluded.field_session_id,' +
-    'field_cache_key=excluded.field_cache_key,' +
-    'field_provider=excluded.field_provider,' +
-    'field_alias=excluded.field_alias,' +
-    'field_slug=excluded.field_slug,' +
-    'field_status=excluded.field_status,' +
-    'row_json=excluded.row_json,' +
-    'updated_at=excluded.updated_at,' +
-    'expires_at=excluded.expires_at';
+    'INSERT OR REPLACE INTO atax_state_records(' +
+    'table_name,record_key,owner_subject,row_json,updated_at,expires_at' +
+    ') VALUES ' + valuesSql.join(',');
 
-  return { sql, params: flat };
+  return { sql, params };
 }
 
 async function main() {
