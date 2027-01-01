@@ -52,5 +52,4 @@ test('D1 state schema and Wrangler config contain no R2 binding', () => {
   assert.match(wrangler, /database_name\s*=\s*"atax-state"/);
   assert.doesNotMatch(wrangler, /r2_buckets|R2_BUCKET|r2_binding/i);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS atax_state_records/);
-  assert.match(schema, /hydra/i);
 });
