@@ -1,3 +1,4 @@
+import { createD1Fetch } from '../tools/atax-mcp/d1-ledger.mjs';
 import { normalizeCapabilityEndpoints } from '../shared/capability-endpoints.mjs';
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
@@ -358,6 +359,59 @@ function createDataApiClient(config: DataApiConfig, fetcher: typeof fetch) {
   }
 
   return { selectAll, callRpc };
+function createD1DataApiClient(database: any, env: Record<string, any>) {
+  const d1Fetch = createD1Fetch(database, env);
+  const endpoint = 'https://d1.internal';
+
+  return {
+    async selectAll(pathWithQuery: string): Promise<SafeQueryResult> {
+      try {
+        const response = await d1Fetch(endpoint + '/rest/v1/' + pathWithQuery, { method: 'GET' });
+        if (!response.ok) {
+          return { ok: false, error: 'Cloudflare D1 query failed (HTTP ' + response.status + ')' };
+        }
+        const data = await response.json().catch(() => null);
+        if (!Array.isArray(data)) {
+          return { ok: false, error: 'Unexpected response format from Cloudflare D1' };
+        }
+        return {
+          ok: true,
+          rows: data.map(asRecord),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Cloudflare D1 query failed',
+        };
+      }
+    },
+
+    async callRpc(name: string, body: Record<string, unknown> = {}): Promise<SafeQueryResult> {
+      try {
+        const response = await d1Fetch(
+          endpoint + '/rest/v1/rpc/' + encodeURIComponent(name),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          },
+        );
+        if (!response.ok) {
+          return { ok: false, error: 'Cloudflare D1 RPC failed (HTTP ' + response.status + ')' };
+        }
+        if (response.status === 204) return { ok: true, rows: [{ value: null }] };
+        const data = await response.json().catch(() => null);
+        return { ok: true, rows: [{ value: data }] };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Cloudflare D1 RPC failed',
+        };
+      }
+    },
+  };
+}
+
 }
 
 export function isLocalComputeWorkerOnline(
@@ -385,6 +439,9 @@ export function createSubstrateService(
   fetcher: typeof fetch = fetch
 ) {
   function resolveApi(): ReturnType<typeof createDataApiClient> {
+    if (env.ATAX_DB && typeof (env.ATAX_DB as any).prepare === 'function') {
+      return createD1DataApiClient(env.ATAX_DB, env) as ReturnType<typeof createDataApiClient>;
+    }
     return createDataApiClient(inspectDataApiConfig(env), fetcher);
   }
 
