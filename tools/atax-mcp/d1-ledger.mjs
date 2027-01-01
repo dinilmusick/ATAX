@@ -217,6 +217,12 @@ function normalizeWorkflow(row) {
   };
 }
 
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(String(value ?? ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function providerSecretName(account) {
   const provider = String(account?.provider || '')
     .replace(/[^A-Za-z0-9]/g, '_')
@@ -376,6 +382,90 @@ export function createD1Fetch(database, env = {}) {
       return Object.fromEntries(Object.entries(base.settings || {}).filter(([key]) => String(key).startsWith('SOCKET_')));
     }
 
+    if (name === 'atax_mcp_verify_instance_passkey_v1') {
+      const row = await first(
+        'SELECT row_json FROM atax_state_records WHERE table_name = ? AND record_key = ? LIMIT 1',
+        ['atax_private.instance_auth', 'true'],
+      );
+      if (!row) return { ok: false, reason: 'unconfigured' };
+      const parsed = parseJson(row.row_json, {});
+      if (!parsed.passkey_sha256) return { ok: false, reason: 'reconfigure_required' };
+      const candidate = await sha256Hex(p.passkey_in || '');
+      if (candidate !== String(parsed.passkey_sha256)) {
+        const failed = Number(parsed.failed_attempts || 0) + 1;
+        const lockedUntil = failed >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+        await upsert('atax_private.instance_auth', {
+          ...parsed,
+          id: true,
+          failed_attempts: failed,
+          locked_until: lockedUntil,
+          updated_at: new Date().toISOString(),
+        }, ['id']);
+        return { ok: false, reason: lockedUntil ? 'locked' : 'invalid' };
+      }
+      await upsert('atax_private.instance_auth', {
+        ...parsed,
+        id: true,
+        failed_attempts: 0,
+        locked_until: null,
+        last_success_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }, ['id']);
+      return { ok: true, reason: null };
+    }
+
+    if (name === 'atax_mcp_create_instance_session_v1') {
+      const hash = String(p.session_hash_in || '');
+      const expires = new Date(String(p.expires_at_in || ''));
+      if (!/^[0-9a-f]{64}$/.test(hash) || !Number.isFinite(expires.getTime()) || expires.getTime() <= Date.now() || expires.getTime() > Date.now() + 2 * 60 * 60 * 1000) {
+        throw new Error('Invalid instance session');
+      }
+      await run(
+        'DELETE FROM atax_state_records WHERE table_name = ? AND (expires_at IS NOT NULL AND expires_at <= ?)',
+        ['atax_private.instance_sessions', new Date().toISOString()],
+      );
+      const row = {
+        id: crypto.randomUUID(),
+        session_hash: hash,
+        expires_at: expires.toISOString(),
+        revoked_at: null,
+        last_seen_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      };
+      await upsert('atax_private.instance_sessions', row, ['id']);
+      return null;
+    }
+
+    if (name === 'atax_mcp_validate_instance_session_v1') {
+      const hash = String(p.session_hash_in || '');
+      if (!/^[0-9a-f]{64}$/.test(hash)) return false;
+      const rows = await selectRows('atax_private.instance_sessions', new URLSearchParams(
+        'session_hash=eq.' + encodeURIComponent(hash) + '&limit=1',
+      ));
+      const row = rows[0] || null;
+      if (!row || row.revoked_at || !row.expires_at || Date.parse(row.expires_at) <= Date.now()) return false;
+      await upsert('atax_private.instance_sessions', {
+        ...row,
+        last_seen_at: new Date().toISOString(),
+      }, ['id']);
+      return true;
+    }
+
+    if (name === 'atax_mcp_revoke_instance_session_v1') {
+      const hash = String(p.session_hash_in || '');
+      if (!/^[0-9a-f]{64}$/.test(hash)) return null;
+      const rows = await selectRows('atax_private.instance_sessions', new URLSearchParams(
+        'session_hash=eq.' + encodeURIComponent(hash) + '&limit=1',
+      ));
+      if (rows[0]) {
+        await upsert('atax_private.instance_sessions', {
+          ...rows[0],
+          revoked_at: new Date().toISOString(),
+        }, ['id']);
+      }
+      return null;
+    }
+
     if (name === 'atax_mcp_instance_owner_subject_v1') {
       const row = await first(
         'SELECT row_json FROM atax_state_records WHERE table_name = ? ORDER BY updated_at DESC LIMIT 1',
@@ -387,12 +477,13 @@ export function createD1Fetch(database, env = {}) {
 
     if (name === 'atax_mcp_instance_auth_status_v1') {
       const row = await first(
-        'SELECT row_json FROM atax_state_records WHERE table_name = ? ORDER BY updated_at DESC LIMIT 1',
-        ['atax_private.instance_auth'],
+        'SELECT row_json FROM atax_state_records WHERE table_name = ? AND record_key = ? LIMIT 1',
+        ['atax_private.instance_auth', 'true'],
       );
       const parsed = row ? parseJson(row.row_json, {}) : {};
       return {
-        passkeyConfigured: Boolean(parsed.passkey_configured ?? parsed.passkeyConfigured),
+        passkeyConfigured: Boolean(row),
+        passkeyMigrationRequired: Boolean(row) && !parsed.passkey_sha256,
       };
     }
 
