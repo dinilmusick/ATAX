@@ -513,8 +513,13 @@ export function createDashboardWorker(
           version: '1.1.0',
           status: 'ok',
           transports: ['dashboard', 'mcp', 'socket'],
-          databaseTransport: conn.configured ? 'supabase-data-api' : 'unconfigured',
-          supabaseHost: conn.hostLabel,
+          databaseTransport:
+            env.ATAX_DB && typeof (env.ATAX_DB as { prepare?: unknown }).prepare === 'function'
+              ? 'cloudflare-d1'
+              : conn.configured
+                ? 'supabase-data-api'
+                : 'unconfigured',
+          supabaseHost: conn.configured ? conn.hostLabel : null,
           appUrlConfigured: Boolean(String(env.APP_URL || '').trim()),
           workerRegistered: Boolean(workerState?.workerId),
           settings: { routes: true, authentication: 'instance-passkey' },
