@@ -1,5 +1,4 @@
 import {
-import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
   TERRA_BURROW_ACTIONS,
   TERRA_BURROW_LINK_MODES,
   TERRA_PROVIDER_CATALOG,
@@ -18,6 +17,7 @@ import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
   type TerraShardCategory,
   type TerraShardRecord,
 } from '../../../shared/elements/terra/contract.mjs';
+import { createD1Fetch } from '../../../tools/atax-mcp/d1-ledger.mjs';
 import { createSubstrateService } from '../../supabaseSubstrate.ts';
 import { createVaultService } from '../../supabaseVault.ts';
 
