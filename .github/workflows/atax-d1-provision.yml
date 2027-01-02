@@ -1,16 +1,25 @@
-name: Provision and Migrate ATAX Cloudflare D1
+name: Provision and Migrate Cloudflare D1 Databases
 
 on:
   workflow_dispatch:
     inputs:
-      cloudflare_account_id:
-        description: 'Cloudflare account ID (e.g. todadjp: 66d0445d1a4373ff430e092c2ffb8f87)'
+      target:
+        description: 'Target D1 database profile'
         required: true
+        type: choice
+        default: 'atax-hot-state'
+        options:
+          - 'atax-hot-state'
+          - 'hydra-metadata'
+      cloudflare_account_id:
+        description: 'Optional override for Cloudflare account ID (32-hex)'
+        required: false
+        default: ''
         type: string
       database_name:
-        description: 'Cloudflare D1 database name'
+        description: 'Optional override for D1 database name'
         required: false
-        default: 'atax-state'
+        default: ''
         type: string
 
 permissions:
@@ -29,20 +38,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify D1 ledger unit tests
+      - name: Verify D1 hot-state unit tests
         run: |
           node --check tools/atax-mcp/d1-ledger.mjs
           node --test tools/atax-mcp/d1-ledger.test.mjs
-      - name: Create D1 database (idempotent) and apply core schema
+      - name: Create D1 database (idempotent) and apply schema
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.ATAX_MCP_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
-          D1_NAME: ${{ inputs.database_name }}
+          TARGET_PROFILE: ${{ inputs.target }}
+          OVERRIDE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          OVERRIDE_DB_NAME: ${{ inputs.database_name }}
+          TODADJP_TOKEN: ${{ secrets.ATAX_MCP_CLOUDFLARE_API_TOKEN }}
+          DEXTRO_TOKEN: ${{ secrets.HYDRA_D1_CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
+          if [ "$TARGET_PROFILE" = "hydra-metadata" ]; then
+            export CLOUDFLARE_API_TOKEN="$DEXTRO_TOKEN"
+            export CLOUDFLARE_ACCOUNT_ID="${OVERRIDE_ACCOUNT_ID:-38bdf043bc4cb132cfc22b13d597ca2e}"
+            D1_NAME="${OVERRIDE_DB_NAME:-hydra-metadata}"
+            SCHEMA_FILE="migrations/d1/hydra/0001_hydra_d1_metadata.sql"
+          else
+            export CLOUDFLARE_API_TOKEN="$TODADJP_TOKEN"
+            export CLOUDFLARE_ACCOUNT_ID="${OVERRIDE_ACCOUNT_ID:-66d0445d1a4373ff430e092c2ffb8f87}"
+            D1_NAME="${OVERRIDE_DB_NAME:-atax-state}"
+            SCHEMA_FILE="migrations/d1/0001_atax_d1_core.sql"
+          fi
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid Cloudflare account ID'; exit 1; }
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo 'Missing ATAX_MCP_CLOUDFLARE_API_TOKEN secret'; exit 1; }
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing Cloudflare API token secret for $TARGET_PROFILE"; exit 1; }
           npx --yes wrangler@4 d1 create "$D1_NAME" || echo "Database $D1_NAME may already exist; continuing..."
           npx --yes wrangler@4 d1 list
-          npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --file=migrations/d1/0001_atax_d1_core.sql
+          npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --file="$SCHEMA_FILE"
           npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --command="SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
