@@ -51,6 +51,8 @@ export interface MasterServiceViewProps {
   refreshTick?: number;
   overlayTopOffsetPx?: number;
   onNavigateTab?: (tab: ActiveTab) => void;
+  isRemote?: boolean;
+  remoteWorkerId?: string | null;
 }
 
 
@@ -81,6 +83,8 @@ type ActiveNoteDrag = {
 export function MasterServiceView({
   refreshTick = 0,
   onNavigateTab,
+  isRemote = false,
+  remoteWorkerId = null,
 }: MasterServiceViewProps) {
   const { themeId, mode } = useATAXTheme();
   const skin = useMemo(() => resolveConstellationThemeSkin(themeId, mode), [themeId, mode]);
@@ -200,7 +204,7 @@ export function MasterServiceView({
         const [healthRes, depRes, wrkRes, wsRes] = await Promise.allSettled([
           fetch('/health', { cache: 'no-store' }),
           fetch('/api/atax-deployments/active', { cache: 'no-store' }),
-          fetch('/api/substrate/workers', { cache: 'no-store' }),
+          isRemote ? Promise.resolve(null) : fetch('/api/substrate/workers', { cache: 'no-store' }),
           fetch('/api/substrate/worksockets', { cache: 'no-store' }),
         ]);
         if (!active) return;
@@ -234,7 +238,7 @@ export function MasterServiceView({
               ? d.items.length
               : 0;
         }
-        if (wrkRes.status === 'fulfilled' && wrkRes.value.ok) {
+        if (wrkRes.status === 'fulfilled' && wrkRes.value && wrkRes.value.ok) {
           anyOk = true;
           const w = (await wrkRes.value.json().catch(() => ({}))) as { workers?: Array<{ online?: boolean }> };
           if (Array.isArray(w.workers)) {
@@ -264,7 +268,7 @@ export function MasterServiceView({
       active = false;
       window.clearInterval(timer);
     };
-  }, [refreshTick]);
+  }, [isRemote, refreshTick]);
 
   // Persist sticky notes under MASTER_SCOPE_KEY alongside other scopes
   const persistScopedStickyNotes = useCallback(
@@ -1098,6 +1102,8 @@ export function MasterServiceView({
           <MasterNotificationStack
             refreshTick={refreshTick}
             onNavigateTab={onNavigateTab}
+            isRemote={isRemote}
+            remoteWorkerId={remoteWorkerId}
             onDragHandlePointerDown={(e) => {
               e.stopPropagation();
               if (prefs.widgetsLocked) return;
