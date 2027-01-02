@@ -9,6 +9,7 @@ import {
   Check,
   CheckSquare,
   ClipboardList,
+  Cloud,
   CornerUpLeft,
   Eye,
   Globe,
@@ -84,11 +85,15 @@ import {
 import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 import { AgoraBoardCanvas } from './elements/agora/AgoraBoardCanvas';
 import { AgoraMiniChatWidget } from './elements/agora/AgoraMiniChatWidget';
+import { buildRemoteAgoraScope, isParticipantGroupForWorker } from '../utils/remoteClientMode';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
   overlayTopOffsetPx?: number;
+  isRemote?: boolean;
+  remoteWorkerId?: string | null;
+  remotePlatform?: string | null;
   initialBrowserSessionId?: string | null;
   initialBrowserAutoLive?: 'view' | 'interact' | null;
   initialBrowserProviderSessionId?: string | null;
@@ -331,11 +336,16 @@ export function RemoteMessagingView({
   refreshTick = 0,
   onLoadingChange,
   overlayTopOffsetPx = 56,
+  isRemote = false,
+  remoteWorkerId = null,
+  remotePlatform = null,
   initialBrowserSessionId = null,
   initialBrowserAutoLive = null,
   initialBrowserProviderSessionId = null,
   initialBrowserStartUrl = null,
 }: RemoteMessagingViewProps) {
+  const cleanRemoteWorkerId = (remoteWorkerId || '').trim() || null;
+  const canManageGroups = !isRemote;
   const [workers, setWorkers] = useState<LocalComputeWorkerRecord[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
   const [workersError, setWorkersError] = useState<string | null>(null);
@@ -732,14 +742,25 @@ export function RemoteMessagingView({
   }, []);
 
   const loadGroups = useCallback(async () => {
+    if (isRemote && !cleanRemoteWorkerId) {
+      setGroups([]);
+      setGroupsLoading(false);
+      return;
+    }
     setGroupsLoading(true);
     try {
-      const res = await fetch('/api/substrate/remote-chat-groups?limit=100', { cache: 'no-store' });
+      const groupsUrl = isRemote && cleanRemoteWorkerId
+        ? `/api/substrate/remote-chat-groups?workerId=${encodeURIComponent(cleanRemoteWorkerId)}&limit=100`
+        : '/api/substrate/remote-chat-groups?limit=100';
+      const res = await fetch(groupsUrl, { cache: 'no-store' });
       const payload = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(payload?.groups)) {
-        const list: ChatGroupRecord[] = payload.groups;
+        const rawList: ChatGroupRecord[] = payload.groups;
+        const list = isRemote
+          ? rawList.filter((group) => isParticipantGroupForWorker(group, cleanRemoteWorkerId))
+          : rawList;
         setGroups(list);
-        if (!selectedChannelIdRef.current && list.length > 0) {
+        if (!isRemote && !selectedChannelIdRef.current && list.length > 0) {
           setSelectedChannelId(list[0].groupId);
         }
         const idsToPrefetch = list.map((g) => g.groupId).slice(0, 10);
@@ -752,9 +773,23 @@ export function RemoteMessagingView({
     } finally {
       setGroupsLoading(false);
     }
-  }, [fetchMessagesForChannel]);
+  }, [cleanRemoteWorkerId, fetchMessagesForChannel, isRemote]);
 
   const loadWorkers = useCallback(async () => {
+    if (isRemote) {
+      // Remote clients never fetch or display the global fleet worker registry.
+      setWorkers([]);
+      setWorkersError(null);
+      setWorkersLoading(false);
+      onLoadingChange?.(false);
+      if (cleanRemoteWorkerId) {
+        if (!selectedChannelIdRef.current) {
+          setSelectedChannelId(cleanRemoteWorkerId);
+        }
+        await fetchMessagesForChannel(cleanRemoteWorkerId, { silent: true });
+      }
+      return;
+    }
     setWorkersLoading(true);
     onLoadingChange?.(true);
     try {
@@ -789,7 +824,7 @@ export function RemoteMessagingView({
       setWorkersLoading(false);
       onLoadingChange?.(false);
     }
-  }, [fetchMessagesForChannel, onLoadingChange]);
+  }, [cleanRemoteWorkerId, fetchMessagesForChannel, isRemote, onLoadingChange]);
 
   useEffect(() => {
     void loadMentionsCatalog();
@@ -811,11 +846,13 @@ export function RemoteMessagingView({
   }, [selectedChannelId, fetchMessagesForChannel]);
 
   useSubstrateEvents({
-    tables: ['atax_local_workers', 'atax_remote_messages', 'atax_remote_chat_groups'],
+    tables: isRemote
+      ? ['atax_remote_messages', 'atax_remote_chat_groups']
+      : ['atax_local_workers', 'atax_remote_messages', 'atax_remote_chat_groups'],
     onEvent: (event) => {
       const table = String((event as { table?: string })?.table || '');
       if (table === 'atax_local_workers') {
-        void loadWorkers();
+        if (!isRemote) void loadWorkers();
         return;
       }
       if (table === 'atax_remote_chat_groups') {
@@ -832,6 +869,11 @@ export function RemoteMessagingView({
           ''
       ).trim();
       if (rowChannelId && rowChannelId !== activeId) {
+        if (isRemote) {
+          const isOwnDirect = cleanRemoteWorkerId && rowChannelId === cleanRemoteWorkerId;
+          const isParticipantGroup = groups.some((g) => g.groupId === rowChannelId);
+          if (!isOwnDirect && !isParticipantGroup) return;
+        }
         setUnreadChannelIds((prev) => ({ ...prev, [rowChannelId]: true }));
         void fetchMessagesForChannel(rowChannelId, { silent: true });
       }
@@ -847,9 +889,19 @@ export function RemoteMessagingView({
     return map;
   }, [workers]);
 
+  const remoteAgoraScope = useMemo(
+    () =>
+      buildRemoteAgoraScope({
+        isRemote,
+        remoteWorkerId: cleanRemoteWorkerId,
+        groups,
+      }),
+    [cleanRemoteWorkerId, groups, isRemote],
+  );
+
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return [...groups]
+    return [...remoteAgoraScope.visibleGroups]
       .filter((g) => {
         if (!q) return true;
         const hay = `${g.name} ${g.topic || ''} ${g.description || ''} ${g.groupId}`.toLowerCase();
@@ -862,7 +914,7 @@ export function RemoteMessagingView({
         const bLast = bMsgs.length > 0 ? Date.parse(bMsgs[bMsgs.length - 1]?.createdAt || '') || 0 : Date.parse(b.updatedAt || '') || 0;
         return bLast - aLast;
       });
-  }, [groups, searchQuery, messagesByChannel]);
+  }, [remoteAgoraScope.visibleGroups, searchQuery, messagesByChannel]);
 
   const sortedFilteredWorkers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -998,6 +1050,7 @@ export function RemoteMessagingView({
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageGroups) return;
     const cleanName = newGroupName.trim();
     if (!cleanName || groupSaving) return;
     setGroupSaving(true);
@@ -1038,7 +1091,7 @@ export function RemoteMessagingView({
 
   const handleUpdateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedGroup || groupSaving) return;
+    if (!canManageGroups || !selectedGroup || groupSaving) return;
     setGroupSaving(true);
     setChatError(null);
     try {
@@ -1067,7 +1120,7 @@ export function RemoteMessagingView({
   };
 
   const handleDeleteGroup = async () => {
-    if (!selectedGroup || groupSaving) return;
+    if (!canManageGroups || !selectedGroup || groupSaving) return;
     setGroupSaving(true);
     setChatError(null);
     try {
