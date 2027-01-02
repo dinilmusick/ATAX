@@ -6,6 +6,10 @@ import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon'
 import { Button } from './ui/Button';
 import { Surface } from './ui/Surface';
 import { shortConstellationLabel } from '../utils/constellationLayout';
+import {
+  normalizeIntelligenceModelsResponse,
+  resolveProviderProbeCount,
+} from '../utils/constellationData';
 
 type IntelligenceDimension = 'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution';
 const DIMENSIONS: Array<{ key:IntelligenceDimension; label:string; short:string }> = [
@@ -116,7 +120,13 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
       const res=await fetch('/api/substrate/intelligence-models',{cache:'no-store'});
       const body=await res.json().catch(()=>null);
       if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
-      const parsed = body as IntelligenceModelsSubstrateResponse;
+      const normalized = normalizeIntelligenceModelsResponse(body);
+      if(!normalized.valid) throw new Error(normalized.error || 'Unable to parse intelligence models payload.');
+      const parsed: IntelligenceModelsSubstrateResponse = {
+        models: normalized.models,
+        notWorkingAccounts: normalized.notWorkingAccounts,
+        fetchedAt: normalized.fetchedAt,
+      };
       setData(parsed);
       setError(null);
       return parsed;
@@ -188,7 +198,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
       const res=await fetch('/api/substrate/intelligence-models/refresh',{method:'POST'});
       const body=await res.json().catch(()=>null);
       if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
-      setNotice(`Live provider probe synchronized ${body?.modelsSeen ?? 0} model records across ${body?.providersProbed?.length ?? 0} provider(s).`);
+      setNotice(`Live provider probe synchronized ${body?.modelsSeen ?? 0} model records across ${resolveProviderProbeCount(body?.providersProbed)} provider(s).`);
       await loadModels();
     } catch(e) {
       setError(e instanceof Error ? e.message : 'Unable to refresh live provider models.');
@@ -352,10 +362,11 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
                   ? 'Down'
                   : 'Unknown';
             const isActiveDetail = selected && modelTileId(selected) === id;
+            const displayName = model.displayName || model.modelId || 'Unnamed model';
             group.items.push({
               id,
-              title: model.displayName,
-              shortLabel: shortConstellationLabel(model.displayName, 18),
+              title: displayName,
+              shortLabel: shortConstellationLabel(displayName, 18),
               subtitle: model.providerId || 'Model',
               description: model.domainTags?.length
                 ? `Tags: ${model.domainTags.join(', ')}`
@@ -370,7 +381,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange, overlayTo
               meta: `${model.accountCount ?? 1} account${(model.accountCount ?? 1) === 1 ? '' : 's'}`,
               icon: <IntelligenceTileIcon model={model} />,
               selected: selectedTileId === id,
-              ariaLabel: `${model.displayName}, ${fingerprint(model)}`,
+              ariaLabel: `${displayName}, ${fingerprint(model)}`,
               detailBody: (
                 <div className="grid grid-cols-5 gap-1.5 px-2 py-1.5 text-center font-mono text-[10px]">
                   {DIMENSIONS.map((d) => (

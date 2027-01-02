@@ -40,6 +40,7 @@ import { DEFAULT_NODE_SPRITE_ICONS } from './spriteIcons';
 
 import { clampPastelColor, hslToHex, MAX_THEME_SATURATION } from '../theme/themeColors';
 import { mergeStickyNotesForSync } from './stickyNoteSync';
+import { unwrapVisualStatePayload } from './constellationData';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: hslToHex(162, 24, 15),
@@ -261,8 +262,9 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
   try {
     const res = await fetch('/api/substrate/visual-state', { cache: 'no-store' });
     if (!res.ok) return false;
-    const data = (await res.json()) as Record<string, unknown>;
-    if (!data || typeof data !== 'object') return false;
+    const rawData = await res.json();
+    const data = unwrapVisualStatePayload(rawData);
+    if (!data) return false;
 
     const localIsDirty = syncDirtyVersion > syncAckedVersion || syncDirtyVersion !== versionAtStart;
 
@@ -676,8 +678,8 @@ export function loadWorkflows(): WorkflowDefinition[] {
   return Array.isArray(parsed) ? (parsed as WorkflowDefinition[]) : [];
 }
 
-export function saveWorkflows(items: WorkflowDefinition[]): void {
-  writeJsonToStorage(STORAGE_KEYS.workflows, items);
+export function saveWorkflows(items: WorkflowDefinition[], shouldSync = true): void {
+  writeJsonToStorage(STORAGE_KEYS.workflows, items, shouldSync);
 }
 
 export function loadWorkflowCapabilityNodes(): WorkflowCapabilityNodeItem[] {

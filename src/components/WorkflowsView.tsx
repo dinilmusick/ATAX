@@ -174,6 +174,11 @@ import {
   saveGoalInstanceBackToPreset,
   type WorkflowGraphSnapshot,
 } from '../utils/workflowInstanceModel';
+import {
+  mergeCanonicalWorkflows,
+  normalizeWorkflowRecord,
+  normalizeWorkflowsResponse,
+} from '../utils/constellationData';
 import { WorkflowModulePalette } from './WorkflowModulePalette';
 import { WorkflowValidationBar } from './WorkflowValidationBar';
 
@@ -3092,6 +3097,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
   const [instantiatingSource, setInstantiatingSource] = useState<WorkflowDefinition | null>(null);
   const [instanceGoalTitle, setInstanceGoalTitle] = useState('');
   const [instanceNotice, setInstanceNotice] = useState<string | null>(null);
+  const [workflowError, setWorkflowError] = useState<string | null>(null);
 
   const readWorkflowGraphSnapshot = useCallback((workflowId: string): WorkflowGraphSnapshot => {
     const scopeKey = `workflow:${workflowId}`;
@@ -3162,9 +3168,11 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
   const fetchCapabilitiesAndState = useCallback(
     async (signal?: AbortSignal) => {
       onLoadingChange?.(true);
+      setWorkflowError(null);
       try {
-        const [capRes, remoteRes] = await Promise.all([
-          fetch('/api/substrate/capabilities', { signal }),
+        const [capRes, wfRes, remoteRes] = await Promise.all([
+          fetch('/api/substrate/capabilities', { signal, cache: 'no-store' }),
+          fetch('/api/substrate/workflows', { signal, cache: 'no-store' }).catch((err) => err),
           fetch('/api/remote', { signal }).catch(() => null),
           pullVisualStateFromServer(),
         ]);
@@ -3176,7 +3184,37 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
           const remotePayload = (await remoteRes.json()) as { remoteWorkers?: DiscoveredRemoteWorker[] };
           setRemoteWorkers(Array.isArray(remotePayload.remoteWorkers) ? remotePayload.remoteWorkers : []);
         }
-        setWorkflows(loadWorkflows());
+        const localWorkflows = mergeCanonicalWorkflows([], loadWorkflows());
+        if (wfRes instanceof Response) {
+          if (!wfRes.ok) {
+            setWorkflows(localWorkflows);
+            setWorkflowError(
+              `Unable to load canonical workflows from /api/substrate/workflows (HTTP ${wfRes.status}).`,
+            );
+          } else {
+            const wfPayload = await wfRes.json().catch(() => null);
+            const normalized = normalizeWorkflowsResponse(wfPayload);
+            if (!normalized.valid) {
+              setWorkflows(localWorkflows);
+              setWorkflowError(
+                normalized.error || 'Workflows endpoint returned an invalid payload.',
+              );
+            } else {
+              const merged = mergeCanonicalWorkflows(normalized.workflows, localWorkflows);
+              setWorkflows(merged);
+              saveWorkflows(merged, false);
+            }
+          }
+        } else {
+          setWorkflows(localWorkflows);
+          if (!signal?.aborted) {
+            setWorkflowError(
+              wfRes instanceof Error
+                ? `Unable to reach /api/substrate/workflows: ${wfRes.message}`
+                : 'Unable to reach /api/substrate/workflows.',
+            );
+          }
+        }
       } catch {
         // ignore abort/network error
       } finally {
@@ -3205,23 +3243,48 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
   const activeWorkflow =
     workflowTrail.length > 0 ? workflowTrail[workflowTrail.length - 1] : null;
 
-  const handleCreateWorkflow = (e: React.FormEvent) => {
+  const handleCreateWorkflow = async (e: React.FormEvent) => {
     e.preventDefault();
     const created = createWorkflowDefinition(
       newName,
       newDescription || 'Chain capabilities across MCP servers, APIs, scripts, repos, and skills.'
     );
-    const next = [...workflows, created];
+    setWorkflowError(null);
+    let persistedWorkflow = created;
+    try {
+      const res = await fetch('/api/substrate/workflows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(created),
+      });
+      if (res.ok) {
+        const payload = await res.json().catch(() => null);
+        const normalized = normalizeWorkflowRecord(payload?.workflow);
+        if (normalized) persistedWorkflow = normalized;
+      } else {
+        setWorkflowError(
+          `Workflow saved locally, but /api/substrate/workflows rejected persistence (HTTP ${res.status}).`,
+        );
+      }
+    } catch (err) {
+      setWorkflowError(
+        err instanceof Error
+          ? `Workflow saved locally, but backend persistence failed: ${err.message}`
+          : 'Workflow saved locally, but backend persistence failed.',
+      );
+    }
+    const next = mergeCanonicalWorkflows([persistedWorkflow], workflows);
     setWorkflows(next);
     saveWorkflows(next);
     setNewName('');
     setNewDescription('');
     setCreating(false);
-    setWorkflowStack([created.id]);
+    setWorkflowStack([persistedWorkflow.id]);
   };
 
   const handleDeleteWorkflow = (id: string, event: React.MouseEvent) => {
     event.stopPropagation();
+    void fetch(`/api/substrate/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
     const next = workflows.filter((w) => w.id !== id);
     setWorkflows(next);
     saveWorkflows(next);
@@ -3502,6 +3565,24 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
         }
         floatingNotices={
           <>
+            {workflowError && (
+              <BaseTransparentWidget
+                role="alert"
+                variant="notice"
+                data-testid="workflow-error-notice"
+                className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-mono text-rose-200 max-w-md border-rose-500/40"
+              >
+                <span className="break-words">{workflowError}</span>
+                <button
+                  type="button"
+                  onClick={() => setWorkflowError(null)}
+                  className="text-rose-300 hover:text-white cursor-pointer shrink-0"
+                  aria-label="Dismiss workflow error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </BaseTransparentWidget>
+            )}
             {instanceNotice && (
               <BaseTransparentWidget
                 variant="notice"
@@ -3546,7 +3627,9 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange, overlayTopOffs
             as="form"
             variant="overlay"
             onClick={(e) => e.stopPropagation()}
-            onSubmit={handleCreateWorkflow as unknown as React.FormEventHandler<HTMLElement>}
+            onSubmit={((e: React.FormEvent) => {
+              void handleCreateWorkflow(e);
+            }) as React.FormEventHandler<HTMLElement>}
             className="w-full max-w-md p-5 space-y-3"
           >
             <div className="flex items-center justify-between">

@@ -18,20 +18,35 @@ export function TemporaryWorkflowsSection({
   onPromoteWorkflow,
 }: TemporaryWorkflowsSectionProps) {
   const [temporaryWorkflows, setTemporaryWorkflows] = useState<TemporaryWorkflowSummary[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedTempWorkflow, setSelectedTempWorkflow] = useState<TemporaryWorkflowSummary | null>(null);
   const [inspectedCheckpoint, setInspectedCheckpoint] = useState<{ label: string; payload: unknown } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/substrate/workflows/temporary', { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { workflows?: TemporaryWorkflowSummary[] } | null) => {
+    setLoadError(null);
+    fetch('/api/substrate/workflows/temporary', { signal: controller.signal, cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return (await res.json().catch(() => null)) as { workflows?: TemporaryWorkflowSummary[] } | null;
+      })
+      .then((data) => {
         if (data && Array.isArray(data.workflows)) {
           setTemporaryWorkflows(data.workflows);
+        } else {
+          setTemporaryWorkflows([]);
+          setLoadError('Invalid payload from /api/substrate/workflows/temporary.');
         }
       })
-      .catch(() => {
-        // ignore abort/network error
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setLoadError(
+          err instanceof Error
+            ? `Unable to load temporary workflows (${err.message}).`
+            : 'Unable to load temporary workflows.',
+        );
       });
     return () => controller.abort();
   }, [refreshTick]);
@@ -50,7 +65,13 @@ export function TemporaryWorkflowsSection({
         </div>
       </div>
 
-      {temporaryWorkflows.length === 0 ? (
+      {loadError ? (
+        <Surface variant="section" themeSurface={false} className="p-4 border-rose-500/40">
+          <div role="alert" className="text-xs text-rose-200 font-mono">
+            {loadError}
+          </div>
+        </Surface>
+      ) : temporaryWorkflows.length === 0 ? (
         <Surface variant="section" themeSurface={false} className="p-4 border-[var(--atax-theme-grid)]">
           <div className="text-xs text-[var(--atax-theme-text-muted)]">
             No active temporary workflows in the last 24 hours. Agent-executed temporary workflows appear here with live WorkSocket LED status, run history, and opt-in checkpoints.
