@@ -1,4 +1,5 @@
 import {openLedger} from './data-api-ledger.mjs';
+import {isD1TransportEnabled, openD1Ledger} from './d1-ledger.mjs';
 
 /** Database-held server policy and Vault secrets, never deployment env vars. */
 const ALIAS=/^[A-Z][A-Z0-9_]{0,47}$/;
@@ -51,6 +52,7 @@ export function invalidateMcpRuntimeConfigCache() {
 }
 
 function runtimeConfigCacheKey(bootstrapEnv) {
+  if (isD1TransportEnabled(bootstrapEnv)) return 'cloudflare-d1:ATAX_DB';
   const url = String(bootstrapEnv?.ATAX_SUPABASE_URL || bootstrapEnv?.SUPABASE_URL || '').trim();
   const key = String(
     bootstrapEnv?.ATAX_SUPABASE_SECRET_KEY ||
@@ -81,7 +83,9 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
   let lastErr = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      db = await open(bootstrapEnv);
+      db = (open === openLedger && isD1TransportEnabled(bootstrapEnv))
+        ? await openD1Ledger(bootstrapEnv)
+        : await open(bootstrapEnv);
       config = await db.rpc('atax_mcp_runtime_config_v1', {});
       lastErr = null;
       break;
@@ -224,7 +228,7 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
  * No GitHub, Cloudflare, Neon, Vercel, Supabase, maintainer bearer hashes, or privileged Vault reads.
  */
 export async function loadSocketRuntimeConfig(bootstrapEnv,open=openLedger) {
-  const db=await open(bootstrapEnv);
+  const db=(open===openLedger&&isD1TransportEnabled(bootstrapEnv))?await openD1Ledger(bootstrapEnv):await open(bootstrapEnv);
   const settings=await db.rpc('atax_mcp_socket_config_v1',{});
   if(!obj(settings))throw Error('Restricted socket policy unavailable');
   const resolved={__ledgerDb:db};
