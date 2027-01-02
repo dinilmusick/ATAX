@@ -15,8 +15,8 @@ import type { ActiveTab, AtaxModuleId } from './types/substrate';
 import {
   ATAX_FRONTEND_MODULES,
   getAtaxModuleForTab,
-  resolveModuleTabParam,
 } from './utils/ataxModuleTaxonomy';
+import { parseAppDeepLink } from './utils/remoteClientMode';
 import { IconButton } from './components/IconButton';
 import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
@@ -25,6 +25,7 @@ import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsVie
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
+import { RemoteWorkerDeviceView } from './components/RemoteWorkerDeviceView';
 import { AgoraApprovalsBanner } from './components/elements/agora/AgoraApprovalsBanner';
 import { AppAuthGate } from './components/AppAuthGate';
 import { HydraView } from './components/elements/hydra/HydraView';
@@ -62,66 +63,8 @@ function HayateCrest() {
   );
 }
 
-const VALID_TABS: readonly ActiveTab[] = [
-  'master',
-  'brains',
-  'hydra',
-  'ferna',
-  'terra',
-  'deployments',
-  'intelligence',
-  'skills',
-  'workflows',
-  'messages',
-  'settings',
-];
-
 function readInitialUrlDeepLink() {
-  if (typeof window === 'undefined') {
-    return {
-      tab: 'master' as ActiveTab | 'local',
-      session: null,
-      autolive: null as 'view' | 'interact' | null,
-      providerSessionId: null,
-      startUrl: null,
-      isRemote: false,
-      remoteWorkerId: null as string | null,
-      remotePlatform: null as string | null,
-      localUiUrl: null as string | null,
-    };
-  }
-  const params = new URLSearchParams(window.location.search);
-  const rawParam = params.get('tab');
-  const isRemote = params.get('mode') === 'remote';
-  const remoteWorkerId = params.get('workerId') || null;
-  const remotePlatform = params.get('platform') || null;
-  const localUiUrl = params.get('localUiUrl') || null;
-  const rawTab = resolveModuleTabParam(rawParam);
-  const session = params.get('session');
-  const rawAuto = params.get('autolive');
-  const autolive: 'view' | 'interact' | null =
-    rawAuto === 'interact' ? 'interact' : rawAuto === 'view' ? 'view' : null;
-  const tab: ActiveTab | 'local' =
-    rawTab &&
-    (VALID_TABS.includes(rawTab as ActiveTab) ||
-      (rawTab === 'local' && (isRemote || Boolean(localUiUrl))))
-      ? rawTab
-      : session
-        ? 'messages'
-        : isRemote
-          ? 'messages'
-          : 'master';
-  return {
-    tab,
-    session: session || null,
-    autolive,
-    providerSessionId: params.get('providerSessionId') || null,
-    startUrl: params.get('startUrl') || null,
-    isRemote,
-    remoteWorkerId,
-    remotePlatform,
-    localUiUrl,
-  };
+  return parseAppDeepLink(typeof window === 'undefined' ? '' : window.location.search);
 }
 
 function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
@@ -166,7 +109,8 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
     activeTab === 'terra' ||
     activeTab === 'deployments' ||
     activeTab === 'messages' ||
-    activeTab === 'settings';
+    activeTab === 'settings' ||
+    activeTab === 'local';
   const hasModuleSubNav = Boolean(activeModule && activeModule.subViews.length > 1);
   const overlayTopOffsetPx = hasModuleSubNav ? 114 : 74;
   const navToolbarVisible = activeTab !== 'master' || showMasterNav;
@@ -262,14 +206,19 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
               <button
                 key="local"
                 type="button"
-                aria-label={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
-                title={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
+                data-testid="module-nav-local"
+                aria-current={activeTab === 'local' ? 'page' : undefined}
+                aria-label={`Remote Worker Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
+                title={`Remote Worker Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
                 onClick={() => setActiveTab('local')}
-                className={`inline-flex h-7 w-7 items-center justify-center bg-transparent transition-colors cursor-pointer shrink-0 ${
-                  activeTab === 'local' ? 'text-[var(--atax-theme-accent)]' : 'text-white/60 hover:text-white'
+                className={`inline-flex items-center gap-1.5 px-2 py-1 border-b text-[11px] font-sans uppercase tracking-[0.09em] transition-colors cursor-pointer shrink-0 bg-transparent ${
+                  activeTab === 'local'
+                    ? 'border-[var(--atax-theme-accent)] text-white font-semibold'
+                    : 'border-transparent text-white/60 hover:text-white'
                 }`}
               >
-                <Monitor className="w-4 h-4" />
+                <Monitor className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                <span className="hidden md:inline">Device</span>
               </button>
             )}
             <button
@@ -376,6 +325,8 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
             refreshTick={refreshTick}
             overlayTopOffsetPx={overlayTopOffsetPx}
             onNavigateTab={setActiveTab}
+            isRemote={deepLink.isRemote}
+            remoteWorkerId={deepLink.remoteWorkerId}
           />
         )}
         {activeTab === 'brains' && (
@@ -440,6 +391,9 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
               refreshTick={refreshTick}
               onLoadingChange={handleLoadingChange}
               overlayTopOffsetPx={overlayTopOffsetPx}
+              isRemote={deepLink.isRemote}
+              remoteWorkerId={deepLink.remoteWorkerId}
+              remotePlatform={deepLink.remotePlatform}
               initialBrowserSessionId={deepLink.session}
               initialBrowserAutoLive={deepLink.autolive}
               initialBrowserProviderSessionId={deepLink.providerSessionId}
@@ -455,24 +409,15 @@ function AppContent({ onLogout }: { onLogout: () => Promise<void> }) {
           />
         )}
         {activeTab === 'local' && (
-          <div className="flex-1 min-h-0 flex flex-col gap-3">
-            {deepLink.localUiUrl ? (
-              <iframe
-                title="Local ATAX Remote Controls"
-                src={deepLink.localUiUrl}
-                className="w-full flex-1 min-h-[680px] rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]"
-              />
-            ) : (
-              <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-6 rounded-sm">
-                <h2 className="font-display text-base font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] mb-2">
-                  Remote Worker Device
-                </h2>
-                <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">
-                  Worker ID: {deepLink.remoteWorkerId || 'Active Remote'} · Platform: {deepLink.remotePlatform || 'remote'}
-                </p>
-              </div>
-            )}
-          </div>
+          <RemoteWorkerDeviceView
+            remoteWorkerId={deepLink.remoteWorkerId}
+            remotePlatform={deepLink.remotePlatform}
+            localUiUrl={deepLink.localUiUrl}
+            refreshTick={refreshTick}
+            overlayTopOffsetPx={overlayTopOffsetPx}
+            onLoadingChange={handleLoadingChange}
+            onNavigateTab={setActiveTab}
+          />
         )}
       </main>
     </div>

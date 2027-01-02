@@ -9,6 +9,7 @@ import {
   Check,
   CheckSquare,
   ClipboardList,
+  Cloud,
   CornerUpLeft,
   Eye,
   Globe,
@@ -84,11 +85,15 @@ import {
 import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
 import { AgoraBoardCanvas } from './elements/agora/AgoraBoardCanvas';
 import { AgoraMiniChatWidget } from './elements/agora/AgoraMiniChatWidget';
+import { buildRemoteAgoraScope, isParticipantGroupForWorker } from '../utils/remoteClientMode';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
   overlayTopOffsetPx?: number;
+  isRemote?: boolean;
+  remoteWorkerId?: string | null;
+  remotePlatform?: string | null;
   initialBrowserSessionId?: string | null;
   initialBrowserAutoLive?: 'view' | 'interact' | null;
   initialBrowserProviderSessionId?: string | null;
@@ -331,11 +336,16 @@ export function RemoteMessagingView({
   refreshTick = 0,
   onLoadingChange,
   overlayTopOffsetPx = 56,
+  isRemote = false,
+  remoteWorkerId = null,
+  remotePlatform = null,
   initialBrowserSessionId = null,
   initialBrowserAutoLive = null,
   initialBrowserProviderSessionId = null,
   initialBrowserStartUrl = null,
 }: RemoteMessagingViewProps) {
+  const cleanRemoteWorkerId = (remoteWorkerId || '').trim() || null;
+  const canManageGroups = !isRemote;
   const [workers, setWorkers] = useState<LocalComputeWorkerRecord[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
   const [workersError, setWorkersError] = useState<string | null>(null);
@@ -732,14 +742,25 @@ export function RemoteMessagingView({
   }, []);
 
   const loadGroups = useCallback(async () => {
+    if (isRemote && !cleanRemoteWorkerId) {
+      setGroups([]);
+      setGroupsLoading(false);
+      return;
+    }
     setGroupsLoading(true);
     try {
-      const res = await fetch('/api/substrate/remote-chat-groups?limit=100', { cache: 'no-store' });
+      const groupsUrl = isRemote && cleanRemoteWorkerId
+        ? `/api/substrate/remote-chat-groups?workerId=${encodeURIComponent(cleanRemoteWorkerId)}&limit=100`
+        : '/api/substrate/remote-chat-groups?limit=100';
+      const res = await fetch(groupsUrl, { cache: 'no-store' });
       const payload = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(payload?.groups)) {
-        const list: ChatGroupRecord[] = payload.groups;
+        const rawList: ChatGroupRecord[] = payload.groups;
+        const list = isRemote
+          ? rawList.filter((group) => isParticipantGroupForWorker(group, cleanRemoteWorkerId))
+          : rawList;
         setGroups(list);
-        if (!selectedChannelIdRef.current && list.length > 0) {
+        if (!isRemote && !selectedChannelIdRef.current && list.length > 0) {
           setSelectedChannelId(list[0].groupId);
         }
         const idsToPrefetch = list.map((g) => g.groupId).slice(0, 10);
@@ -752,9 +773,23 @@ export function RemoteMessagingView({
     } finally {
       setGroupsLoading(false);
     }
-  }, [fetchMessagesForChannel]);
+  }, [cleanRemoteWorkerId, fetchMessagesForChannel, isRemote]);
 
   const loadWorkers = useCallback(async () => {
+    if (isRemote) {
+      // Remote clients never fetch or display the global fleet worker registry.
+      setWorkers([]);
+      setWorkersError(null);
+      setWorkersLoading(false);
+      onLoadingChange?.(false);
+      if (cleanRemoteWorkerId) {
+        if (!selectedChannelIdRef.current) {
+          setSelectedChannelId(cleanRemoteWorkerId);
+        }
+        await fetchMessagesForChannel(cleanRemoteWorkerId, { silent: true });
+      }
+      return;
+    }
     setWorkersLoading(true);
     onLoadingChange?.(true);
     try {
@@ -789,7 +824,7 @@ export function RemoteMessagingView({
       setWorkersLoading(false);
       onLoadingChange?.(false);
     }
-  }, [fetchMessagesForChannel, onLoadingChange]);
+  }, [cleanRemoteWorkerId, fetchMessagesForChannel, isRemote, onLoadingChange]);
 
   useEffect(() => {
     void loadMentionsCatalog();
@@ -811,11 +846,13 @@ export function RemoteMessagingView({
   }, [selectedChannelId, fetchMessagesForChannel]);
 
   useSubstrateEvents({
-    tables: ['atax_local_workers', 'atax_remote_messages', 'atax_remote_chat_groups'],
+    tables: isRemote
+      ? ['atax_remote_messages', 'atax_remote_chat_groups']
+      : ['atax_local_workers', 'atax_remote_messages', 'atax_remote_chat_groups'],
     onEvent: (event) => {
       const table = String((event as { table?: string })?.table || '');
       if (table === 'atax_local_workers') {
-        void loadWorkers();
+        if (!isRemote) void loadWorkers();
         return;
       }
       if (table === 'atax_remote_chat_groups') {
@@ -832,6 +869,11 @@ export function RemoteMessagingView({
           ''
       ).trim();
       if (rowChannelId && rowChannelId !== activeId) {
+        if (isRemote) {
+          const isOwnDirect = cleanRemoteWorkerId && rowChannelId === cleanRemoteWorkerId;
+          const isParticipantGroup = groups.some((g) => g.groupId === rowChannelId);
+          if (!isOwnDirect && !isParticipantGroup) return;
+        }
         setUnreadChannelIds((prev) => ({ ...prev, [rowChannelId]: true }));
         void fetchMessagesForChannel(rowChannelId, { silent: true });
       }
@@ -847,9 +889,19 @@ export function RemoteMessagingView({
     return map;
   }, [workers]);
 
+  const remoteAgoraScope = useMemo(
+    () =>
+      buildRemoteAgoraScope({
+        isRemote,
+        remoteWorkerId: cleanRemoteWorkerId,
+        groups,
+      }),
+    [cleanRemoteWorkerId, groups, isRemote],
+  );
+
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return [...groups]
+    return [...remoteAgoraScope.visibleGroups]
       .filter((g) => {
         if (!q) return true;
         const hay = `${g.name} ${g.topic || ''} ${g.description || ''} ${g.groupId}`.toLowerCase();
@@ -862,7 +914,7 @@ export function RemoteMessagingView({
         const bLast = bMsgs.length > 0 ? Date.parse(bMsgs[bMsgs.length - 1]?.createdAt || '') || 0 : Date.parse(b.updatedAt || '') || 0;
         return bLast - aLast;
       });
-  }, [groups, searchQuery, messagesByChannel]);
+  }, [remoteAgoraScope.visibleGroups, searchQuery, messagesByChannel]);
 
   const sortedFilteredWorkers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -998,6 +1050,7 @@ export function RemoteMessagingView({
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageGroups) return;
     const cleanName = newGroupName.trim();
     if (!cleanName || groupSaving) return;
     setGroupSaving(true);
@@ -1038,7 +1091,7 @@ export function RemoteMessagingView({
 
   const handleUpdateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedGroup || groupSaving) return;
+    if (!canManageGroups || !selectedGroup || groupSaving) return;
     setGroupSaving(true);
     setChatError(null);
     try {
@@ -1067,7 +1120,7 @@ export function RemoteMessagingView({
   };
 
   const handleDeleteGroup = async () => {
-    if (!selectedGroup || groupSaving) return;
+    if (!canManageGroups || !selectedGroup || groupSaving) return;
     setGroupSaving(true);
     setChatError(null);
     try {
@@ -1198,7 +1251,7 @@ export function RemoteMessagingView({
           workerId: targetId,
           ...(isGroupChannel(targetId) ? { groupId: targetId } : {}),
           body: draft.trim() || `**Poll:** ${question}`,
-          senderLabel: 'ATAX Dashboard',
+          senderLabel: isRemote ? cleanRemoteWorkerId || 'ATAVerse Remote' : 'ATAX Dashboard',
           contentFormat: 'markdown',
           polls: [{ question, allowMultiple: pollAllowMultiple, options: cleanOptions }],
         }),
@@ -1389,7 +1442,7 @@ export function RemoteMessagingView({
           workerId: targetId,
           ...(isGroupChannel(targetId) ? { groupId: targetId } : {}),
           body: text,
-          senderLabel: 'ATAX Dashboard',
+          senderLabel: isRemote ? cleanRemoteWorkerId || 'ATAVerse Remote' : 'ATAX Dashboard',
           contentFormat: looksLikeHtmlFragment(text) ? 'html' : 'markdown',
           ...(selectedModel
             ? {
@@ -1498,20 +1551,25 @@ export function RemoteMessagingView({
 
   const activeHeaderTitle = selectedGroup
     ? `# ${selectedGroup.name}`
-    : selectedWorker
-      ? selectedWorker.hostname || getWorkerId(selectedWorker)
-      : '';
+    : isRemote && selectedChannelId && selectedChannelId === cleanRemoteWorkerId
+      ? 'ATAVerse Cloud'
+      : selectedWorker
+        ? selectedWorker.hostname || getWorkerId(selectedWorker)
+        : '';
 
   const getChatTitleById = useCallback(
     (chatId: string | null | undefined): string => {
       if (!chatId) return 'Chat';
+      if (isRemote && cleanRemoteWorkerId && chatId === cleanRemoteWorkerId) {
+        return 'ATAVerse Cloud';
+      }
       const grp = groups.find((g) => g.groupId === chatId);
       if (grp) return `# ${grp.name}`;
       const wrk = workers.find((w) => getWorkerId(w) === chatId);
       if (wrk) return wrk.hostname || getWorkerId(wrk);
       return chatId;
     },
-    [groups, workers],
+    [cleanRemoteWorkerId, groups, isRemote, workers],
   );
 
   const activePlanNode = useMemo(
@@ -1665,45 +1723,90 @@ export function RemoteMessagingView({
       });
     }
 
-    // ATAX Remote Device chat nodes
-    for (const worker of sortedFilteredWorkers) {
-      const id = getWorkerId(worker);
-      visibleChatIds.add(id);
-      const msgs = messagesByChannel[id] || [];
-      const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-      const hasUnread = Boolean(unreadChannelIds[id]);
-      const displayName = worker.hostname || id;
-      const linkedPlans = getPlansForChat(planNodes, id);
-      const preview = lastMsg
-        ? `${lastMsg.senderType === 'owner' ? 'You: ' : lastMsg.senderType === 'mcp_agent' ? 'AI: ' : ''}${lastMsg.body}`
-        : worker.online
-          ? 'Online · Drag edge handle to spawn a Plan node'
-          : 'Offline · 30-day history';
+    // Direct conversation nodes: Remote mode shows ONLY the single direct ATAVerse Cloud channel.
+    if (isRemote) {
+      const cloudId = remoteAgoraScope.cloudChannelId;
+      const qLower = searchQuery.trim().toLowerCase();
+      const cloudMatchesSearch =
+        !qLower ||
+        'ataverse cloud direct conversation'.includes(qLower) ||
+        (cloudId ? cloudId.toLowerCase().includes(qLower) : false);
+      if (cloudId && cloudMatchesSearch) {
+        visibleChatIds.add(cloudId);
+        const msgs = messagesByChannel[cloudId] || [];
+        const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+        const hasUnread = Boolean(unreadChannelIds[cloudId]);
+        const linkedPlans = getPlansForChat(planNodes, cloudId);
+        const preview = lastMsg
+          ? `${lastMsg.senderLabel || lastMsg.senderType}: ${lastMsg.body}`
+          : 'Direct conversation with ATAVerse Cloud';
 
-      items.push({
-        id,
-        title: displayName,
-        shortLabel: displayName,
-        subtitle: worker.platform || 'ATAX Remote',
-        description: preview,
-        meta:
-          linkedPlans.length > 0
-            ? `${linkedPlans.length} plan${linkedPlans.length === 1 ? '' : 's'} · ${formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline')}`
-            : formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline'),
-        statusLabel: hasUnread ? 'unread' : worker.online ? 'online' : 'offline',
-        statusTone: hasUnread || worker.online ? 'ok' : 'muted',
-        icon: <WorkerPlatformIcon platform={worker.platform} className="w-4 h-4" />,
-        allowSpawnChild: true,
-        spawnChildLabel: `Drag outward from ${displayName} to create a connected Plan node`,
-        onSpawnChild: () => handleSpawnPlanNodeForChat(id),
-        overlayFlush: true,
-        overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
-        overlaySubtitle: `${id} · ${linkedPlans.length} linked plan${linkedPlans.length === 1 ? '' : 's'}`,
-        dataAttributes: {
-          'data-testid': `remote-chat-worker-${id}`,
-          'data-agora-node-kind': 'chat-worker',
-        },
-      });
+        items.unshift({
+          id: cloudId,
+          title: 'ATAVerse Cloud',
+          shortLabel: 'ATAVerse Cloud',
+          subtitle: remotePlatform ? `Direct · ${remotePlatform}` : 'Direct conversation',
+          description: preview,
+          meta:
+            linkedPlans.length > 0
+              ? `${linkedPlans.length} plan${linkedPlans.length === 1 ? '' : 's'} · ${formatSidebarTime(lastMsg?.createdAt) || 'cloud'}`
+              : formatSidebarTime(lastMsg?.createdAt) || 'cloud',
+          statusLabel: hasUnread ? 'unread' : 'cloud',
+          statusTone: 'ok',
+          icon: <Cloud className="w-4 h-4 text-sky-300" />,
+          allowSpawnChild: true,
+          spawnChildLabel: 'Drag outward from ATAVerse Cloud to create a connected Plan node',
+          onSpawnChild: () => handleSpawnPlanNodeForChat(cloudId),
+          overlayFlush: true,
+          overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
+          overlaySubtitle: `ATAVerse Cloud · ${linkedPlans.length} linked plan${linkedPlans.length === 1 ? '' : 's'}`,
+          dataAttributes: {
+            'data-testid': 'remote-chat-cloud',
+            'data-agora-node-kind': 'chat-cloud',
+          },
+        });
+      }
+    } else {
+      // Cloud orchestrator mode: ATAX Remote Device chat nodes
+      for (const worker of sortedFilteredWorkers) {
+        const id = getWorkerId(worker);
+        visibleChatIds.add(id);
+        const msgs = messagesByChannel[id] || [];
+        const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+        const hasUnread = Boolean(unreadChannelIds[id]);
+        const displayName = worker.hostname || id;
+        const linkedPlans = getPlansForChat(planNodes, id);
+        const preview = lastMsg
+          ? `${lastMsg.senderType === 'owner' ? 'You: ' : lastMsg.senderType === 'mcp_agent' ? 'AI: ' : ''}${lastMsg.body}`
+          : worker.online
+            ? 'Online · Drag edge handle to spawn a Plan node'
+            : 'Offline · 30-day history';
+
+        items.push({
+          id,
+          title: displayName,
+          shortLabel: displayName,
+          subtitle: worker.platform || 'ATAX Remote',
+          description: preview,
+          meta:
+            linkedPlans.length > 0
+              ? `${linkedPlans.length} plan${linkedPlans.length === 1 ? '' : 's'} · ${formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline')}`
+              : formatSidebarTime(lastMsg?.createdAt) || (worker.online ? 'online' : 'offline'),
+          statusLabel: hasUnread ? 'unread' : worker.online ? 'online' : 'offline',
+          statusTone: hasUnread || worker.online ? 'ok' : 'muted',
+          icon: <WorkerPlatformIcon platform={worker.platform} className="w-4 h-4" />,
+          allowSpawnChild: true,
+          spawnChildLabel: `Drag outward from ${displayName} to create a connected Plan node`,
+          onSpawnChild: () => handleSpawnPlanNodeForChat(id),
+          overlayFlush: true,
+          overlayWidthClass: 'w-[min(1040px,calc(100vw-160px))]',
+          overlaySubtitle: `${id} · ${linkedPlans.length} linked plan${linkedPlans.length === 1 ? '' : 's'}`,
+          dataAttributes: {
+            'data-testid': `remote-chat-worker-${id}`,
+            'data-agora-node-kind': 'chat-worker',
+          },
+        });
+      }
     }
 
     // Linked Plan nodes (strictly tethered to an existing Chat node via parentId)
@@ -1742,7 +1845,9 @@ export function RemoteMessagingView({
       {
         id: 'agora-workspace',
         label: 'Agora',
-        subtitle: `${filteredGroups.length} groups · ${sortedFilteredWorkers.length} remotes · ${planNodes.length} plans · Drag-select or Cmd/Ctrl+click, then right-click for Group Chat`,
+        subtitle: isRemote
+          ? `ATAVerse Cloud · ${filteredGroups.length} group${filteredGroups.length === 1 ? '' : 's'} · ${planNodes.length} plan${planNodes.length === 1 ? '' : 's'}`
+          : `${filteredGroups.length} groups · ${sortedFilteredWorkers.length} remotes · ${planNodes.length} plans · Drag-select or Cmd/Ctrl+click, then right-click for Group Chat`,
         motif: 'cluster',
         tone: 'primary',
         items,
@@ -1752,8 +1857,11 @@ export function RemoteMessagingView({
     filteredGroups,
     getChatTitleById,
     handleSpawnPlanNodeForChat,
+    isRemote,
     messagesByChannel,
     planNodes,
+    remoteAgoraScope.cloudChannelId,
+    remotePlatform,
     searchQuery,
     sortedFilteredWorkers,
     unreadChannelIds,
@@ -1789,7 +1897,7 @@ export function RemoteMessagingView({
         });
       }
 
-      if (selectedWorkerIds.length > 0) {
+      if (canManageGroups && selectedWorkerIds.length > 0) {
         menuItems.push({
           id: 'create-group-chat',
           label:
@@ -1809,7 +1917,7 @@ export function RemoteMessagingView({
 
       return menuItems;
     },
-    [handleDetailItemChange, planNodes, workers],
+    [canManageGroups, handleDetailItemChange, planNodes, workers],
   );
 
   const activeLinkedPlans = useMemo(
@@ -1835,11 +1943,19 @@ export function RemoteMessagingView({
         getContextMenuItems={getAgoraContextMenuItems}
         activeDetailItemId={activeDetailNodeId}
         onDetailItemChange={handleDetailItemChange}
-        hoverHint="Double-click to open · Right-click for Group Chat · Drag dot for Plan"
+        hoverHint={
+          isRemote
+            ? 'Double-click to open · Drag dot for Plan'
+            : 'Double-click to open · Right-click for Group Chat · Drag dot for Plan'
+        }
         emptyText={
-          workersLoading && workers.length === 0
-            ? 'Loading Agora chats and remotes…'
-            : 'No chats yet. Use the + button in the header to create a Group Chat.'
+          isRemote
+            ? groupsLoading
+              ? 'Loading ATAVerse Cloud conversations…'
+              : 'Connect this device to start chatting with ATAVerse Cloud.'
+            : workersLoading && workers.length === 0
+              ? 'Loading Agora chats and remotes…'
+              : 'No chats yet. Use the + button in the header to create a Group Chat.'
         }
         floatingNotices={
           workersError ? (
@@ -1860,9 +1976,14 @@ export function RemoteMessagingView({
                 className="w-36 md:w-44 pl-7 pr-2 py-1 text-[11px] bg-transparent border-b border-white/[0.18] text-white/90 placeholder:text-white/40 focus:outline-none focus:border-white/45"
               />
             </div>
-            <span className="hidden md:inline text-[11px] font-mono text-white/55 whitespace-nowrap">
-              {onlineCount}/{workers.length} online
-            </span>
+            {!isRemote && (
+              <span
+                data-testid="agora-online-count"
+                className="hidden md:inline text-[11px] font-mono text-white/55 whitespace-nowrap"
+              >
+                {onlineCount}/{workers.length} online
+              </span>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1870,25 +1991,27 @@ export function RemoteMessagingView({
                 void loadGroups();
                 void loadMentionsCatalog();
               }}
-              title="Refresh chats, remotes & mentions catalog"
+              title={isRemote ? 'Refresh Cloud & group conversations' : 'Refresh chats, remotes & mentions catalog'}
               aria-label="Refresh Agora"
               className="p-1.5 text-white/65 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${workersLoading || groupsLoading ? 'animate-spin' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
-                setCreateGroupOpen(true);
-              }}
-              title="New Group Chat (drag from any Chat node to create a Plan)"
-              aria-label="New Group Chat"
-              data-testid="remote-messaging-new-group-btn"
-              className="p-1.5 text-white/75 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+            {canManageGroups && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewGroupMembers(workers.map(getWorkerId).filter(Boolean));
+                  setCreateGroupOpen(true);
+                }}
+                title="New Group Chat (drag from any Chat node to create a Plan)"
+                aria-label="New Group Chat"
+                data-testid="remote-messaging-new-group-btn"
+                className="p-1.5 text-white/75 hover:text-white transition-colors cursor-pointer bg-transparent border-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            )}
           </div>
         }
         renderDetailOverlay={(_item, closeOverlay) => (
@@ -2014,7 +2137,7 @@ export function RemoteMessagingView({
                     ))}
                   </div>
                 )}
-                {selectedGroup && (
+                {canManageGroups && selectedGroup && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2040,7 +2163,7 @@ export function RemoteMessagingView({
             </div>
 
             {/* Manage Group Popover */}
-            {manageGroupOpen && selectedGroup && (
+            {canManageGroups && manageGroupOpen && selectedGroup && (
               <form
                 onSubmit={(e) => void handleUpdateGroup(e)}
                 className="px-5 py-3 border-b border-white/[0.08] bg-transparent space-y-3 shrink-0"
@@ -2752,7 +2875,7 @@ export function RemoteMessagingView({
       />
 
       {/* Create Group Channel Modal */}
-      {createGroupOpen && (
+      {canManageGroups && createGroupOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <BaseTransparentWidget
             as="form"

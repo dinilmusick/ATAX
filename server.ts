@@ -690,8 +690,13 @@ app.get('/api/substrate/remote-chat-groups', async (req, res) => {
   try {
     const store = createRemoteControlStore(process.env as Record<string, string | undefined>, fetch);
     const limit = Math.min(200, Math.max(1, Number(req.query.limit || 100)));
-    const memberWorkerId =
-      typeof req.query.memberWorkerId === 'string' ? req.query.memberWorkerId.trim() || null : null;
+    const rawMemberWorkerId =
+      typeof req.query.workerId === 'string' && req.query.workerId.trim()
+        ? req.query.workerId
+        : typeof req.query.memberWorkerId === 'string'
+          ? req.query.memberWorkerId
+          : '';
+    const memberWorkerId = rawMemberWorkerId.trim() || null;
     const groups = await store.listChatGroups({ memberWorkerId, limit });
     res.json({ ok: true, configured: true, groups });
   } catch (err) {
