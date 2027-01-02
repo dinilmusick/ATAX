@@ -11,6 +11,11 @@ on:
         description: 'Optional exact public Worker URL for health probe (no credentials)'
         required: false
         type: string
+      d1_smoke_gate_only:
+        description: 'Run Worker syntax checks and D1 hot-state unit tests instead of full legacy gateway suite'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -29,10 +34,23 @@ jobs:
         with:
           node-version: '22'
       - name: Verify MCP gateway
+        env:
+          D1_SMOKE_GATE_ONLY: ${{ inputs.d1_smoke_gate_only }}
         run: |
           node --check tools/atax-mcp/worker.mjs
           node --check tools/atax-mcp/provider-accounts.mjs
-          node --test tools/atax-mcp/*.test.mjs
+          node --check tools/atax-mcp/data-api-ledger.mjs
+          node --check tools/atax-mcp/ledger-config.mjs
+          node --check tools/atax-mcp/d1-ledger.mjs
+          node --check tools/atax-mcp/d1-context-rpcs.mjs
+          node --check tools/atax-mcp/d1-dispatch-rpcs.mjs
+          node --check tools/atax-mcp/d1-rpc-router.mjs
+          node --check tools/atax-mcp/hydra-d1-metadata.mjs
+          if [ "$D1_SMOKE_GATE_ONLY" = "true" ]; then
+            node --test tools/atax-mcp/d1-ledger.test.mjs tools/atax-mcp/d1-rpc-router.test.mjs
+          else
+            node --test tools/atax-mcp/*.test.mjs
+          fi
       - name: Deploy Cloudflare Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.ATAX_MCP_CLOUDFLARE_API_TOKEN }}
