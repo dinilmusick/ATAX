@@ -411,6 +411,8 @@ export interface TerraBurrowExecResult {
   command: string;
   exitCode: number;
   output: string;
+  stdout: string;
+  stderr: string;
   statusCode: number | null;
   latencyMs: number;
   truncated?: boolean;
@@ -784,6 +786,7 @@ export class TerraService {
         `Burrow CLI — ${existing.name} (${existing.slug})`,
         'Available commands:',
         '  status | info                   Show Burrow state, endpoint, shards & capabilities',
+        '  links                           Show authoritative Frontend URL, API endpoints & Source Repo',
         '  health | ping                   Run a live HTTP health check against this Burrow',
         '  redeploy | restart              Trigger Burrow lifecycle control',
         '  pause | resume                  Pause or resume this Burrow',
@@ -792,6 +795,24 @@ export class TerraService {
         '  curl [-X METHOD] <path> [-d body]',
         '                                  curl-style HTTP request pinned to this Burrow origin',
         '  clear                           Clear local terminal buffer',
+      ].join('\n');
+    } else if (lower === 'links') {
+      const linkedCapabilities = await this.repo.listCapabilitiesForBurrow(burrowId);
+      const endpointLines = linkedCapabilities.map((c) => {
+        const epPath = c.endpointPath || '';
+        const fullUrl =
+          existing.appUrl && epPath
+            ? `${existing.appUrl.replace(/\/+$/, '')}/${epPath.replace(/^\/+/, '')}`
+            : epPath || '(no path configured)';
+        return `  - ${c.capabilityName || c.capabilitySlug || c.capabilityId} [${c.linkMode}]: ${fullUrl}`;
+      });
+      output = [
+        `Access & Links — ${existing.name} (${existing.slug})`,
+        `Frontend App URL: ${existing.uiEnabled && existing.appUrl ? existing.appUrl : existing.appUrl ? `${existing.appUrl} (UI disabled)` : '(none configured)'}`,
+        `Service Origin:   ${existing.appUrl || '(none configured)'}`,
+        `Source Repo:      ${existing.coreRepoUrl || '(none configured)'}`,
+        `API Endpoints (${linkedCapabilities.length}):`,
+        ...(endpointLines.length > 0 ? endpointLines : ['  (none linked)']),
       ].join('\n');
     } else if (lower === 'status' || lower === 'info') {
       const [shards, linkedCapabilities] = await Promise.all([
@@ -954,11 +975,16 @@ export class TerraService {
       },
     });
 
+    const stdout = ok ? output : '';
+    const stderr = ok ? '' : output;
+
     return {
       ok,
       command,
       exitCode,
       output,
+      stdout,
+      stderr,
       statusCode,
       latencyMs,
       ...(truncated ? { truncated: true } : {}),

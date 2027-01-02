@@ -80,6 +80,8 @@ interface TerraTerminalEntry {
   id: string;
   command: string;
   output: string;
+  stdout: string;
+  stderr: string;
   ok: boolean;
   exitCode: number;
   statusCode: number | null;
@@ -358,14 +360,20 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
         body: JSON.stringify({ command: cmd }),
       });
       const data = await res.json();
+      const rawOk = Boolean(res.ok && data.ok);
+      const rawOutput = res.ok
+        ? String(data.output ?? data.stdout ?? data.stderr ?? '')
+        : String(data.error || data.stderr || `Command failed (HTTP ${res.status})`);
+      const stdout = typeof data.stdout === 'string' ? data.stdout : rawOk ? rawOutput : '';
+      const stderr = typeof data.stderr === 'string' ? data.stderr : rawOk ? '' : rawOutput;
       const entry: TerraTerminalEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         command: cmd,
-        output: res.ok
-          ? String(data.output || '(no output)')
-          : String(data.error || `Command failed (HTTP ${res.status})`),
-        ok: Boolean(res.ok && data.ok),
-        exitCode: typeof data.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1,
+        output: rawOutput || '(no output)',
+        stdout,
+        stderr,
+        ok: rawOk,
+        exitCode: typeof data.exitCode === 'number' ? data.exitCode : rawOk ? 0 : 1,
         statusCode: typeof data.statusCode === 'number' ? data.statusCode : null,
         latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : 0,
         executedAt: String(data.executedAt || new Date().toISOString()),
@@ -379,10 +387,13 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       }
       setTimeout(() => terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to execute Burrow command.';
       const entry: TerraTerminalEntry = {
         id: `${Date.now()}-err`,
         command: cmd,
-        output: err instanceof Error ? err.message : 'Unable to execute Burrow command.',
+        output: errMsg,
+        stdout: '',
+        stderr: errMsg,
         ok: false,
         exitCode: 1,
         statusCode: null,
@@ -468,8 +479,20 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       {burrow.description && <p className="text-[11px] text-white/70">{burrow.description}</p>}
       {burrow.coreRepoUrl && (
         <div className="flex items-center gap-1.5 text-[10px] text-white/55">
-          <GitBranch className="w-3 h-3" />
-          <span className="truncate">{burrow.coreRepoUrl}</span>
+          <GitBranch className="w-3 h-3 shrink-0" />
+          {/^https?:\/\//i.test(burrow.coreRepoUrl) ? (
+            <a
+              href={burrow.coreRepoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="truncate text-sky-300 hover:underline inline-flex items-center gap-1"
+            >
+              <span className="truncate">{burrow.coreRepoUrl}</span>
+              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+            </a>
+          ) : (
+            <span className="truncate">{burrow.coreRepoUrl}</span>
+          )}
         </div>
       )}
 
@@ -486,7 +509,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       ) : inspectorTab === 'shell' ? (
         <div className="flex flex-col gap-2" data-testid="terra-burrow-terminal">
           <div className="flex flex-wrap gap-1">
-            {['help', 'status', 'health', 'GET /', 'clear'].map((quickCmd) => (
+            {['help', 'status', 'links', 'health', 'GET /', 'clear'].map((quickCmd) => (
               <button
                 key={quickCmd}
                 type="button"
@@ -500,17 +523,26 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
           </div>
           <div className="bg-black/40 border border-white/10 rounded-xs p-2.5 text-[11px] text-slate-200 min-h-[190px] max-h-[300px] overflow-y-auto flex flex-col gap-2">
             {(terminalLogsByBurrow[burrow.id] || []).length === 0 ? (
-              <div className="text-white/50">Connected to burrow@{burrow.slug}. Run help, status, health, or GET /.</div>
+              <div className="text-white/50">Connected to burrow@{burrow.slug}. Run help, status, links, health, or GET /.</div>
             ) : (
               (terminalLogsByBurrow[burrow.id] || []).map((entry) => (
                 <div key={entry.id} className="border-b border-white/[0.06] pb-1.5 last:border-b-0">
                   <div className="flex items-center justify-between gap-2 text-sky-300">
                     <span className="break-all">$ {entry.command}</span>
                     <span className={`text-[10px] shrink-0 ${entry.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
-                      {entry.statusCode ? `HTTP ${entry.statusCode}` : `exit ${entry.exitCode}`}
+                      {entry.statusCode ? `HTTP ${entry.statusCode} · ` : ''}exit {entry.exitCode}
+                      {entry.latencyMs > 0 ? ` · ${entry.latencyMs}ms` : ''}
                     </span>
                   </div>
-                  <pre className={`whitespace-pre-wrap break-words text-[10.5px] ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>{entry.output}</pre>
+                  {entry.stdout && (
+                    <pre className="whitespace-pre-wrap break-words text-[10.5px] text-slate-200">{entry.stdout}</pre>
+                  )}
+                  {entry.stderr && (
+                    <pre className="whitespace-pre-wrap break-words text-[10.5px] text-rose-300">{entry.stderr}</pre>
+                  )}
+                  {!entry.stdout && !entry.stderr && (
+                    <pre className={`whitespace-pre-wrap break-words text-[10.5px] ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>{entry.output}</pre>
+                  )}
                 </div>
               ))
             )}
@@ -546,7 +578,83 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap gap-1.5">
+          <div
+            data-testid="terra-access-endpoints"
+            className="rounded-xs border border-white/10 bg-black/25 p-2.5 flex flex-col gap-1.5 text-[11px]"
+          >
+            <div className="text-[10px] uppercase tracking-wider text-sky-300">Access &amp; Endpoints</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/50 shrink-0">Frontend URL</span>
+              {burrow.uiEnabled && burrow.appUrl && /^https?:\/\//i.test(burrow.appUrl) ? (
+                <a
+                  href={burrow.appUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-300 hover:underline truncate inline-flex items-center gap-1"
+                >
+                  <span className="truncate">{burrow.appUrl}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="text-white/40">{burrow.appUrl ? 'UI disabled' : 'None configured'}</span>
+              )}
+            </div>
+            {burrow.appUrl && !burrow.uiEnabled && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-white/50 shrink-0">Service Origin</span>
+                <span className="text-white/80 truncate">{burrow.appUrl}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/50 shrink-0">Source Repo</span>
+              {burrow.coreRepoUrl && /^https?:\/\//i.test(burrow.coreRepoUrl) ? (
+                <a
+                  href={burrow.coreRepoUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-300 hover:underline truncate inline-flex items-center gap-1"
+                >
+                  <span className="truncate">{burrow.coreRepoUrl}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="text-white/40">{burrow.coreRepoUrl || 'None configured'}</span>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/50 shrink-0">CLI Access</span>
+              <button
+                type="button"
+                onClick={() => setInspectorTab('shell')}
+                className="text-sky-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Terminal className="w-3 h-3" /> Open Shell / CLI
+              </button>
+            </div>
+            {burrow.linkedCapabilities.some((c) => Boolean(c.endpointPath)) && (
+              <div className="border-t border-white/[0.08] pt-1.5 mt-0.5 flex flex-col gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-white/45">API Endpoints</span>
+                {burrow.linkedCapabilities
+                  .filter((c) => Boolean(c.endpointPath))
+                  .map((c) => {
+                    const resolved =
+                      burrow.appUrl && /^https?:\/\//i.test(burrow.appUrl)
+                        ? `${burrow.appUrl.replace(/\/+$/, '')}/${c.endpointPath.replace(/^\/+/, '')}`
+                        : c.endpointPath;
+                    return (
+                      <div key={c.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="text-white/60 shrink-0">{c.capabilityName || c.capabilitySlug}</span>
+                        <span className="text-emerald-200/90 truncate">{resolved}</span>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[10px] uppercase tracking-wider text-white/55">Control Operations</div>
+            <div className="flex flex-wrap gap-1.5">
             <button type="button" onClick={() => void handleBurrowAction(burrow.id, 'health_check')} className="px-2 py-1 text-[10px] uppercase border border-white/20 rounded-xs inline-flex items-center gap-1 cursor-pointer hover:border-emerald-400">
               <Activity className="w-3 h-3 text-emerald-300" /> Health
             </button>
@@ -565,6 +673,7 @@ export function TerraView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
                 <Pause className="w-3 h-3 text-amber-300" /> Pause
               </button>
             )}
+            </div>
           </div>
 
           <div className="border-t border-white/[0.1] pt-2.5 flex flex-col gap-2">

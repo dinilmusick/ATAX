@@ -24,7 +24,10 @@ import {
   HydraServiceError,
 } from './service.ts';
 import { HydraAdapterError } from './adapters.ts';
-import { handleHydraFolderHeadShardRoute } from './folder-head-shard-service.ts';
+import {
+  getDefaultHydraFolderHeadShardService,
+  handleHydraFolderHeadShardRoute,
+} from './folder-head-shard-service.ts';
 import { sameOriginRequest } from '../../settingsControlPlane.ts';
 
 export interface HydraRouteAuthResult {
@@ -199,7 +202,24 @@ export async function dispatchHydraRequest(
   }
 
   try {
-    const fhsResult = await handleHydraFolderHeadShardRoute(request, owner);
+    const fhsService = getDefaultHydraFolderHeadShardService();
+    const fhsResult = await handleHydraFolderHeadShardRoute(request, owner, fhsService, {
+      hydrate: async () => {
+        try {
+          const [overview, assetsResult] = await Promise.all([
+            runtime.service.getOverview(owner),
+            runtime.service.listAssets(owner, { includeDeleted: false }),
+          ]);
+          fhsService.hydrateFromPersistedState(owner, {
+            shards: (overview?.shards || []) as any[],
+            folders: (overview?.folders || []) as any[],
+            assets: (assetsResult?.assets || []) as any[],
+          });
+        } catch {
+          // If persisted Hydra storage is unavailable, serve current in-memory state cleanly.
+        }
+      },
+    });
     if (fhsResult) {
       return safeResponse(fhsResult.status, fhsResult.body);
     }

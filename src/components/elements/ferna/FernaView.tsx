@@ -94,6 +94,8 @@ interface FernaCliEntry {
   id: string;
   command: string;
   output: string;
+  stdout: string;
+  stderr: string;
   ok: boolean;
   exitCode: number;
   dispatched?: boolean;
@@ -352,14 +354,20 @@ export function FernaView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
         body: JSON.stringify({ command: cmd }),
       });
       const data = await res.json();
+      const rawOk = Boolean(res.ok && data.ok);
+      const rawOutput = res.ok
+        ? String(data.output ?? data.stdout ?? data.stderr ?? '')
+        : String(data.error || data.stderr || `Command failed (HTTP ${res.status})`);
+      const stdout = typeof data.stdout === 'string' ? data.stdout : rawOk ? rawOutput : '';
+      const stderr = typeof data.stderr === 'string' ? data.stderr : rawOk ? '' : rawOutput;
       const entry: FernaCliEntry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         command: cmd,
-        output: res.ok
-          ? String(data.output || '(no output)')
-          : String(data.error || `Command failed (HTTP ${res.status})`),
-        ok: Boolean(res.ok && data.ok),
-        exitCode: typeof data.exitCode === 'number' ? data.exitCode : res.ok ? 0 : 1,
+        output: rawOutput || '(no output)',
+        stdout,
+        stderr,
+        ok: rawOk,
+        exitCode: typeof data.exitCode === 'number' ? data.exitCode : rawOk ? 0 : 1,
         dispatched: Boolean(data.dispatched),
         latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : 0,
       };
@@ -369,10 +377,13 @@ export function FernaView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
       }));
       await Promise.all([loadOverview(), loadActivity(selectedFurnace.id)]);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to execute Furnace command.';
       const entry: FernaCliEntry = {
         id: `${Date.now()}-err`,
         command: cmd,
-        output: err instanceof Error ? err.message : 'Unable to execute Furnace command.',
+        output: errMsg,
+        stdout: '',
+        stderr: errMsg,
         ok: false,
         exitCode: 1,
         latencyMs: 0,
@@ -473,8 +484,22 @@ export function FernaView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx
           )}
           {(cliLogsByFurnace[furnace.id] || []).map((entry) => (
             <div key={entry.id} className="border-t border-white/[0.08] pt-1">
-              <div className="text-amber-300">$ {entry.command}</div>
-              <pre className={`whitespace-pre-wrap break-words ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>{entry.output}</pre>
+              <div className="flex items-center justify-between gap-2 text-amber-300">
+                <span className="break-all">$ {entry.command}</span>
+                <span className={`text-[10px] shrink-0 ${entry.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {entry.dispatched ? 'queued · ' : ''}exit {entry.exitCode}
+                  {entry.latencyMs > 0 ? ` · ${entry.latencyMs}ms` : ''}
+                </span>
+              </div>
+              {entry.stdout && (
+                <pre className="whitespace-pre-wrap break-words text-slate-200">{entry.stdout}</pre>
+              )}
+              {entry.stderr && (
+                <pre className="whitespace-pre-wrap break-words text-rose-300">{entry.stderr}</pre>
+              )}
+              {!entry.stdout && !entry.stderr && (
+                <pre className={`whitespace-pre-wrap break-words ${entry.ok ? 'text-slate-200' : 'text-rose-300'}`}>{entry.output}</pre>
+              )}
             </div>
           ))}
         </div>

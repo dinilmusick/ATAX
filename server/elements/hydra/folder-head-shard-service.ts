@@ -68,6 +68,82 @@ export interface RegisterShardResult {
   recommendations: HeadRecommendation[];
 }
 
+export interface PersistedHydraShardInput {
+  shardId?: string;
+  shard_id?: string;
+  provider?: string;
+  providerFamily?: string;
+  accountAlias?: string;
+  account_alias?: string;
+  providerAccountId?: string | null;
+  provider_account_id?: string | null;
+  targetNamespace?: string | null;
+  target_namespace?: string | null;
+  label?: string;
+  storageClass?: string;
+  verifiedTotalBytes?: number | null;
+  verifiedUsedBytes?: number | null;
+}
+
+export interface PersistedHydraFolderInput {
+  folderId?: string;
+  folder_id?: string;
+  logicalPath?: string;
+  logical_path?: string;
+  name?: string;
+  parentFolderId?: string | null;
+  parent_folder_id?: string | null;
+  collectionKind?: FolderCollectionKind;
+}
+
+export interface PersistedHydraAssetInput {
+  assetId?: string;
+  asset_id?: string;
+  logicalPath?: string;
+  logical_path?: string;
+  folderPath?: string | null;
+  folder_path?: string | null;
+  sizeBytes?: number;
+  size_bytes?: number;
+  sha256?: string;
+  contentChecksum?: string;
+  primaryShardId?: string | null;
+  primary_shard_id?: string | null;
+  mirrorShardIds?: string[];
+  mirror_shard_ids?: string[];
+  deletedAt?: string | null;
+  deleted_at?: string | null;
+  updatedAt?: string;
+  updated_at?: string;
+}
+
+function normalizePersistedFolderPath(rawPath: string | null | undefined): string | null {
+  const cleaned = String(rawPath || '').trim().replace(/\/+/g, '/').replace(/\/+$/, '');
+  if (!cleaned || cleaned === '/') return null;
+  return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+}
+
+function deriveFolderPathFromAsset(asset: PersistedHydraAssetInput): string | null {
+  const explicit = normalizePersistedFolderPath(asset.folderPath ?? asset.folder_path);
+  if (explicit) return explicit;
+  const logical = normalizePersistedFolderPath(asset.logicalPath ?? asset.logical_path);
+  if (!logical) return null;
+  const lastSlash = logical.lastIndexOf('/');
+  if (lastSlash <= 0) return null;
+  return logical.slice(0, lastSlash);
+}
+
+function deterministicDerivedFolderId(folderPath: string): string {
+  const slug = folderPath
+    .replace(/^\/+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9/_-]+/g, '-')
+    .replace(/\//g, '__')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `folder:${slug || 'root'}`;
+}
+
 export class HydraFolderHeadShardService {
   readonly store: HydraStore;
   readonly adapter: HeadStorageAdapter;
@@ -242,6 +318,179 @@ export class HydraFolderHeadShardService {
     this.advisor.rejectRecommendation(recommendationId, ownerId, reason, nowMs);
   }
 
+  hydrateFromPersistedState(
+    ownerId: string,
+    state: {
+      shards?: PersistedHydraShardInput[];
+      folders?: PersistedHydraFolderInput[];
+      assets?: PersistedHydraAssetInput[];
+    },
+    nowMs = Date.now(),
+  ): { hydratedShards: number; hydratedFolders: number; hydratedAssets: number } {
+    let hydratedShards = 0;
+    let hydratedFolders = 0;
+    let hydratedAssets = 0;
+
+    const existingShardIds = new Set(this.store.listShards().map((s) => s.shardId));
+    for (const raw of state.shards || []) {
+      const shardId = String(raw.shardId ?? raw.shard_id ?? '').trim();
+      if (!shardId || existingShardIds.has(shardId)) continue;
+      const providerFamily = String(raw.providerFamily ?? raw.provider ?? 'generic').trim() || 'generic';
+      const accountRef =
+        String(raw.accountAlias ?? raw.account_alias ?? raw.providerAccountId ?? raw.provider_account_id ?? shardId).trim() ||
+        shardId;
+      const namespaceRef =
+        String(raw.targetNamespace ?? raw.target_namespace ?? accountRef).trim() || accountRef;
+      const label = String(raw.label ?? namespaceRef ?? shardId).trim() || shardId;
+      this.store.registerShard({
+        shardId,
+        providerFamily,
+        accountRef,
+        namespaceRef,
+        label,
+        storageClass: raw.storageClass || 'standard',
+        verifiedTotalBytes: typeof raw.verifiedTotalBytes === 'number' ? raw.verifiedTotalBytes : null,
+        verifiedUsedBytes: typeof raw.verifiedUsedBytes === 'number' ? raw.verifiedUsedBytes : null,
+      });
+      existingShardIds.add(shardId);
+      hydratedShards += 1;
+    }
+
+    const allShards = this.store.listShards();
+    const existingFolders = this.store.listFolders(ownerId);
+    const existingFolderIds = new Set(existingFolders.map((f) => f.folderId));
+    const existingFolderByName = new Map(existingFolders.map((f) => [f.name, f.folderId]));
+
+    for (const raw of state.folders || []) {
+      const name = normalizePersistedFolderPath(raw.logicalPath ?? raw.logical_path ?? raw.name) || String(raw.name || '').trim();
+      if (!name) continue;
+      const folderId = String(raw.folderId ?? raw.folder_id ?? '').trim() || deterministicDerivedFolderId(name);
+      if (existingFolderIds.has(folderId) || existingFolderByName.has(name)) continue;
+      const collectionKind: FolderCollectionKind =
+        raw.collectionKind ?? (name.startsWith('/git/') || name.startsWith('/remotes/') ? 'code_repos' : 'general_files');
+      this.store.createFolder({
+        folderId,
+        ownerId,
+        name,
+        parentFolderId: raw.parentFolderId ?? raw.parent_folder_id ?? null,
+        collectionKind,
+        nowMs,
+      });
+      existingFolderIds.add(folderId);
+      existingFolderByName.set(name, folderId);
+      hydratedFolders += 1;
+    }
+
+    const assetsByFolder = new Map<string, PersistedHydraAssetInput[]>();
+    for (const asset of state.assets || []) {
+      if (asset.deletedAt || asset.deleted_at) continue;
+      const folderPath = deriveFolderPathFromAsset(asset);
+      if (!folderPath) continue;
+      if (folderPath === '/_hydra_intra_backup' || folderPath.startsWith('/_hydra_intra_backup/')) continue;
+      const list = assetsByFolder.get(folderPath) || [];
+      list.push(asset);
+      assetsByFolder.set(folderPath, list);
+    }
+
+    const sortedFolderPaths = [...assetsByFolder.keys()].sort((a, b) => a.localeCompare(b));
+    for (const folderPath of sortedFolderPaths) {
+      const folderAssets = assetsByFolder.get(folderPath) || [];
+      const folderId = existingFolderByName.get(folderPath) || deterministicDerivedFolderId(folderPath);
+      if (!existingFolderIds.has(folderId)) {
+        const collectionKind: FolderCollectionKind =
+          folderPath.startsWith('/git/') || folderPath.startsWith('/remotes/') ? 'code_repos' : 'general_files';
+        this.store.createFolder({
+          folderId,
+          ownerId,
+          name: folderPath,
+          parentFolderId: null,
+          collectionKind,
+          nowMs,
+        });
+        existingFolderIds.add(folderId);
+        existingFolderByName.set(folderPath, folderId);
+        hydratedFolders += 1;
+      }
+
+      const existingHeads = this.store.listHeads(folderId, ownerId);
+      if (existingHeads.length === 0 && allShards.length > 0) {
+        const primaryShardIds = new Set<string>();
+        const mirrorShardIds = new Set<string>();
+        for (const a of folderAssets) {
+          const pid = String(a.primaryShardId ?? a.primary_shard_id ?? '').trim();
+          if (pid && existingShardIds.has(pid)) primaryShardIds.add(pid);
+          for (const mid of a.mirrorShardIds ?? a.mirror_shard_ids ?? []) {
+            const cleanedMid = String(mid || '').trim();
+            if (cleanedMid && existingShardIds.has(cleanedMid) && !primaryShardIds.has(cleanedMid)) {
+              mirrorShardIds.add(cleanedMid);
+            }
+          }
+        }
+        if (primaryShardIds.size === 0) {
+          const tail = folderPath.split('/').filter(Boolean).pop()?.toLowerCase() || '';
+          const matched = allShards.find(
+            (s) => s.accountRef.toLowerCase() === tail || s.namespaceRef.toLowerCase() === tail,
+          );
+          if (matched) primaryShardIds.add(matched.shardId);
+        }
+        const resolvedPrimary = primaryShardIds.size > 0 ? [...primaryShardIds] : [allShards[0]!.shardId];
+        this.store.addHead({
+          folderId,
+          ownerId,
+          headId: `head:main:${folderId}`,
+          label: 'Primary Head',
+          shardIds: resolvedPrimary,
+          makeMain: true,
+          nowMs,
+        });
+        if (mirrorShardIds.size > 0) {
+          this.store.addHead({
+            folderId,
+            ownerId,
+            headId: `head:mirror:${folderId}`,
+            label: 'Replica Head',
+            shardIds: [...mirrorShardIds],
+            makeMain: false,
+            nowMs,
+          });
+        }
+      }
+
+      const headsNow = this.store.listHeads(folderId, ownerId);
+      if (headsNow.length > 0) {
+        let existingAssetIds = new Set<string>();
+        try {
+          existingAssetIds = new Set(this.store.readFromMainHead(folderId, ownerId).assets.map((a) => a.assetId));
+        } catch {
+          existingAssetIds = new Set();
+        }
+        for (const a of folderAssets) {
+          const assetId = String(a.assetId ?? a.asset_id ?? '').trim();
+          const logicalPath = String(a.logicalPath ?? a.logical_path ?? '').trim();
+          if (!assetId || !logicalPath || existingAssetIds.has(assetId)) continue;
+          const updatedRaw = a.updatedAt ?? a.updated_at;
+          const updatedMs = updatedRaw ? Date.parse(updatedRaw) || nowMs : nowMs;
+          this.store.writeAssetToMainHead(
+            folderId,
+            ownerId,
+            {
+              assetId,
+              logicalPath,
+              sizeBytes: Number(a.sizeBytes ?? a.size_bytes ?? 0) || 0,
+              contentChecksum: String(a.contentChecksum ?? a.sha256 ?? '').trim() || 'unverified',
+              updatedMs,
+            },
+            nowMs,
+          );
+          existingAssetIds.add(assetId);
+          hydratedAssets += 1;
+        }
+      }
+    }
+
+    return { hydratedShards, hydratedFolders, hydratedAssets };
+  }
+
   getTopologyOverview(ownerId: string): HydraTopologyOverview {
     const folders = this.store.listFolders(ownerId);
     const shards = this.store.listShards();
@@ -335,6 +584,10 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
   }
 }
 
+export interface FolderHeadShardRouteOptions {
+  hydrate?: () => Promise<void>;
+}
+
 /**
  * Handles canonical Folder -> Head -> Shard HTTP routes under `/api/hydra/*`.
  * Returns `null` when the pathname is not a Folder/Head/Shard route.
@@ -343,6 +596,7 @@ export async function handleHydraFolderHeadShardRoute(
   request: Request,
   ownerId: string,
   service: HydraFolderHeadShardService = singletonService,
+  options?: FolderHeadShardRouteOptions,
 ): Promise<FolderHeadShardHttpResult | null> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -350,10 +604,12 @@ export async function handleHydraFolderHeadShardRoute(
 
   try {
     if (path === '/api/hydra/topology' && method === 'GET') {
+      if (options?.hydrate) await options.hydrate();
       return { status: 200, body: { ok: true, topology: service.getTopologyOverview(ownerId) } };
     }
 
     if (path === '/api/hydra/shards' && method === 'GET') {
+      if (options?.hydrate) await options.hydrate();
       return { status: 200, body: { ok: true, shards: service.listShards() } };
     }
 
@@ -377,6 +633,7 @@ export async function handleHydraFolderHeadShardRoute(
     }
 
     if (path === '/api/hydra/folders' && method === 'GET') {
+      if (options?.hydrate) await options.hydrate();
       const topology = service.getTopologyOverview(ownerId);
       return { status: 200, body: { ok: true, folders: topology.folders } };
     }
@@ -422,6 +679,7 @@ export async function handleHydraFolderHeadShardRoute(
 
     const assetsMatch = /^\/api\/hydra\/folders\/([^/]+)\/assets$/.exec(path);
     if (assetsMatch && method === 'GET') {
+      if (options?.hydrate) await options.hydrate();
       const folderId = decodeURIComponent(assetsMatch[1]!);
       return { status: 200, body: { ok: true, view: service.readFolderAssets(ownerId, folderId) } };
     }
