@@ -1,9 +1,19 @@
 /**
- * Cloudflare D1 implementations of ATAX workflow node dispatch & event outbox RPCs.
- * Targets atax-state D1 (ATAX_DB binding).
+ * Cloudflare D1 implementations of ATAX workflow node dispatch & event outbox RPCs (_v1).
+ * Matches 20261222120000_unified_gravity_event_workflows.sql and
+ * 20261222174024_reconcile_workflow_node_dispatches_and_rpcs.sql.
  */
 
-import { fromJson, nowIso, parsePositiveInt, toJson } from './d1-context-rpcs.mjs';
+import { addSecondsIso, clampInt, fromJson, nowIso, toJson } from './d1-context-rpcs.mjs';
+
+const TERMINAL_DISPATCH_STATUSES = new Set([
+  'succeeded',
+  'failed',
+  'timed_out',
+  'cancelled',
+  'rejected',
+  'expired',
+]);
 
 export function hydrateDispatchRow(row) {
   if (!row) return null;
@@ -66,338 +76,342 @@ export function hydrateOutboxRow(row) {
   };
 }
 
-function addSecondsIso(baseIso, seconds) {
-  const ms = Date.parse(baseIso) || Date.now();
-  return new Date(ms + parsePositiveInt(seconds, 60, 1, 86400) * 1000).toISOString();
+async function claimDispatch(db, consumerId, dispatchId, targetClasses, leaseSeconds, now) {
+  if (!consumerId) throw new Error('worker_id_in / consumer_id_in is required');
+  const leaseSecs = clampInt(leaseSeconds, 60, 10, 900);
+  const clauses = [
+    `status = 'pending'`,
+    `cancel_requested = 0`,
+    `(target_worker_id IS NULL OR target_worker_id = ?)`,
+  ];
+  const binds = [consumerId];
+  if (dispatchId && String(dispatchId).trim()) {
+    clauses.push(`dispatch_id = ?`);
+    binds.push(String(dispatchId).trim());
+  }
+  if (Array.isArray(targetClasses) && targetClasses.length > 0) {
+    const placeholders = targetClasses.map(() => '?').join(', ');
+    clauses.push(`target_class IN (${placeholders})`);
+    binds.push(...targetClasses.map(String));
+  }
+
+  const candidate = await db
+    .prepare(
+      `SELECT * FROM workflow_node_dispatches WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC LIMIT 1`,
+    )
+    .bind(...binds)
+    .first();
+  if (!candidate) return null;
+
+  const nextFence = Number(candidate.fencing_token ?? 1) + 1;
+  const envObj = fromJson(candidate.envelope_json, {});
+  const nextEnv = envObj && typeof envObj === 'object' ? { ...envObj, fenceToken: nextFence } : { fenceToken: nextFence };
+  const leaseUntil = addSecondsIso(now, leaseSecs);
+
+  await db
+    .prepare(
+      `UPDATE workflow_node_dispatches
+       SET status = 'accepted',
+           target_worker_id = ?,
+           fencing_token = ?,
+           lease_expires_at = ?,
+           accepted_at = COALESCE(accepted_at, ?),
+           heartbeat_at = ?,
+           updated_at = ?,
+           envelope_json = ?
+       WHERE dispatch_id = ? AND status = 'pending'`,
+    )
+    .bind(consumerId, nextFence, leaseUntil, now, now, now, toJson(nextEnv, '{}'), candidate.dispatch_id)
+    .run();
+
+  const updated = await db
+    .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
+    .bind(candidate.dispatch_id)
+    .first();
+  return hydrateDispatchRow(updated);
 }
 
 export async function handleD1DispatchRpc(db, fnName, args = {}) {
-  const now = nowIso(args.p_now);
+  const now = nowIso();
   switch (fnName) {
-    case 'atax_mcp_workflow_dispatch_insert': {
-      const id = String(args.p_id || args.p_dispatch_id || crypto.randomUUID());
-      const dispatchId = String(args.p_dispatch_id || id);
-      const idempotencyKey = String(args.p_idempotency_key || `${args.p_run_id}:${args.p_node_id}:${args.p_attempt ?? 1}`);
+    case 'atax_mcp_workflow_dispatch_create_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const payload = args.payload && typeof args.payload === 'object' ? args.payload : {};
+      const dispatchId = String(payload.dispatchId ?? '').trim();
+      const idemKey = String(payload.idempotencyKey ?? '').trim();
+      if (!owner) throw new Error('owner_subject_in is required');
+      if (!dispatchId || !idemKey) throw new Error('dispatchId and idempotencyKey are required');
+
       const existing = await db
         .prepare(`SELECT * FROM workflow_node_dispatches WHERE idempotency_key = ?`)
-        .bind(idempotencyKey)
+        .bind(idemKey)
         .first();
-      if (existing) return [hydrateDispatchRow(existing)];
-      const logicalKey = String(args.p_logical_key || `${args.p_run_id}:${args.p_node_id}`);
+      if (existing) {
+        if (existing.owner_subject !== owner) throw new Error('Dispatch owner authorization failed');
+        return hydrateDispatchRow(existing);
+      }
+
       await db
         .prepare(
           `INSERT INTO workflow_node_dispatches (
             id, dispatch_id, workflow_id, run_id, node_id, owner_subject, attempt,
             idempotency_key, logical_key, target_class, target_worker_id, status,
-            fencing_token, lease_expires_at, envelope_json, receipt_json,
-            fmrl_correlation_id, fmrl_depth, gravity_profile_id,
-            selected_provider, selected_account, selected_resource_id,
-            execution_evidence_json, cancel_requested, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?, ?, ?, '[]', 0, ?, ?)`,
+            fencing_token, lease_expires_at, envelope_json, fmrl_correlation_id,
+            fmrl_depth, gravity_profile_id, selected_provider, selected_account,
+            selected_resource_id, execution_evidence_json, cancel_requested, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         )
         .bind(
-          id,
           dispatchId,
-          String(args.p_workflow_id || ''),
-          String(args.p_run_id || ''),
-          String(args.p_node_id || ''),
-          String(args.p_owner_subject || ''),
-          parsePositiveInt(args.p_attempt, 1, 1, 100),
-          idempotencyKey,
-          logicalKey,
-          String(args.p_target_class || 'cloud_remote'),
-          args.p_target_worker_id ?? null,
-          String(args.p_status || 'pending'),
-          args.p_lease_expires_at ?? null,
-          toJson(args.p_envelope, '{}'),
-          args.p_fmrl_correlation_id ?? null,
-          Number(args.p_fmrl_depth ?? 0),
-          args.p_gravity_profile_id ?? null,
-          args.p_selected_provider ?? null,
-          args.p_selected_account ?? null,
-          args.p_selected_resource_id ?? null,
+          dispatchId,
+          String(payload.workflowId || ''),
+          String(payload.runId || ''),
+          String(payload.nodeId || ''),
+          owner,
+          clampInt(payload.attempt, 1, 1, 100),
+          idemKey,
+          String(payload.logicalKey || `${payload.runId || ''}:${payload.nodeId || ''}`),
+          String(payload.targetClass || 'remote_device'),
+          String(payload.targetWorkerId || '').trim() || null,
+          String(payload.status || 'pending'),
+          clampInt(payload.fencingToken, 1, 1, 1_000_000),
+          payload.leaseExpiresAt || null,
+          toJson(payload.envelope, '{}'),
+          String(payload.fmrlCorrelationId || '').trim() || null,
+          clampInt(payload.fmrlDepth, 0, 0, 100),
+          String(payload.gravityProfileId || '').trim() || null,
+          String(payload.selectedProvider || '').trim() || null,
+          String(payload.selectedAccount || '').trim() || null,
+          String(payload.selectedResourceId || '').trim() || null,
+          toJson(payload.executionEvidence, '[]'),
           now,
           now,
         )
         .run();
+
       const row = await db
         .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
         .bind(dispatchId)
         .first();
-      return row ? [hydrateDispatchRow(row)] : [];
+      return hydrateDispatchRow(row);
     }
 
-    case 'atax_mcp_workflow_dispatch_poll': {
-      const limit = parsePositiveInt(args.p_limit, 20, 1, 200);
-      const clauses = [`status = 'pending'`, `cancel_requested = 0`];
-      const binds = [];
-      if (args.p_owner_subject) {
-        clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
-      }
-      if (args.p_target_class) {
-        clauses.push(`target_class = ?`);
-        binds.push(String(args.p_target_class));
-      }
-      if (args.p_target_worker_id) {
-        clauses.push(`(target_worker_id IS NULL OR target_worker_id = ?)`);
-        binds.push(String(args.p_target_worker_id));
-      }
-      binds.push(limit);
+    case 'atax_mcp_workflow_dispatch_list_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const runId = String(args.run_id_in ?? '').trim();
       const res = await db
         .prepare(
-          `SELECT * FROM workflow_node_dispatches WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC LIMIT ?`,
+          `SELECT * FROM workflow_node_dispatches WHERE owner_subject = ? AND run_id = ? ORDER BY created_at ASC`,
         )
-        .bind(...binds)
+        .bind(owner, runId)
         .all();
       return (res?.results || []).map(hydrateDispatchRow);
     }
 
-    case 'atax_mcp_workflow_dispatch_accept': {
-      const dispatchId = String(args.p_dispatch_id || '');
-      const workerId = args.p_worker_id ?? args.p_target_worker_id ?? null;
-      const leaseUntil = addSecondsIso(now, args.p_lease_seconds ?? 60);
+    case 'atax_mcp_workflow_dispatch_claim_v1':
+      return claimDispatch(
+        db,
+        String(args.worker_id_in ?? '').trim(),
+        args.dispatch_id_in ?? null,
+        null,
+        args.lease_seconds_in,
+        now,
+      );
+
+    case 'atax_mcp_workflow_dispatch_claim_for_consumer_v1':
+      return claimDispatch(
+        db,
+        String(args.consumer_id_in ?? '').trim(),
+        args.dispatch_id_in ?? null,
+        args.target_classes_in ?? null,
+        args.lease_seconds_in,
+        now,
+      );
+
+    case 'atax_mcp_workflow_dispatch_heartbeat_v1': {
+      const workerId = String(args.worker_id_in ?? '').trim();
+      const dispatchId = String(args.dispatch_id_in ?? '').trim();
+      const fencingToken = Number(args.fencing_token_in);
+      const leaseSecs = clampInt(args.lease_seconds_in, 60, 10, 900);
+      const nextStatus = args.status_in === 'accepted' || args.status_in === 'running' ? args.status_in : 'running';
+
+      const row = await db
+        .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
+        .bind(dispatchId)
+        .first();
+      if (!row) return { ok: false, reason: 'not_found' };
+      if ((row.target_worker_id ?? null) !== workerId || Number(row.fencing_token) !== fencingToken) {
+        return {
+          ok: false,
+          reason: 'fencing_mismatch',
+          currentFencingToken: Number(row.fencing_token),
+          status: row.status,
+        };
+      }
+      if (row.status !== 'accepted' && row.status !== 'running') {
+        return {
+          ok: false,
+          reason: 'already_terminal',
+          status: row.status,
+          cancelRequested: Boolean(row.cancel_requested),
+        };
+      }
+      const leaseUntil = addSecondsIso(now, leaseSecs);
       await db
         .prepare(
           `UPDATE workflow_node_dispatches
-           SET status = 'running',
-               target_worker_id = COALESCE(?, target_worker_id),
-               fencing_token = fencing_token + 1,
-               accepted_at = COALESCE(accepted_at, ?),
-               heartbeat_at = ?,
-               lease_expires_at = ?,
-               updated_at = ?
-           WHERE dispatch_id = ? AND status IN ('pending', 'queued')`,
+           SET status = ?, lease_expires_at = ?, heartbeat_at = ?, updated_at = ?
+           WHERE dispatch_id = ?`,
         )
-        .bind(workerId, now, now, leaseUntil, now, dispatchId)
+        .bind(nextStatus, leaseUntil, now, now, dispatchId)
         .run();
+      const updated = await db
+        .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
+        .bind(dispatchId)
+        .first();
+      return {
+        ok: true,
+        dispatch: hydrateDispatchRow(updated),
+        cancelRequested: Boolean(updated?.cancel_requested),
+      };
+    }
+
+    case 'atax_mcp_workflow_dispatch_complete_v1': {
+      const workerId = String(args.worker_id_in ?? '').trim();
+      const dispatchId = String(args.dispatch_id_in ?? '').trim();
+      const fencingToken = Number(args.fencing_token_in);
+      const statusIn = String(args.status_in ?? '').trim();
+      if (!TERMINAL_DISPATCH_STATUSES.has(statusIn)) {
+        throw new Error(`Invalid terminal dispatch status: ${statusIn}`);
+      }
       const row = await db
         .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
         .bind(dispatchId)
         .first();
-      return row ? [hydrateDispatchRow(row)] : [];
-    }
-
-    case 'atax_mcp_workflow_dispatch_heartbeat': {
-      const dispatchId = String(args.p_dispatch_id || '');
-      const leaseUntil = addSecondsIso(now, args.p_lease_seconds ?? 60);
-      const hasToken = args.p_fencing_token !== undefined && args.p_fencing_token !== null;
-      const sql = hasToken
-        ? `UPDATE workflow_node_dispatches SET heartbeat_at = ?, lease_expires_at = ?, updated_at = ? WHERE dispatch_id = ? AND fencing_token = ?`
-        : `UPDATE workflow_node_dispatches SET heartbeat_at = ?, lease_expires_at = ?, updated_at = ? WHERE dispatch_id = ?`;
-      const binds = hasToken
-        ? [now, leaseUntil, now, dispatchId, Number(args.p_fencing_token)]
-        : [now, leaseUntil, now, dispatchId];
-      await db.prepare(sql).bind(...binds).run();
-      const row = await db
-        .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
-        .bind(dispatchId)
-        .first();
-      return row ? [hydrateDispatchRow(row)] : [];
-    }
-
-    case 'atax_mcp_workflow_dispatch_complete': {
-      const dispatchId = String(args.p_dispatch_id || '');
-      const status = String(args.p_status || 'completed');
-      const receiptJson = args.p_receipt === undefined ? null : toJson(args.p_receipt, 'null');
-      const evidenceJson =
-        args.p_execution_evidence === undefined ? null : toJson(args.p_execution_evidence, '[]');
-      const hasToken = args.p_fencing_token !== undefined && args.p_fencing_token !== null;
-      const whereClause = hasToken ? `WHERE dispatch_id = ? AND fencing_token = ?` : `WHERE dispatch_id = ?`;
-      const binds = [
-        status,
-        receiptJson,
-        evidenceJson,
-        args.p_error_code ?? null,
-        args.p_error_message ?? null,
-        now,
-        now,
-        dispatchId,
-      ];
-      if (hasToken) binds.push(Number(args.p_fencing_token));
+      if (!row) return { accepted: false, reason: 'not_found' };
+      if ((row.target_worker_id ?? null) !== workerId) {
+        return { accepted: false, reason: 'worker_mismatch' };
+      }
+      if (Number(row.fencing_token) !== fencingToken) {
+        return {
+          accepted: false,
+          reason: 'stale_fencing_token',
+          currentFencingToken: Number(row.fencing_token),
+          status: row.status,
+        };
+      }
+      if (TERMINAL_DISPATCH_STATUSES.has(row.status)) {
+        return { accepted: true, duplicate: true, dispatch: hydrateDispatchRow(row) };
+      }
+      const receipt = args.receipt_in ?? null;
+      const errCode = receipt?.error?.code ? String(receipt.error.code) : null;
+      const errMsg = receipt?.error?.message ? String(receipt.error.message) : null;
       await db
         .prepare(
           `UPDATE workflow_node_dispatches
-           SET status = ?,
-               receipt_json = COALESCE(?, receipt_json),
-               execution_evidence_json = COALESCE(?, execution_evidence_json),
-               error_code = ?,
-               error_message = ?,
-               completed_at = ?,
-               updated_at = ?
-           ${whereClause}`,
+           SET status = ?, receipt_json = ?, error_code = ?, error_message = ?,
+               completed_at = ?, updated_at = ?
+           WHERE dispatch_id = ?`,
         )
-        .bind(...binds)
+        .bind(statusIn, receipt === null ? null : toJson(receipt, 'null'), errCode, errMsg, now, now, dispatchId)
         .run();
-      const row = await db
+      const updated = await db
         .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
         .bind(dispatchId)
         .first();
-      return row ? [hydrateDispatchRow(row)] : [];
+      return { accepted: true, duplicate: false, dispatch: hydrateDispatchRow(updated) };
     }
 
-    case 'atax_mcp_workflow_dispatch_list': {
-      const limit = parsePositiveInt(args.p_limit, 100, 1, 500);
-      const clauses = [];
-      const binds = [];
-      if (args.p_owner_subject) {
-        clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
-      }
-      if (args.p_run_id) {
-        clauses.push(`run_id = ?`);
-        binds.push(String(args.p_run_id));
-      }
-      if (args.p_workflow_id) {
-        clauses.push(`workflow_id = ?`);
-        binds.push(String(args.p_workflow_id));
-      }
-      if (args.p_status) {
-        clauses.push(`status = ?`);
-        binds.push(String(args.p_status));
-      }
-      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-      binds.push(limit);
-      const res = await db
-        .prepare(`SELECT * FROM workflow_node_dispatches ${where} ORDER BY created_at ASC LIMIT ?`)
-        .bind(...binds)
-        .all();
-      return (res?.results || []).map(hydrateDispatchRow);
-    }
-
-    case 'atax_mcp_workflow_dispatch_cancel': {
-      const reason = args.p_reason ?? args.p_cancel_reason ?? 'cancelled';
-      const clauses = [];
-      const binds = [reason, now, now];
-      if (args.p_dispatch_id) {
+    case 'atax_mcp_workflow_dispatch_cancel_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const runId = String(args.run_id_in ?? '').trim();
+      if (!owner || !runId) throw new Error('owner_subject_in and run_id_in are required');
+      const reason = String(args.reason_in || '').trim() || 'cancelled_by_coordinator';
+      const clauses = [`owner_subject = ?`, `run_id = ?`, `status IN ('pending', 'accepted', 'running')`];
+      const binds = [reason, now, now, owner, runId];
+      if (args.dispatch_id_in) {
         clauses.push(`dispatch_id = ?`);
-        binds.push(String(args.p_dispatch_id));
+        binds.push(String(args.dispatch_id_in));
       }
-      if (args.p_run_id) {
-        clauses.push(`run_id = ?`);
-        binds.push(String(args.p_run_id));
-      }
-      if (args.p_owner_subject) {
-        clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
-      }
-      if (!clauses.length) return [];
-      await db
+      const res = await db
         .prepare(
           `UPDATE workflow_node_dispatches
            SET cancel_requested = 1,
                cancel_reason = ?,
-               status = CASE WHEN status IN ('pending', 'queued') THEN 'cancelled' ELSE status END,
-               completed_at = CASE WHEN status IN ('pending', 'queued') THEN ? ELSE completed_at END,
+               status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
+               completed_at = CASE WHEN status = 'pending' THEN ? ELSE completed_at END,
                updated_at = ?
            WHERE ${clauses.join(' AND ')}`,
         )
         .bind(...binds)
         .run();
-      const selectBinds = binds.slice(3);
-      const res = await db
-        .prepare(`SELECT * FROM workflow_node_dispatches WHERE ${clauses.join(' AND ')}`)
-        .bind(...selectBinds)
-        .all();
-      return (res?.results || []).map(hydrateDispatchRow);
+      return { cancelledCount: Number(res?.meta?.changes ?? 0), runId };
     }
 
-    case 'atax_mcp_workflow_dispatch_reclaim_expired': {
-      const limit = parsePositiveInt(args.p_limit, 50, 1, 500);
-      const expired = await db
-        .prepare(
-          `SELECT dispatch_id FROM workflow_node_dispatches
-           WHERE status IN ('running', 'accepted') AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
-           ORDER BY lease_expires_at ASC LIMIT ?`,
-        )
-        .bind(now, limit)
+    case 'atax_mcp_workflow_dispatch_reconcile_expired_v1': {
+      const runId = args.run_id_in ? String(args.run_id_in).trim() : null;
+      const clauses = [`status IN ('accepted', 'running')`, `lease_expires_at IS NOT NULL`, `lease_expires_at < ?`];
+      const binds = [now];
+      if (runId) {
+        clauses.push(`run_id = ?`);
+        binds.push(runId);
+      }
+      const stale = await db
+        .prepare(`SELECT dispatch_id FROM workflow_node_dispatches WHERE ${clauses.join(' AND ')}`)
+        .bind(...binds)
         .all();
-      const ids = (expired?.results || []).map((r) => r.dispatch_id);
-      if (!ids.length) return [];
       const out = [];
-      for (const dispatchId of ids) {
+      for (const item of stale?.results || []) {
         await db
           .prepare(
             `UPDATE workflow_node_dispatches
-             SET status = 'pending', attempt = attempt + 1, fencing_token = fencing_token + 1,
-                 lease_expires_at = NULL, updated_at = ?
+             SET status = 'expired',
+                 error_code = COALESCE(error_code, 'LEASE_EXPIRED'),
+                 error_message = COALESCE(error_message, 'Execution lease expired before receipt was received.'),
+                 completed_at = COALESCE(completed_at, ?),
+                 updated_at = ?
              WHERE dispatch_id = ?`,
           )
-          .bind(now, dispatchId)
+          .bind(now, now, item.dispatch_id)
           .run();
         const row = await db
           .prepare(`SELECT * FROM workflow_node_dispatches WHERE dispatch_id = ?`)
-          .bind(dispatchId)
+          .bind(item.dispatch_id)
           .first();
         if (row) out.push(hydrateDispatchRow(row));
       }
       return out;
     }
 
-    case 'atax_mcp_workflow_outbox_insert': {
-      const eventId = String(args.p_event_id || `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`);
-      const idempotencyKey = String(args.p_idempotency_key || `${args.p_run_id}:${args.p_event_type}:${args.p_dispatch_id || ''}`);
-      const existing = await db
-        .prepare(`SELECT * FROM workflow_event_outbox WHERE idempotency_key = ?`)
-        .bind(idempotencyKey)
-        .first();
-      if (existing) return [hydrateOutboxRow(existing)];
-      await db
-        .prepare(
-          `INSERT INTO workflow_event_outbox (
-            event_id, owner_subject, event_type, workflow_id, run_id, dispatch_id,
-            node_id, target_class, gravity_profile_id, correlation_id,
-            idempotency_key, status, delivery_attempts, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
-        )
-        .bind(
-          eventId,
-          String(args.p_owner_subject || ''),
-          String(args.p_event_type || 'workflow.event'),
-          String(args.p_workflow_id || ''),
-          String(args.p_run_id || ''),
-          args.p_dispatch_id ?? null,
-          args.p_node_id ?? null,
-          args.p_target_class ?? null,
-          args.p_gravity_profile_id ?? null,
-          args.p_correlation_id ?? null,
-          idempotencyKey,
-          now,
-        )
-        .run();
-      const row = await db
-        .prepare(`SELECT * FROM workflow_event_outbox WHERE event_id = ?`)
-        .bind(eventId)
-        .first();
-      return row ? [hydrateOutboxRow(row)] : [];
-    }
-
-    case 'atax_mcp_workflow_outbox_claim': {
-      const limit = parsePositiveInt(args.p_limit, 25, 1, 200);
-      const claimedBy = String(args.p_claimed_by || args.p_worker_id || 'worker');
-      const leaseUntil = addSecondsIso(now, args.p_lease_seconds ?? 60);
-      const clauses = [`(status = 'pending' OR (status = 'claimed' AND lease_expires_at <= ?))`];
+    case 'atax_mcp_workflow_outbox_poll_v1': {
+      const consumerId = String(args.consumer_id_in ?? '').trim();
+      if (!consumerId) throw new Error('consumer_id_in is required');
+      const limit = clampInt(args.limit_in, 10, 1, 50);
+      const leaseSecs = clampInt(args.lease_seconds_in, 30, 5, 300);
+      const leaseUntil = addSecondsIso(now, leaseSecs);
+      const clauses = [`(status = 'pending' OR (status = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))`];
       const binds = [now];
-      if (args.p_target_class) {
-        clauses.push(`target_class = ?`);
-        binds.push(String(args.p_target_class));
+      if (Array.isArray(args.target_classes_in) && args.target_classes_in.length > 0) {
+        const ph = args.target_classes_in.map(() => '?').join(', ');
+        clauses.push(`(target_class IS NULL OR target_class IN (${ph}))`);
+        binds.push(...args.target_classes_in.map(String));
       }
       binds.push(limit);
-      const pending = await db
+      const picked = await db
         .prepare(
           `SELECT event_id FROM workflow_event_outbox WHERE ${clauses.join(' AND ')} ORDER BY created_at ASC LIMIT ?`,
         )
         .bind(...binds)
         .all();
       const out = [];
-      for (const item of pending?.results || []) {
+      for (const item of picked?.results || []) {
         await db
           .prepare(
             `UPDATE workflow_event_outbox
              SET status = 'claimed', claimed_by = ?, lease_expires_at = ?, delivery_attempts = delivery_attempts + 1
              WHERE event_id = ?`,
           )
-          .bind(claimedBy, leaseUntil, item.event_id)
+          .bind(consumerId, leaseUntil, item.event_id)
           .run();
         const row = await db
           .prepare(`SELECT * FROM workflow_event_outbox WHERE event_id = ?`)
@@ -406,6 +420,23 @@ export async function handleD1DispatchRpc(db, fnName, args = {}) {
         if (row) out.push(hydrateOutboxRow(row));
       }
       return out;
+    }
+
+    case 'atax_mcp_workflow_outbox_ack_v1': {
+      const consumerId = String(args.consumer_id_in ?? '').trim();
+      const eventId = String(args.event_id_in ?? '').trim();
+      const res = await db
+        .prepare(
+          `UPDATE workflow_event_outbox
+           SET status = 'processed', processed_at = ?
+           WHERE event_id = ? AND (claimed_by IS NULL OR claimed_by = ?)`,
+        )
+        .bind(now, eventId, consumerId)
+        .run();
+      if (Number(res?.meta?.changes ?? 0) === 0) {
+        return { acked: false, eventId };
+      }
+      return { acked: true, eventId, status: 'processed' };
     }
 
     default:
