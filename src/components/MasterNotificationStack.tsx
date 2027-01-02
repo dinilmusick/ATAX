@@ -16,6 +16,7 @@ import {
 } from '../utils/masterCanvas';
 import type { ActiveTab } from '../types/substrate';
 import { BaseTransparentWidget } from './ui/BaseTransparentWidget';
+import { isParticipantGroupForWorker } from '../utils/remoteClientMode';
 
 export interface MasterNotificationItem {
   id: string;
@@ -32,11 +33,14 @@ export interface MasterNotificationStackProps {
   refreshTick?: number;
   onNavigateTab?: (tab: ActiveTab) => void;
   onDragHandlePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
+  isRemote?: boolean;
+  remoteWorkerId?: string | null;
 }
 
 interface RawGroup {
   groupId?: string;
   name?: string;
+  memberWorkerIds?: string[];
 }
 
 interface RawWorker {
@@ -102,6 +106,8 @@ export function MasterNotificationStack({
   refreshTick = 0,
   onNavigateTab,
   onDragHandlePointerDown,
+  isRemote = false,
+  remoteWorkerId = null,
 }: MasterNotificationStackProps) {
   const [items, setItems] = useState<MasterNotificationItem[]>([]);
   const [dismissedIds, setDismissedIds] = useState<string[]>(() => loadDismissedNotificationIds());
@@ -126,14 +132,23 @@ export function MasterNotificationStack({
       const skipGroups = unavailableRoutesRef.current.has('groups');
       const skipMessages = unavailableRoutesRef.current.has('messages');
 
+      const cleanRemoteWorkerId = (remoteWorkerId || '').trim();
+      const groupsUrl = isRemote
+        ? cleanRemoteWorkerId
+          ? `/api/substrate/remote-chat-groups?workerId=${encodeURIComponent(cleanRemoteWorkerId)}&limit=100`
+          : null
+        : '/api/substrate/remote-chat-groups?limit=100';
+
       const [approvalsRes, groupsRes, workersRes] = await Promise.allSettled([
-        skipApprovals
+        skipApprovals || isRemote
           ? Promise.resolve(null)
           : fetch('/api/agora/approvals?status=pending&limit=15', { credentials: 'include' }),
-        skipGroups
+        skipGroups || !groupsUrl
           ? Promise.resolve(null)
-          : fetch('/api/substrate/remote-chat-groups?limit=100', { cache: 'no-store' }),
-        fetch('/api/substrate/remote-compute-environments', { cache: 'no-store' }),
+          : fetch(groupsUrl, { cache: 'no-store' }),
+        isRemote
+          ? Promise.resolve(null)
+          : fetch('/api/substrate/remote-compute-environments', { cache: 'no-store' }),
       ]);
 
       const nextItems: MasterNotificationItem[] = [];
@@ -176,7 +191,10 @@ export function MasterNotificationStack({
         } else if (groupsRes.value.ok) {
           anySucceeded = true;
           const data = (await groupsRes.value.json().catch(() => ({}))) as { groups?: RawGroup[] };
-          const groups = Array.isArray(data.groups) ? data.groups : [];
+          const rawGroups = Array.isArray(data.groups) ? data.groups : [];
+          const groups = isRemote
+            ? rawGroups.filter((g) => isParticipantGroupForWorker(g, cleanRemoteWorkerId))
+            : rawGroups;
           for (const g of groups.slice(0, 4)) {
             if (g?.groupId) {
               channels.push({ id: g.groupId, isGroup: true, label: g.name || 'Group Chat' });
@@ -185,7 +203,16 @@ export function MasterNotificationStack({
         }
       }
 
-      if (workersRes.status === 'fulfilled') {
+      if (isRemote) {
+        if (cleanRemoteWorkerId) {
+          anySucceeded = true;
+          channels.unshift({
+            id: cleanRemoteWorkerId,
+            isGroup: false,
+            label: 'ATAVerse Cloud',
+          });
+        }
+      } else if (workersRes.status === 'fulfilled' && workersRes.value) {
         if (workersRes.value.status === 503) {
           sawUnconfigured503 = true;
         } else if (workersRes.value.ok) {
@@ -283,7 +310,7 @@ export function MasterNotificationStack({
       setLoading(false);
       isFetchingRef.current = false;
     }
-  }, []);
+  }, [isRemote, remoteWorkerId]);
 
   useEffect(() => {
     void loadNotifications();
@@ -409,14 +436,14 @@ export function MasterNotificationStack({
                 {loading
                   ? 'Checking messages…'
                   : ledgerUnconfigured
-                    ? 'Ledger not configured'
+                    ? 'Cloud messaging not configured'
                     : backendOffline
                       ? 'Notifications offline'
                       : 'All caught up'}
               </p>
               <p className="mt-0.5 text-[11px] text-white/40 leading-snug">
                 {ledgerUnconfigured
-                  ? 'Set Supabase credentials on server to stream live Agora alerts.'
+                  ? 'Connect your cloud workspace to stream live Agora alerts.'
                   : backendOffline
                     ? 'Unable to reach Agora messages right now.'
                     : 'No unread messages or pending approvals.'}
