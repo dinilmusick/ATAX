@@ -1,52 +1,60 @@
 /**
- * Cloudflare D1 Hot-State RPC & REST Router for ATAX.
- * Intercepts high-frequency hot execution RPCs and table reads on atax-state D1
- * (ATAX_DB on TODADJP, $0 egress), while leaving Auth, Vault, Brains, Goals,
- * Capabilities, and saved/task workflows on Supabase.
+ * Cloudflare D1 Hot-State RPC & REST Router for ATAX (_v1 parity).
+ * Routes hot execution state (context records/cache, temporary workflows, runs,
+ * dispatches, outbox, checkpoints) to atax-state D1 (ATAX_DB on TODADJP, $0 egress).
+ * Auth, Vault, Brains, Goals, Capabilities, saved/task workflows stay on Supabase.
  */
 
-import {
-  fromJson,
-  handleD1ContextRpc,
-  nowIso,
-  parsePositiveInt,
-  toJson,
-} from './d1-context-rpcs.mjs';
-import {
-  handleD1DispatchRpc,
-  hydrateDispatchRow,
-} from './d1-dispatch-rpcs.mjs';
+import { addSecondsIso, clampInt, fromJson, handleD1ContextRpc, nowIso, toJson } from './d1-context-rpcs.mjs';
+import { handleD1DispatchRpc, hydrateDispatchRow } from './d1-dispatch-rpcs.mjs';
 
 export function isD1HotStateEnabled(env) {
-  if (!env || !env.ATAX_DB || typeof env.ATAX_DB.prepare !== 'function') {
-    return false;
-  }
+  if (!env || !env.ATAX_DB || typeof env.ATAX_DB.prepare !== 'function') return false;
   const mode = String(env.ATAX_HOT_STATE_TRANSPORT || '').trim().toLowerCase();
   return mode === 'cloudflare-d1' || mode === 'd1' || mode === 'enabled' || mode === 'true';
 }
 
-function hydrateWorkflowRow(row) {
+function hydrateWorkflowCamel(row) {
   if (!row) return null;
   return {
     id: row.id,
     kind: row.kind,
-    owner_subject: row.owner_subject,
-    task_id: row.task_id ?? null,
+    ownerId: row.owner_subject,
+    taskId: row.task_id ?? null,
     slug: row.slug ?? null,
     name: row.name,
     description: row.description ?? '',
     definition: fromJson(row.definition_json, {}),
-    tags: fromJson(row.tags_json, []),
     revision: Number(row.revision ?? 1),
     status: row.status,
-    last_run_id: row.last_run_id ?? null,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-    expires_at: row.expires_at ?? null,
+    lastRunId: row.last_run_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: row.expires_at ?? null,
   };
 }
 
-function hydrateRunRow(row) {
+function hydrateRunCamel(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    workflowId: row.workflow_id,
+    workflowRevision: Number(row.workflow_revision ?? 1),
+    ownerId: row.owner_subject,
+    status: row.status,
+    nodeSummaries: fromJson(row.node_summaries_json, []),
+    finalOutputSummary:
+      row.final_output_summary_json == null ? null : fromJson(row.final_output_summary_json, null),
+    failure: row.failure_json == null ? null : fromJson(row.failure_json, null),
+    durationMs: Number(row.duration_ms ?? 0),
+    startedAt: row.started_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at ?? null,
+    expiresAt: row.expires_at ?? null,
+  };
+}
+
+function hydrateRunSnake(row) {
   if (!row) return null;
   return {
     id: row.id,
@@ -73,31 +81,43 @@ function hydrateRunRow(row) {
   };
 }
 
-function hydrateCheckpointRow(row) {
+function hydrateCheckpointCamel(row, includePayload = true) {
   if (!row) return null;
-  return {
+  const base = {
     id: row.id,
-    workflow_id: row.workflow_id,
-    run_id: row.run_id,
-    owner_subject: row.owner_subject,
-    node_id: row.node_id,
+    workflowId: row.workflow_id,
+    runId: row.run_id,
+    nodeId: row.node_id,
     phase: row.phase,
-    payload: fromJson(row.payload_json, null),
-    size_bytes: Number(row.size_bytes ?? 0),
+    sizeBytes: Number(row.size_bytes ?? 0),
     truncated: Boolean(row.truncated),
     redacted: Boolean(row.redacted),
-    captured_at: row.captured_at,
-    expires_at: row.expires_at ?? null,
+    capturedAt: row.captured_at,
   };
+  if (includePayload) base.payload = fromJson(row.payload_json, null);
+  return base;
 }
 
 export async function handleD1WorkflowRpc(db, fnName, args = {}) {
-  const now = nowIso(args.p_now);
+  const now = nowIso();
   switch (fnName) {
-    case 'atax_mcp_workflow_record_upsert': {
-      const kind = String(args.p_kind || 'temporary');
-      if (kind !== 'temporary') return undefined; // saved/task workflows stay on Supabase
-      const id = String(args.p_id || `w_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
+    case 'atax_mcp_workflow_record_upsert_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const p = args.payload && typeof args.payload === 'object' ? args.payload : {};
+      const kind = String(p.kind || 'temporary').trim() || 'temporary';
+      if (kind !== 'temporary') return undefined; // saved & task workflows remain on Supabase
+      const id = String(p.id ?? '').trim();
+      if (!owner) throw new Error('owner_subject_in is required');
+      if (!id) throw new Error('workflow id is required');
+
+      const existing = await db.prepare(`SELECT * FROM atax_capability_workflows WHERE id = ?`).bind(id).first();
+      if (existing) {
+        if (existing.owner_subject !== owner) throw new Error('Workflow owner authorization failed');
+        if (existing.expires_at && existing.expires_at <= now) throw new Error('Temporary workflow has expired');
+      }
+      const expiresAt = p.expiresAt || addSecondsIso(now, 86400);
+      const name = String(p.name || p.definition?.name || id).trim() || id;
+      const desc = String(p.description ?? p.definition?.description ?? '');
       await db
         .prepare(
           `INSERT INTO atax_capability_workflows (
@@ -106,10 +126,11 @@ export async function handleD1WorkflowRpc(db, fnName, args = {}) {
             created_at, updated_at, expires_at
           ) VALUES (?, 'temporary', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
+            task_id = COALESCE(excluded.task_id, task_id),
+            slug = COALESCE(excluded.slug, slug),
             name = excluded.name,
             description = excluded.description,
             definition_json = excluded.definition_json,
-            tags_json = excluded.tags_json,
             revision = excluded.revision,
             status = excluded.status,
             last_run_id = COALESCE(excluded.last_run_id, last_run_id),
@@ -118,203 +139,135 @@ export async function handleD1WorkflowRpc(db, fnName, args = {}) {
         )
         .bind(
           id,
-          String(args.p_owner_subject || ''),
-          args.p_task_id ?? null,
-          args.p_slug ?? null,
-          String(args.p_name || 'Untitled Workflow'),
-          String(args.p_description || ''),
-          toJson(args.p_definition, '{}'),
-          toJson(args.p_tags, '[]'),
-          parsePositiveInt(args.p_revision, 1, 1, 100000),
-          String(args.p_status || 'active'),
-          args.p_last_run_id ?? null,
-          now,
-          now,
-          args.p_expires_at ?? new Date(Date.now() + 24 * 3600_000).toISOString(),
+          owner,
+          String(p.taskId || '').trim() || null,
+          String(p.slug || '').trim() || null,
+          name,
+          desc,
+          toJson(p.definition, '{}'),
+          toJson(p.tags, '[]'),
+          clampInt(p.revision, 1, 1, 100000),
+          String(p.status || 'draft').trim() || 'draft',
+          String(p.lastRunId || '').trim() || null,
+          p.createdAt || now,
+          p.updatedAt || now,
+          expiresAt,
         )
         .run();
+      const row = await db.prepare(`SELECT * FROM atax_capability_workflows WHERE id = ?`).bind(id).first();
+      return hydrateWorkflowCamel(row);
+    }
+
+    case 'atax_mcp_workflow_record_get_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const wfId = String(args.workflow_id_in ?? '').trim();
+      if (!owner) throw new Error('owner_subject_in is required');
       const row = await db
-        .prepare(`SELECT * FROM atax_capability_workflows WHERE id = ?`)
-        .bind(id)
+        .prepare(
+          `SELECT * FROM atax_capability_workflows
+           WHERE id = ? AND owner_subject = ? AND (kind <> 'temporary' OR expires_at IS NULL OR expires_at > ?)`,
+        )
+        .bind(wfId, owner, now)
         .first();
-      return row ? [hydrateWorkflowRow(row)] : [];
-    }
-
-    case 'atax_mcp_workflow_record_get': {
-      const id = String(args.p_id || args.p_workflow_id || '');
-      const owner = args.p_owner_subject ? String(args.p_owner_subject) : null;
-      const row = owner
-        ? await db
-            .prepare(`SELECT * FROM atax_capability_workflows WHERE id = ? AND owner_subject = ?`)
-            .bind(id, owner)
-            .first()
-        : await db.prepare(`SELECT * FROM atax_capability_workflows WHERE id = ?`).bind(id).first();
       if (!row) return undefined; // fall through to Supabase for saved/task workflows
-      return [hydrateWorkflowRow(row)];
+      return hydrateWorkflowCamel(row);
     }
 
-    case 'atax_mcp_workflow_record_list': {
-      if (String(args.p_kind || '') !== 'temporary') return undefined;
-      const limit = parsePositiveInt(args.p_limit, 50, 1, 500);
-      const clauses = [`kind = 'temporary'`];
-      const binds = [];
-      if (args.p_owner_subject) {
-        clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
-      }
-      binds.push(limit);
+    case 'atax_mcp_workflow_history_list_v1': {
+      if (args.kind_in !== 'temporary') return undefined; // let Supabase serve saved/task or mixed lists
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const limit = clampInt(args.limit_in, 50, 1, 200);
       const res = await db
         .prepare(
-          `SELECT * FROM atax_capability_workflows WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`,
+          `SELECT * FROM atax_capability_workflows
+           WHERE owner_subject = ? AND kind = 'temporary' AND (expires_at IS NULL OR expires_at > ?)
+           ORDER BY updated_at DESC LIMIT ?`,
         )
-        .bind(...binds)
+        .bind(owner, now, limit)
         .all();
-      return (res?.results || []).map(hydrateWorkflowRow);
+      return (res?.results || []).map((r) => {
+        const w = hydrateWorkflowCamel(r);
+        delete w.definition;
+        return w;
+      });
     }
 
-    case 'atax_mcp_workflow_record_delete': {
-      const id = String(args.p_id || args.p_workflow_id || '');
-      const res = await db
-        .prepare(`DELETE FROM atax_capability_workflows WHERE id = ?`)
-        .bind(id)
-        .run();
-      if (Number(res?.meta?.changes ?? 0) > 0) return [{ deleted: true, id }];
-      return undefined; // fall through to Supabase for saved/task workflows
-    }
-
-    case 'atax_mcp_workflow_run_insert': {
-      const id = String(args.p_id || args.p_run_id || `r_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
-      const owner = String(args.p_owner_subject || '');
-      const wfId = String(args.p_workflow_id || '');
-      const idemKey = args.p_idempotency_key ?? null;
-      if (idemKey) {
-        const existing = await db
-          .prepare(
-            `SELECT * FROM capability_workflow_runs WHERE owner_subject = ? AND workflow_id = ? AND idempotency_key = ?`,
-          )
-          .bind(owner, wfId, String(idemKey))
-          .first();
-        if (existing) return [hydrateRunRow(existing)];
-      }
+    case 'atax_mcp_workflow_run_record_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const p = args.payload && typeof args.payload === 'object' ? args.payload : {};
+      if (!owner) throw new Error('owner_subject_in is required');
+      const runId = String(p.id || `r_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
+      const wfId = String(p.workflowId || '');
+      const wf = await db
+        .prepare(`SELECT * FROM atax_capability_workflows WHERE id = ? AND owner_subject = ?`)
+        .bind(wfId, owner)
+        .first();
+      const expiresAt = p.expiresAt || wf?.expires_at || addSecondsIso(now, 30 * 86400);
       await db
         .prepare(
           `INSERT INTO capability_workflow_runs (
             id, workflow_id, workflow_revision, definition_snapshot_json, owner_subject,
             status, node_summaries_json, final_output_summary_json, failure_json,
-            duration_ms, correlation_id, idempotency_key, inputs_snapshot_json,
-            budgets_json, admitted_at, execution_mode, started_at, updated_at,
-            completed_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            duration_ms, started_at, updated_at, completed_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            status = excluded.status,
+            node_summaries_json = excluded.node_summaries_json,
+            final_output_summary_json = excluded.final_output_summary_json,
+            failure_json = excluded.failure_json,
+            duration_ms = excluded.duration_ms,
+            updated_at = excluded.updated_at,
+            completed_at = excluded.completed_at`,
         )
         .bind(
-          id,
+          runId,
           wfId,
-          parsePositiveInt(args.p_workflow_revision, 1, 1, 100000),
-          toJson(args.p_definition_snapshot, '{}'),
+          clampInt(p.workflowRevision, wf?.revision ?? 1, 1, 100000),
+          toJson(p.definitionSnapshot, wf?.definition_json || '{}'),
           owner,
-          String(args.p_status || 'admitted'),
-          toJson(args.p_node_summaries, '[]'),
-          args.p_final_output_summary === undefined ? null : toJson(args.p_final_output_summary, 'null'),
-          args.p_failure === undefined ? null : toJson(args.p_failure, 'null'),
-          Number(args.p_duration_ms ?? 0),
-          args.p_correlation_id ?? id,
-          idemKey,
-          toJson(args.p_inputs_snapshot, '{}'),
-          toJson(args.p_budgets, '{}'),
-          args.p_admitted_at ?? now,
-          String(args.p_execution_mode || 'event_driven'),
-          args.p_started_at ?? now,
-          now,
-          args.p_completed_at ?? null,
-          args.p_expires_at ?? new Date(Date.now() + 30 * 86400_000).toISOString(),
+          String(p.status || 'completed'),
+          toJson(p.nodeSummaries, '[]'),
+          p.finalOutputSummary === undefined ? null : toJson(p.finalOutputSummary, 'null'),
+          p.failure === undefined ? null : toJson(p.failure, 'null'),
+          clampInt(p.durationMs, 0, 0, 86400000),
+          p.startedAt || now,
+          p.updatedAt || now,
+          p.completedAt || null,
+          expiresAt,
         )
         .run();
-      const row = await db.prepare(`SELECT * FROM capability_workflow_runs WHERE id = ?`).bind(id).first();
-      return row ? [hydrateRunRow(row)] : [];
+      if (wf) {
+        await db
+          .prepare(`UPDATE atax_capability_workflows SET status = ?, last_run_id = ?, updated_at = ? WHERE id = ?`)
+          .bind(String(p.status || 'completed'), runId, now, wfId)
+          .run();
+      }
+      const row = await db.prepare(`SELECT * FROM capability_workflow_runs WHERE id = ?`).bind(runId).first();
+      return hydrateRunCamel(row);
     }
 
-    case 'atax_mcp_workflow_run_update': {
-      const id = String(args.p_id || args.p_run_id || '');
-      const sets = [`updated_at = ?`];
-      const binds = [now];
-      if (args.p_status !== undefined) {
-        sets.push(`status = ?`);
-        binds.push(String(args.p_status));
-      }
-      if (args.p_node_summaries !== undefined) {
-        sets.push(`node_summaries_json = ?`);
-        binds.push(toJson(args.p_node_summaries, '[]'));
-      }
-      if (args.p_final_output_summary !== undefined) {
-        sets.push(`final_output_summary_json = ?`);
-        binds.push(args.p_final_output_summary === null ? null : toJson(args.p_final_output_summary, 'null'));
-      }
-      if (args.p_failure !== undefined) {
-        sets.push(`failure_json = ?`);
-        binds.push(args.p_failure === null ? null : toJson(args.p_failure, 'null'));
-      }
-      if (args.p_duration_ms !== undefined) {
-        sets.push(`duration_ms = ?`);
-        binds.push(Number(args.p_duration_ms ?? 0));
-      }
-      if (args.p_completed_at !== undefined) {
-        sets.push(`completed_at = ?`);
-        binds.push(args.p_completed_at);
-      }
-      binds.push(id);
-      await db
-        .prepare(`UPDATE capability_workflow_runs SET ${sets.join(', ')} WHERE id = ?`)
-        .bind(...binds)
-        .run();
-      const row = await db.prepare(`SELECT * FROM capability_workflow_runs WHERE id = ?`).bind(id).first();
-      return row ? [hydrateRunRow(row)] : [];
-    }
-
-    case 'atax_mcp_workflow_run_get': {
-      const id = String(args.p_id || args.p_run_id || '');
-      const owner = args.p_owner_subject ? String(args.p_owner_subject) : null;
-      const row = owner
-        ? await db
-            .prepare(`SELECT * FROM capability_workflow_runs WHERE id = ? AND owner_subject = ?`)
-            .bind(id, owner)
-            .first()
-        : await db.prepare(`SELECT * FROM capability_workflow_runs WHERE id = ?`).bind(id).first();
-      if (!row) return undefined; // fall through to Supabase for pre-cutover runs
-      return [hydrateRunRow(row)];
-    }
-
-    case 'atax_mcp_workflow_run_list': {
-      const limit = parsePositiveInt(args.p_limit, 100, 1, 500);
-      const clauses = [];
-      const binds = [];
-      if (args.p_owner_subject) {
-        clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
-      }
-      if (args.p_workflow_id) {
-        clauses.push(`workflow_id = ?`);
-        binds.push(String(args.p_workflow_id));
-      }
-      if (args.p_status) {
-        clauses.push(`status = ?`);
-        binds.push(String(args.p_status));
-      }
-      if (args.p_since) {
-        clauses.push(`started_at >= ?`);
-        binds.push(String(args.p_since));
-      }
-      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-      binds.push(limit);
+    case 'atax_mcp_workflow_runs_list_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const wfId = String(args.workflow_id_in ?? '').trim();
+      const limit = clampInt(args.limit_in, 25, 1, 100);
       const res = await db
-        .prepare(`SELECT * FROM capability_workflow_runs ${where} ORDER BY started_at DESC LIMIT ?`)
-        .bind(...binds)
+        .prepare(
+          `SELECT * FROM capability_workflow_runs
+           WHERE owner_subject = ? AND workflow_id = ? AND (expires_at IS NULL OR expires_at > ?)
+           ORDER BY started_at DESC LIMIT ?`,
+        )
+        .bind(owner, wfId, now, limit)
         .all();
-      return (res?.results || []).map(hydrateRunRow);
+      return (res?.results || []).map(hydrateRunCamel);
     }
 
-    case 'atax_mcp_workflow_checkpoint_upsert': {
-      const id = String(args.p_id || `chk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
-      const payloadJson = toJson(args.p_payload, 'null');
+    case 'atax_mcp_workflow_checkpoint_put_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const p = args.payload && typeof args.payload === 'object' ? args.payload : {};
+      if (!owner) throw new Error('owner_subject_in is required');
+      const id = String(p.id || `chk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`);
+      const payloadJson = toJson(p.payload, 'null');
+      const expiresAt = p.expiresAt || addSecondsIso(now, 7 * 86400);
       await db
         .prepare(
           `INSERT INTO capability_workflow_checkpoints (
@@ -326,104 +279,248 @@ export async function handleD1WorkflowRpc(db, fnName, args = {}) {
             size_bytes = excluded.size_bytes,
             truncated = excluded.truncated,
             redacted = excluded.redacted,
-            captured_at = excluded.captured_at,
-            expires_at = excluded.expires_at`,
+            captured_at = excluded.captured_at`,
         )
         .bind(
           id,
-          String(args.p_workflow_id || ''),
-          String(args.p_run_id || ''),
-          String(args.p_owner_subject || ''),
-          String(args.p_node_id || ''),
-          String(args.p_phase || 'output'),
+          String(p.workflowId || ''),
+          String(p.runId || ''),
+          owner,
+          String(p.nodeId || ''),
+          String(p.phase || 'output'),
           payloadJson,
-          Number(args.p_size_bytes ?? payloadJson.length),
-          args.p_truncated ? 1 : 0,
-          args.p_redacted ? 1 : 0,
-          now,
-          args.p_expires_at ?? new Date(Date.now() + 7 * 86400_000).toISOString(),
+          clampInt(p.sizeBytes, payloadJson.length, 0, 10_000_000),
+          p.truncated ? 1 : 0,
+          p.redacted ? 1 : 0,
+          p.capturedAt || now,
+          expiresAt,
         )
         .run();
       const row = await db
         .prepare(
           `SELECT * FROM capability_workflow_checkpoints WHERE workflow_id = ? AND run_id = ? AND node_id = ? AND phase = ?`,
         )
+        .bind(String(p.workflowId || ''), String(p.runId || ''), String(p.nodeId || ''), String(p.phase || 'output'))
+        .first();
+      return hydrateCheckpointCamel(row, false);
+    }
+
+    case 'atax_mcp_workflow_checkpoint_get_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      if (!owner) throw new Error('owner_subject_in is required');
+      const row = await db
+        .prepare(
+          `SELECT * FROM capability_workflow_checkpoints
+           WHERE owner_subject = ? AND workflow_id = ? AND run_id = ? AND node_id = ? AND phase = ?
+             AND (expires_at IS NULL OR expires_at > ?)`,
+        )
         .bind(
-          String(args.p_workflow_id || ''),
-          String(args.p_run_id || ''),
-          String(args.p_node_id || ''),
-          String(args.p_phase || 'output'),
+          owner,
+          String(args.workflow_id_in || ''),
+          String(args.run_id_in || ''),
+          String(args.node_id_in || ''),
+          String(args.phase_in || ''),
+          now,
         )
         .first();
-      return row ? [hydrateCheckpointRow(row)] : [];
+      return row ? hydrateCheckpointCamel(row, true) : null;
     }
 
-    case 'atax_mcp_workflow_checkpoint_list': {
-      const limit = parsePositiveInt(args.p_limit, 200, 1, 1000);
-      const clauses = [];
-      const binds = [];
-      if (args.p_owner_subject) {
+    case 'atax_mcp_workflow_cleanup_expired_v1': {
+      const owner = args.owner_subject_in ? String(args.owner_subject_in).trim() : null;
+      const wRes = owner
+        ? await db
+            .prepare(
+              `DELETE FROM atax_capability_workflows WHERE kind = 'temporary' AND expires_at IS NOT NULL AND expires_at <= ? AND owner_subject = ?`,
+            )
+            .bind(now, owner)
+            .run()
+        : await db
+            .prepare(
+              `DELETE FROM atax_capability_workflows WHERE kind = 'temporary' AND expires_at IS NOT NULL AND expires_at <= ?`,
+            )
+            .bind(now)
+            .run();
+      await db
+        .prepare(`DELETE FROM capability_workflow_runs WHERE expires_at IS NOT NULL AND expires_at <= ?`)
+        .bind(now)
+        .run();
+      await db
+        .prepare(`DELETE FROM capability_workflow_checkpoints WHERE expires_at IS NOT NULL AND expires_at <= ?`)
+        .bind(now)
+        .run();
+      return { deletedWorkflows: Number(wRes?.meta?.changes ?? 0), cleanedAt: now };
+    }
+
+    case 'atax_mcp_workflow_runs_reconcile_stale_v1': {
+      const staleSecs = clampInt(args.stale_after_seconds_in, 300, 30, 86400);
+      const cutoff = addSecondsIso(now, -staleSecs);
+      const clauses = [`status IN ('queued', 'admitted', 'running')`, `updated_at < ?`];
+      const binds = [now, now, cutoff];
+      if (args.owner_subject_in) {
         clauses.push(`owner_subject = ?`);
-        binds.push(String(args.p_owner_subject));
+        binds.push(String(args.owner_subject_in).trim());
       }
-      if (args.p_workflow_id) {
-        clauses.push(`workflow_id = ?`);
-        binds.push(String(args.p_workflow_id));
-      }
-      if (args.p_run_id) {
-        clauses.push(`run_id = ?`);
-        binds.push(String(args.p_run_id));
-      }
-      if (args.p_node_id) {
-        clauses.push(`node_id = ?`);
-        binds.push(String(args.p_node_id));
-      }
-      if (args.p_phase) {
-        clauses.push(`phase = ?`);
-        binds.push(String(args.p_phase));
-      }
-      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-      binds.push(limit);
       const res = await db
-        .prepare(`SELECT * FROM capability_workflow_checkpoints ${where} ORDER BY captured_at ASC LIMIT ?`)
+        .prepare(
+          `UPDATE capability_workflow_runs
+           SET status = 'failed', completed_at = ?, updated_at = ?
+           WHERE ${clauses.join(' AND ')}`,
+        )
         .bind(...binds)
-        .all();
-      return (res?.results || []).map(hydrateCheckpointRow);
+        .run();
+      return { reconciledCount: Number(res?.meta?.changes ?? 0), reconciledAt: now };
     }
 
-    case 'atax_mcp_workflow_cleanup_expired': {
-      const limit = parsePositiveInt(args.p_limit, 500, 1, 5000);
-      const wRes = await db
+    case 'atax_mcp_workflow_admit_v1': {
+      const owner = String(args.owner_subject_in ?? '').trim();
+      const p = args.payload && typeof args.payload === 'object' ? args.payload : {};
+      if (!owner) throw new Error('owner authorization required');
+      const runId = String(p.runId ?? '').trim();
+      const wfId = String(p.workflowId ?? '').trim();
+      if (!runId || !wfId) throw new Error('runId and workflowId are required for durable admission');
+      const wfRev = clampInt(p.workflowRevision, 1, 1, 100000);
+      const corrId = String(p.correlationId ?? '').trim() || null;
+      const idemKey = String(p.idempotencyKey ?? '').trim() || null;
+
+      if (idemKey) {
+        const existing = await db
+          .prepare(
+            `SELECT * FROM capability_workflow_runs WHERE owner_subject = ? AND workflow_id = ? AND idempotency_key = ? LIMIT 1`,
+          )
+          .bind(owner, wfId, idemKey)
+          .first();
+        if (existing) {
+          return {
+            admitted: true,
+            idempotentReplay: true,
+            runId: existing.id,
+            workflowId: existing.workflow_id,
+            workflowRevision: Number(existing.workflow_revision ?? 1),
+            correlationId: existing.correlation_id ?? null,
+            idempotencyKey: existing.idempotency_key ?? null,
+            status: existing.status,
+            admittedAt: existing.admitted_at,
+          };
+        }
+      }
+
+      const status = String(p.status || 'admitted').trim() || 'admitted';
+      await db
         .prepare(
-          `DELETE FROM atax_capability_workflows WHERE id IN (
-            SELECT id FROM atax_capability_workflows WHERE kind = 'temporary' AND expires_at IS NOT NULL AND expires_at <= ? LIMIT ?
-          )`,
+          `INSERT OR IGNORE INTO capability_workflow_runs (
+            id, workflow_id, workflow_revision, definition_snapshot_json, owner_subject,
+            status, node_summaries_json, correlation_id, idempotency_key,
+            inputs_snapshot_json, budgets_json, admitted_at, execution_mode,
+            started_at, updated_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(now, limit)
-        .run();
-      const rRes = await db
-        .prepare(
-          `DELETE FROM capability_workflow_runs WHERE id IN (
-            SELECT id FROM capability_workflow_runs WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT ?
-          )`,
+        .bind(
+          runId,
+          wfId,
+          wfRev,
+          toJson(p.definitionSnapshot, '{}'),
+          owner,
+          status,
+          corrId,
+          idemKey,
+          toJson(p.inputsSnapshot, '{}'),
+          toJson(p.budgets, '{}'),
+          now,
+          String(p.executionMode || 'event_driven').trim() || 'event_driven',
+          now,
+          now,
+          p.expiresAt || null,
         )
-        .bind(now, limit)
         .run();
-      const cRes = await db
-        .prepare(
-          `DELETE FROM capability_workflow_checkpoints WHERE id IN (
-            SELECT id FROM capability_workflow_checkpoints WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT ?
-          )`,
-        )
-        .bind(now, limit)
-        .run();
-      return [
-        {
-          deleted_workflows: Number(wRes?.meta?.changes ?? 0),
-          deleted_runs: Number(rRes?.meta?.changes ?? 0),
-          deleted_checkpoints: Number(cRes?.meta?.changes ?? 0),
-        },
-      ];
+
+      let dispatchesCreated = 0;
+      if (Array.isArray(p.dispatches)) {
+        for (const d of p.dispatches) {
+          const dId = String(d.dispatchId || '');
+          await db
+            .prepare(
+              `INSERT OR IGNORE INTO workflow_node_dispatches (
+                id, dispatch_id, workflow_id, run_id, node_id, owner_subject, attempt,
+                idempotency_key, logical_key, target_class, target_worker_id, status,
+                fencing_token, envelope_json, fmrl_correlation_id, fmrl_depth,
+                gravity_profile_id, selected_provider, selected_account,
+                selected_resource_id, execution_evidence_json, cancel_requested,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+            )
+            .bind(
+              dId,
+              dId,
+              wfId,
+              runId,
+              String(d.nodeId || ''),
+              owner,
+              clampInt(d.attempt, 1, 1, 100),
+              String(d.idempotencyKey || `${runId}:${d.nodeId || ''}:1`),
+              String(d.logicalKey || `${runId}:${d.nodeId || ''}`),
+              String(d.targetClass || 'remote_device'),
+              String(d.targetWorkerId || '').trim() || null,
+              clampInt(d.fencingToken, 1, 1, 1_000_000),
+              toJson(d.envelope, '{}'),
+              String(d.fmrlCorrelationId || '').trim() || null,
+              clampInt(d.fmrlDepth, 0, 0, 100),
+              String(d.gravityProfileId || '').trim() || null,
+              String(d.selectedProvider || '').trim() || null,
+              String(d.selectedAccount || '').trim() || null,
+              String(d.selectedResourceId || '').trim() || null,
+              toJson(d.executionEvidence, '[]'),
+              now,
+              now,
+            )
+            .run();
+          dispatchesCreated += 1;
+        }
+      }
+
+      let outboxEventsCreated = 0;
+      if (Array.isArray(p.outboxEvents)) {
+        for (const ev of p.outboxEvents) {
+          await db
+            .prepare(
+              `INSERT OR IGNORE INTO workflow_event_outbox (
+                event_id, owner_subject, event_type, workflow_id, run_id, dispatch_id,
+                node_id, target_class, gravity_profile_id, correlation_id,
+                idempotency_key, status, delivery_attempts, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
+            )
+            .bind(
+              String(ev.eventId || ''),
+              owner,
+              String(ev.eventType || ''),
+              wfId,
+              runId,
+              String(ev.dispatchId || '').trim() || null,
+              String(ev.nodeId || '').trim() || null,
+              String(ev.targetClass || '').trim() || null,
+              String(ev.gravityProfileId || '').trim() || null,
+              corrId,
+              String(ev.idempotencyKey || `${runId}:${ev.eventType || ''}:${ev.dispatchId || ''}`),
+              now,
+            )
+            .run();
+          outboxEventsCreated += 1;
+        }
+      }
+
+      return {
+        admitted: true,
+        idempotentReplay: false,
+        runId,
+        workflowId: wfId,
+        workflowRevision: wfRev,
+        correlationId: corrId,
+        idempotencyKey: idemKey,
+        status,
+        dispatchesCreated,
+        outboxEventsCreated,
+        admittedAt: now,
+      };
     }
 
     default:
@@ -440,14 +537,13 @@ export async function handleD1HotRpc(db, fnName, args = {}) {
 }
 
 const HOT_REST_TABLES = {
-  capability_workflow_runs: { hydrate: hydrateRunRow, defaultOrder: 'started_at DESC' },
+  capability_workflow_runs: { hydrate: hydrateRunSnake, defaultOrder: 'started_at DESC' },
   workflow_node_dispatches: { hydrate: hydrateDispatchRow, defaultOrder: 'created_at ASC' },
-  capability_workflow_checkpoints: { hydrate: hydrateCheckpointRow, defaultOrder: 'captured_at ASC' },
 };
 
 const SAFE_COL_RE = /^[a-z_][a-z0-9_]*$/;
 
-async function tryHandleD1RestGet(db, rawPath) {
+async function tryHandleD1Rest(db, rawPath, method, body) {
   const cleaned = String(rawPath || '').replace(/^\/+/, '');
   const [table, qs = ''] = cleaned.split('?');
   const spec = HOT_REST_TABLES[table];
@@ -460,7 +556,7 @@ async function tryHandleD1RestGet(db, rawPath) {
   for (const [key, val] of params.entries()) {
     if (key === 'select') continue;
     if (key === 'limit') {
-      limit = parsePositiveInt(val, 100, 1, 500);
+      limit = clampInt(val, 100, 1, 500);
       continue;
     }
     if (key === 'order') {
@@ -485,12 +581,39 @@ async function tryHandleD1RestGet(db, rawPath) {
     }
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  binds.push(limit);
-  const res = await db
-    .prepare(`SELECT * FROM ${table} ${where} ORDER BY ${orderBy} LIMIT ?`)
-    .bind(...binds)
-    .all();
-  return (res?.results || []).map(spec.hydrate);
+  if (method === 'GET') {
+    const res = await db
+      .prepare(`SELECT * FROM ${table} ${where} ORDER BY ${orderBy} LIMIT ?`)
+      .bind(...binds, limit)
+      .all();
+    return (res?.results || []).map(spec.hydrate);
+  }
+  if (method === 'PATCH' && table === 'capability_workflow_runs' && clauses.length > 0 && body && typeof body === 'object') {
+    const jsonColMap = {
+      node_summaries: 'node_summaries_json',
+      final_output_summary: 'final_output_summary_json',
+      failure: 'failure_json',
+      definition_snapshot: 'definition_snapshot_json',
+      inputs_snapshot: 'inputs_snapshot_json',
+      budgets: 'budgets_json',
+    };
+    const sets = [];
+    const setBinds = [];
+    for (const [k, v] of Object.entries(body)) {
+      const col = jsonColMap[k] || k;
+      if (!SAFE_COL_RE.test(col)) return undefined;
+      sets.push(`${col} = ?`);
+      setBinds.push(jsonColMap[k] ? (v === null ? null : toJson(v, 'null')) : v);
+    }
+    if (!sets.length) return [];
+    await db
+      .prepare(`UPDATE ${table} SET ${sets.join(', ')} ${where}`)
+      .bind(...setBinds, ...binds)
+      .run();
+    const res = await db.prepare(`SELECT * FROM ${table} ${where}`).bind(...binds).all();
+    return (res?.results || []).map(spec.hydrate);
+  }
+  return undefined;
 }
 
 export function wrapLedgerWithD1HotState(db, baseLedger) {
@@ -505,17 +628,14 @@ export function wrapLedgerWithD1HotState(db, baseLedger) {
     },
     async request(path, options = {}) {
       const method = String(options?.method || 'GET').toUpperCase();
+      const body = typeof options?.body === 'string' ? fromJson(options.body, {}) : options?.body;
       const rpcMatch = /^\/?rpc\/([a-zA-Z0-9_]+)/.exec(String(path || ''));
       if (method === 'POST' && rpcMatch) {
-        const body =
-          typeof options.body === 'string'
-            ? fromJson(options.body, {})
-            : options.body || {};
-        const handled = await handleD1HotRpc(db, rpcMatch[1], body);
+        const handled = await handleD1HotRpc(db, rpcMatch[1], body || {});
         if (handled !== undefined) return handled;
       }
-      if (method === 'GET') {
-        const restHandled = await tryHandleD1RestGet(db, path);
+      if (method === 'GET' || method === 'PATCH') {
+        const restHandled = await tryHandleD1Rest(db, path, method, body);
         if (restHandled !== undefined) return restHandled;
       }
       return baseLedger.request(path, options);
