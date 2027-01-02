@@ -4,34 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  D1_DATABASE_TRANSPORT,
-  D1LedgerError,
-  createD1LedgerDb,
-  isD1TransportEnabled,
-  openD1Ledger,
+  D1_HOT_STATE_TRANSPORT,
+  D1HotStateError,
+  createD1HotStateStore,
+  isD1HotStateEnabled,
+  openD1HotStateStore,
 } from './d1-ledger.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function createFakeD1() {
   const state = {
-    settings: [
-      { key: 'MCP_OWNER_SUBJECT', value: 'owner-1', scope: 'owner' },
-      { key: 'SOCKET_MODEL_ID', value: 'gemini-2.5', scope: 'socket' },
-    ],
-    accounts: [
-      {
-        provider: 'cloudflare',
-        alias: 'TODADJP',
-        account_id: '66d0445d1a4373ff430e092c2ffb8f87',
-        token: 'cf-test-token-1234567890',
-        metadata_json: '{}',
-        enabled: 1,
-      },
-    ],
-    hydraRefs: new Map(),
-    artifacts: new Map(),
-    deletedExpiredRuns: 0,
+    runs: new Map(),
+    dispatches: new Map(),
+    outbox: new Map(),
+    workers: new Map(),
+    deletedExpired: 0,
   };
 
   return {
@@ -45,59 +33,72 @@ function createFakeD1() {
         },
         async first() {
           if (sql.includes('SELECT 1 AS ok')) return { ok: 1 };
-          if (sql.includes('FROM hydra_payload_refs')) {
-            return state.hydraRefs.get(bound[0]) || null;
-          }
-          if (sql.includes('FROM capability_artifacts')) {
-            return state.artifacts.get(bound[0]) || null;
-          }
           return null;
         },
         async all() {
-          if (sql.includes('FROM mcp_runtime_settings')) {
-            const rows = bound.length
-              ? state.settings.filter((r) => r.scope === bound[0])
-              : state.settings;
-            return { results: rows };
+          if (sql.includes('FROM workflow_runs')) {
+            return { results: Array.from(state.runs.values()) };
           }
-          if (sql.includes('FROM provider_vault_accounts')) {
-            return { results: state.accounts.filter((a) => a.enabled === 1) };
+          if (sql.includes('FROM remote_workers')) {
+            return { results: Array.from(state.workers.values()) };
           }
           return { results: [] };
         },
         async run() {
-          if (sql.includes('INSERT INTO hydra_payload_refs')) {
-            const [ref_id, drive_id, logical_path, asset_id, content_type, byte_size, sha256, owner_subject] = bound;
-            state.hydraRefs.set(ref_id, {
-              ref_id,
-              drive_id,
-              logical_path,
-              asset_id,
-              content_type,
-              byte_size,
-              sha256,
-              owner_subject,
+          if (sql.includes('INSERT INTO workflow_runs')) {
+            const [run_id, workflow_id, workflow_name, workflow_kind, workflow_revision, status, started_at, asset_uri, expires_at] = bound;
+            state.runs.set(run_id, {
+              run_id,
+              workflow_id,
+              workflow_name,
+              workflow_kind,
+              workflow_revision,
+              status,
+              duration_ms: 0,
+              step_count: 0,
+              started_at,
+              completed_at: null,
+              failure_json: null,
+              output_summary_json: null,
+              asset_uri,
+              expires_at,
             });
             return { success: true, meta: { changes: 1 } };
           }
-          if (sql.includes('INSERT INTO capability_artifacts')) {
-            const [artifact_id, slug, category, provider, metadata_json, hydra_ref, sha256, size_bytes] = bound;
-            state.artifacts.set(slug, {
-              artifact_id,
-              slug,
-              category,
-              provider,
-              metadata_json,
-              hydra_ref,
-              sha256,
-              size_bytes,
-              updated_at: '2027-01-02T00:00:00.000Z',
-            });
+          if (sql.includes('UPDATE workflow_runs')) {
+            const [status, duration_ms, step_count, completed_at, failure_json, output_summary_json, asset_uri, run_id] = bound;
+            const prev = state.runs.get(run_id);
+            if (prev) {
+              Object.assign(prev, {
+                status,
+                duration_ms,
+                step_count,
+                completed_at,
+                failure_json,
+                output_summary_json,
+                asset_uri: asset_uri ?? prev.asset_uri,
+              });
+            }
+            return { success: true, meta: { changes: prev ? 1 : 0 } };
+          }
+          if (sql.includes('INSERT INTO workflow_dispatches')) {
+            const [dispatch_id, run_id, node_id, target_class, target_worker_id, status, payload_json] = bound;
+            state.dispatches.set(dispatch_id, { dispatch_id, run_id, node_id, target_class, target_worker_id, status, payload_json });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (sql.includes('INSERT OR IGNORE INTO workflow_outbox_events')) {
+            const [event_id, run_id, event_type, dispatch_id, node_id, target_class] = bound;
+            state.outbox.set(event_id, { event_id, run_id, event_type, dispatch_id, node_id, target_class });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (sql.includes('INSERT INTO remote_workers')) {
+            const [worker_id, name, platform, status, capabilities_json, metadata_json, last_heartbeat_at] = bound;
+            state.workers.set(worker_id, { worker_id, name, platform, status, capabilities_json, metadata_json, last_heartbeat_at });
             return { success: true, meta: { changes: 1 } };
           }
           if (sql.includes('DELETE FROM workflow_runs')) {
-            state.deletedExpiredRuns += 3;
-            return { success: true, meta: { changes: 3 } };
+            state.deletedExpired += 2;
+            return { success: true, meta: { changes: 2 } };
           }
           return { success: true, meta: { changes: 0 } };
         },
@@ -107,78 +108,76 @@ function createFakeD1() {
   };
 }
 
-test('isD1TransportEnabled respects explicit flag and validates ATAX_DB binding', () => {
-  assert.equal(isD1TransportEnabled({}), false);
+test('isD1HotStateEnabled respects explicit flag and validates ATAX_DB binding', () => {
+  assert.equal(isD1HotStateEnabled({}), false);
   const d1 = createFakeD1();
-  assert.equal(isD1TransportEnabled({ ATAX_DB: d1 }), false);
+  assert.equal(isD1HotStateEnabled({ ATAX_DB: d1 }), false);
   assert.equal(
-    isD1TransportEnabled({ ATAX_DATABASE_TRANSPORT: D1_DATABASE_TRANSPORT, ATAX_DB: d1 }),
+    isD1HotStateEnabled({ ATAX_HOT_STATE_TRANSPORT: D1_HOT_STATE_TRANSPORT, ATAX_DB: d1 }),
     true
   );
   assert.throws(
-    () => isD1TransportEnabled({ ATAX_DATABASE_TRANSPORT: D1_DATABASE_TRANSPORT }),
-    D1LedgerError
+    () => isD1HotStateEnabled({ ATAX_HOT_STATE_TRANSPORT: D1_HOT_STATE_TRANSPORT }),
+    D1HotStateError
   );
 });
 
-test('openD1Ledger supports ping and runtime/socket config RPCs', async () => {
+test('D1 hot-state store handles workflow run lifecycle, dispatches, outbox, and TTL cleanup', async () => {
   const d1 = createFakeD1();
-  const db = await openD1Ledger({ ATAX_DB: d1 });
-  assert.equal(await db.ping(), true);
+  const store = await openD1HotStateStore({ ATAX_DB: d1 });
+  assert.equal(await store.ping(), true);
 
-  const runtimeCfg = await db.rpc('atax_mcp_runtime_config_v1', {});
-  assert.equal(runtimeCfg.settings.MCP_OWNER_SUBJECT, 'owner-1');
-  assert.equal(runtimeCfg.accounts.length, 1);
-  assert.equal(runtimeCfg.accounts[0].alias, 'TODADJP');
-
-  const socketCfg = await db.rpc('atax_mcp_socket_config_v1', {});
-  assert.equal(socketCfg.SOCKET_MODEL_ID, 'gemini-2.5');
-  assert.equal(socketCfg.MCP_OWNER_SUBJECT, undefined);
-});
-
-test('capability artifacts are stored exclusively via Hydra abstraction and never direct R2', async () => {
-  const d1 = createFakeD1();
-  const hydraStore = new Map();
-  const hydraClient = {
-    async writeAsset({ drive_id, logical_path, content }) {
-      const assetId = `hasset_${hydraStore.size + 1}`;
-      hydraStore.set(`${drive_id}:${logical_path}`, { assetId, content });
-      return { asset_id: assetId };
-    },
-    async readAsset({ drive_id, logical_path }) {
-      const entry = hydraStore.get(`${drive_id}:${logical_path}`);
-      return { content: entry?.content ?? null };
-    },
-  };
-
-  const db = createD1LedgerDb(d1, { hydraClient });
-  const payload = { manifest: 'cap-v1', endpoints: ['a', 'b'], largeBlob: 'x'.repeat(10_000) };
-
-  const saved = await db.rpc('atax_capability_artifact_upsert_v1', {
-    artifact_id: 'art_1',
-    slug: 'demo-capability',
-    category: 'custom',
-    content: payload,
+  await store.admitWorkflowRun({ runId: 'r_1', workflowId: 'w_1', workflowName: 'Test WF' });
+  await store.recordDispatch({ dispatchId: 'd_1', runId: 'r_1', nodeId: 'n1' });
+  await store.appendOutboxEvent({ eventId: 'e_1', runId: 'r_1', eventType: 'workflow.admitted' });
+  await store.completeWorkflowRun({
+    runId: 'r_1',
+    status: 'completed',
+    durationMs: 420,
+    stepCount: 1,
+    finalOutputSummary: { ok: true },
   });
 
-  assert.equal(saved.hydraRef, 'href_cap_demo-capability');
-  assert.equal(hydraStore.size, 1);
-  assert.equal(d1.state.artifacts.get('demo-capability').hydra_ref, 'href_cap_demo-capability');
+  const history = await store.listWorkflowRunHistory({ limit: 10 });
+  assert.equal(history.length, 1);
+  assert.equal(history[0].status, 'completed');
+  assert.equal(history[0].finalOutputSummary.ok, true);
 
-  const loaded = await db.rpc('atax_capability_artifact_get_v1', { slug: 'demo-capability' });
-  assert.deepEqual(loaded.content, payload);
+  const cleaned = await store.cleanupExpiredRuns();
+  assert.equal(cleaned.deleted, 2);
 });
 
-test('cleanupExpiredRuns deletes expired temporary workflow runs', async () => {
+test('D1 hot-state store tracks remote worker heartbeats and marks stale workers offline', async () => {
   const d1 = createFakeD1();
-  const db = createD1LedgerDb(d1);
-  const result = await db.rpc('atax_cleanup_expired_runs_v1', { now_iso: '2027-01-02T06:00:00.000Z' });
-  assert.equal(result.deleted, 3);
+  const store = createD1HotStateStore(d1);
+
+  await store.upsertRemoteWorkerHeartbeat({
+    workerId: 'linux-debianhunter',
+    name: 'debianHunter',
+    platform: 'linux',
+    status: 'online',
+    lastHeartbeatAt: new Date().toISOString(),
+  });
+  await store.upsertRemoteWorkerHeartbeat({
+    workerId: 'stale-mac',
+    name: 'Mac mini',
+    platform: 'macos',
+    status: 'online',
+    lastHeartbeatAt: '2026-01-01T00:00:00.000Z',
+  });
+
+  const workers = await store.listRemoteWorkers({ staleAfterSeconds: 90 });
+  const linux = workers.find((w) => w.workerId === 'linux-debianhunter');
+  const stale = workers.find((w) => w.workerId === 'stale-mac');
+  assert.equal(linux.status, 'online');
+  assert.equal(stale.status, 'offline');
 });
 
-test('d1-ledger.mjs contains zero direct Cloudflare R2 bindings or S3 calls', () => {
+test('d1-ledger.mjs has zero direct R2 references and zero Hydra/Vault database coupling', () => {
   const src = fs.readFileSync(path.join(__dirname, 'd1-ledger.mjs'), 'utf8');
   assert.doesNotMatch(src, /r2\.cloudflarestorage\.com/i);
   assert.doesNotMatch(src, /\bR2Bucket\b/);
   assert.doesNotMatch(src, /\bATAX_BLOBS\b/);
+  assert.doesNotMatch(src, /hydra_payload_refs/);
+  assert.doesNotMatch(src, /provider_vault_accounts/);
 });
