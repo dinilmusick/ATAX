@@ -20,8 +20,8 @@ const SETTINGS=new Set([
 ]);
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
-const RUNTIME_CONFIG_CACHE_TTL_MS = 60_000;
-const RUNTIME_CONFIG_STALE_FALLBACK_TTL_MS = 10 * 60_000;
+const RUNTIME_CONFIG_CACHE_TTL_MS = 300_000;
+const RUNTIME_CONFIG_STALE_FALLBACK_TTL_MS = 30 * 60_000;
 const RUNTIME_CONFIG_RETRY_DELAYS_MS = [120, 300];
 let _runtimeConfigCache = null;
 let _runtimeConfigInFlight = null;
@@ -109,6 +109,10 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
   if(!obj(config)||!obj(config.settings)||!Array.isArray(config.accounts))
     throw Error('Canonical MCP policy unavailable');
   const resolved={__ledgerDb:db};
+  if (bootstrapEnv?.ATAX_DB) resolved.ATAX_DB = bootstrapEnv.ATAX_DB;
+  if (typeof bootstrapEnv?.ATAX_HOT_STATE_TRANSPORT === 'string' && bootstrapEnv.ATAX_HOT_STATE_TRANSPORT.trim()) {
+    resolved.ATAX_HOT_STATE_TRANSPORT = bootstrapEnv.ATAX_HOT_STATE_TRANSPORT.trim();
+  }
   for(const [key,value] of Object.entries(config.settings)){
     if(!SETTINGS.has(key)||typeof value!=='string'||value.length>16384)
       throw Error('Invalid canonical MCP settings');

@@ -41,8 +41,12 @@ jobs:
       - name: Verify D1 hot-state unit tests
         run: |
           node --check tools/atax-mcp/d1-ledger.mjs
-          node --test tools/atax-mcp/d1-ledger.test.mjs
-      - name: Create D1 database (idempotent) and apply schema
+          node --check tools/atax-mcp/d1-context-rpcs.mjs
+          node --check tools/atax-mcp/d1-dispatch-rpcs.mjs
+          node --check tools/atax-mcp/d1-rpc-router.mjs
+          node --check tools/atax-mcp/hydra-d1-metadata.mjs
+          node --test tools/atax-mcp/d1-ledger.test.mjs tools/atax-mcp/d1-rpc-router.test.mjs
+      - name: Create D1 database (idempotent) and apply schema migrations
         env:
           TARGET_PROFILE: ${{ inputs.target }}
           OVERRIDE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
@@ -55,16 +59,19 @@ jobs:
             export CLOUDFLARE_API_TOKEN="$DEXTRO_TOKEN"
             export CLOUDFLARE_ACCOUNT_ID="${OVERRIDE_ACCOUNT_ID:-38bdf043bc4cb132cfc22b13d597ca2e}"
             D1_NAME="${OVERRIDE_DB_NAME:-hydra-metadata}"
-            SCHEMA_FILE="migrations/d1/hydra/0001_hydra_d1_metadata.sql"
+            SCHEMA_GLOB="migrations/d1/hydra/*.sql"
           else
             export CLOUDFLARE_API_TOKEN="$TODADJP_TOKEN"
             export CLOUDFLARE_ACCOUNT_ID="${OVERRIDE_ACCOUNT_ID:-66d0445d1a4373ff430e092c2ffb8f87}"
             D1_NAME="${OVERRIDE_DB_NAME:-atax-state}"
-            SCHEMA_FILE="migrations/d1/0001_atax_d1_core.sql"
+            SCHEMA_GLOB="migrations/d1/*.sql"
           fi
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid Cloudflare account ID'; exit 1; }
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing Cloudflare API token secret for $TARGET_PROFILE"; exit 1; }
           npx --yes wrangler@4 d1 create "$D1_NAME" || echo "Database $D1_NAME may already exist; continuing..."
           npx --yes wrangler@4 d1 list
-          npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --file="$SCHEMA_FILE"
+          for f in $(ls -1 $SCHEMA_GLOB | sort); do
+            echo "Applying migration $f to $D1_NAME..."
+            npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --file="$f"
+          done
           npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --command="SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"

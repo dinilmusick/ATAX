@@ -6,6 +6,8 @@
  * Fail-closed, sanitized error mapping; zero secret leakage.
  */
 
+import { isD1HotStateEnabled, wrapLedgerWithD1HotState } from './d1-rpc-router.mjs';
+
 export const PARAM_KEY_REGEX = /^[a-z][a-z0-9_]{0,100}$/;
 const SAFE_SECRET = /^[A-Za-z0-9._\-+/=]{20,8192}$/;
 const BANNED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -989,7 +991,11 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
  */
 export async function openLedger(bootstrapEnv, fetcher = fetch) {
   const config = parseDataApiConfig(bootstrapEnv);
-  return createLedgerDb(config, fetcher, CANONICAL_RPC_ALLOWLIST);
+  const baseLedger = createLedgerDb(config, fetcher, CANONICAL_RPC_ALLOWLIST);
+  if (isD1HotStateEnabled(bootstrapEnv)) {
+    return wrapLedgerWithD1HotState(bootstrapEnv.ATAX_DB, baseLedger);
+  }
+  return baseLedger;
 }
 
 /**
@@ -1000,5 +1006,9 @@ export async function openLedger(bootstrapEnv, fetcher = fetch) {
  */
 export async function openControlPlaneLedger(bootstrapEnv, fetcher = fetch) {
   const config = parseDataApiConfig(bootstrapEnv);
-  return createLedgerDb(config, fetcher, CONTROL_PLANE_RPC_ALLOWLIST);
+  const baseLedger = createLedgerDb(config, fetcher, CONTROL_PLANE_RPC_ALLOWLIST);
+  if (isD1HotStateEnabled(bootstrapEnv)) {
+    return wrapLedgerWithD1HotState(bootstrapEnv.ATAX_DB, baseLedger);
+  }
+  return baseLedger;
 }
