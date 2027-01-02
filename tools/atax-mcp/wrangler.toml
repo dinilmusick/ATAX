@@ -5,5 +5,13 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
 # Runtime secrets (ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY) are set via `wrangler secret put`. Never in [vars].
-# Owner policy, provider Vault credentials and Socket settings come from ledger via Supabase Data API.
+# Cold state (Auth, Vault, owner policy, canonical metadata) stays on Supabase.
+# Hot state (workflow runs, dispatches, outbox, checkpoints, context cache) routes to Cloudflare D1 ($0 egress).
 
+[vars]
+ATAX_HOT_STATE_TRANSPORT = "cloudflare-d1"
+
+[[d1_databases]]
+binding = "ATAX_DB"
+database_name = "atax-state"
+database_id = "6c2e7da4-196b-4167-acac-1c260bd11a7f"
