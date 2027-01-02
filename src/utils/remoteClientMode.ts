@@ -33,7 +33,6 @@ export interface ScopedChatGroup {
   groupId: string;
   name: string;
   memberWorkerIds?: string[];
-  [key: string]: unknown;
 }
 
 export interface RemoteAgoraScopeResult<T extends ScopedChatGroup> {
