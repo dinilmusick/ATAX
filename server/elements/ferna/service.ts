@@ -329,6 +329,8 @@ export interface FernaExecResult {
   command: string;
   exitCode: number;
   output: string;
+  stdout: string;
+  stderr: string;
   dispatched?: boolean;
   jobId?: string | null;
   workerId?: string | null;
@@ -952,11 +954,16 @@ export class FernaService {
       ]),
     });
 
+    const stdout = ok ? output : '';
+    const stderr = ok ? '' : output;
+
     return {
       ok,
       command,
       exitCode,
       output,
+      stdout,
+      stderr,
       ...(dispatched ? { dispatched: true, jobId, workerId } : {}),
       latencyMs,
       executedAt,
