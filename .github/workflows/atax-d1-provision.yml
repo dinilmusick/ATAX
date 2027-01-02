@@ -1,0 +1,48 @@
+name: Provision and Migrate ATAX Cloudflare D1
+
+on:
+  workflow_dispatch:
+    inputs:
+      cloudflare_account_id:
+        description: 'Cloudflare account ID (e.g. todadjp: 66d0445d1a4373ff430e092c2ffb8f87)'
+        required: true
+        type: string
+      database_name:
+        description: 'Cloudflare D1 database name'
+        required: false
+        default: 'atax-state'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  provision-d1:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: atax-mcp
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify D1 ledger unit tests
+        run: |
+          node --check tools/atax-mcp/d1-ledger.mjs
+          node --test tools/atax-mcp/d1-ledger.test.mjs
+      - name: Create D1 database (idempotent) and apply core schema
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.ATAX_MCP_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          D1_NAME: ${{ inputs.database_name }}
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid Cloudflare account ID'; exit 1; }
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo 'Missing ATAX_MCP_CLOUDFLARE_API_TOKEN secret'; exit 1; }
+          npx --yes wrangler@4 d1 create "$D1_NAME" || echo "Database $D1_NAME may already exist; continuing..."
+          npx --yes wrangler@4 d1 list
+          npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --file=migrations/d1/0001_atax_d1_core.sql
+          npx --yes wrangler@4 d1 execute "$D1_NAME" --remote --yes --command="SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
