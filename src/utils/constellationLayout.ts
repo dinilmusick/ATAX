@@ -139,12 +139,14 @@ export function leafAngleForId(id: string): number {
   return Math.round((unit * 46 - 23) * 10) / 10;
 }
 
-export function shortConstellationLabel(label: string, maxChars = 16): string {
-  const clean = label
+export function shortConstellationLabel(label: string | null | undefined, maxChars = 16): string {
+  const safe = typeof label === 'string' ? label : label == null ? '' : String(label);
+  if (!safe.trim()) return '';
+  const clean = safe
     .replace(/\s*\([^)]*\)\s*/g, ' ')
     .replace(/\s+[—–-]\s+.*$/, '')
     .trim();
-  const base = clean || label.trim();
+  const base = clean || safe.trim();
   const polish = (text: string) => text.replace(/[\s/&,–—-]+$/g, '').trim();
   if (base.length <= maxChars) return polish(base);
   const words = base.split(/\s+/).filter((w) => !/^[/&—–-]+$/.test(w));

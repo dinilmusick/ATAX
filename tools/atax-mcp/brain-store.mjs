@@ -2484,14 +2484,19 @@ export function deleteAttachedCapability(id) {
 
 // ---------------- CAPABILITY WORKFLOWS & GRAPH NODES ----------------
 
+const INTERNAL_WORKFLOW_SLUGS = new Set([
+  '__atax_brain_substrate_state__',
+  '__atax_visual_substrate_state__',
+]);
+
 export function listWorkflows() {
-  return [...(storeState.workflows || [])];
+  return [...(storeState.workflows || [])].filter((wf) => !INTERNAL_WORKFLOW_SLUGS.has(wf?.id));
 }
 
 export function hydrateWorkflowFromRemote(row) {
   if (!row || typeof row !== 'object') return null;
   const rawSlug = typeof row.slug === 'string' ? row.slug.trim() : '';
-  if (!rawSlug || rawSlug === '__atax_brain_substrate_state__') return null;
+  if (!rawSlug || INTERNAL_WORKFLOW_SLUGS.has(rawSlug)) return null;
   const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
   const wfMeta = meta.workflow && typeof meta.workflow === 'object' ? meta.workflow : {};
   const wfId = assertSafeKey(String(wfMeta.id || rawSlug), 'workflowId');

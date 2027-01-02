@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getBrainState,
+  hydrateWorkflowFromRemote,
+  listWorkflows,
   resetBrainState,
   setBrainState,
 } from '../tools/atax-mcp/brain-store.mjs';
@@ -255,4 +257,51 @@ test('syncWorkflowRecordsDiffToSupabase marks removed workflows deleted and upse
   const upsertedPayload = rpcCalls[1].params.payload as { slug: string; name: string };
   assert.equal(upsertedPayload.slug, 'wf-new');
   assert.equal(upsertedPayload.name, 'New Flow');
+});
+
+test('hydrateWorkflowFromRemote and listWorkflows exclude internal substrate sentinel rows', () => {
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
+
+  const brainStateRow = hydrateWorkflowFromRemote({
+    slug: BRAIN_STATE_ROW_SLUG,
+    name: 'ATAX Brain State',
+    status: 'archived',
+    updated_at: '2027-01-01T00:00:00.000Z',
+  });
+  const visualStateRow = hydrateWorkflowFromRemote({
+    slug: '__atax_visual_substrate_state__',
+    name: 'ATAX Visual Substrate State',
+    status: 'archived',
+    updated_at: '2027-01-01T00:00:00.000Z',
+  });
+  assert.equal(brainStateRow, null);
+  assert.equal(visualStateRow, null);
+
+  setBrainState({
+    workflows: [
+      {
+        id: '__atax_visual_substrate_state__',
+        name: 'ATAX Visual Substrate State',
+        description: '',
+        status: 'archived',
+        createdAt: '2027-01-01T00:00:00.000Z',
+        updatedAt: '2027-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'wf-real',
+        name: 'Real Workflow',
+        description: 'Actual workflow',
+        status: 'active',
+        createdAt: '2027-01-01T00:00:00.000Z',
+        updatedAt: '2027-01-01T00:00:00.000Z',
+      },
+    ],
+  });
+
+  const listed = listWorkflows();
+  assert.deepEqual(
+    listed.map((wf: { id: string }) => wf.id),
+    ['wf-real'],
+  );
 });

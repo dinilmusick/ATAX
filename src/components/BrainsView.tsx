@@ -32,28 +32,15 @@ import { WorkingBrainMixerPanel } from './WorkingBrainMixerPanel';
 import type { BrainDistortionMask, BrainGraphRecord, BrainMountOp } from '../types/substrate';
 import { Button } from './ui/Button';
 import { shortConstellationLabel } from '../utils/constellationLayout';
+import {
+  normalizeBrainRecord,
+  normalizeBrainsResponse,
+  type ConstellationBrainSummary,
+} from '../utils/constellationData';
 
-interface BrainSummaryRecord extends BrainGraphRecord {
-  stickyNoteCount?: number;
-  customVisionCount?: number;
-  edgeCount?: number;
-  topTags?: string[];
-}
+type BrainSummaryRecord = ConstellationBrainSummary;
 
 const BRAIN_ACCENT_SWATCHES = ['#E04819', '#10B981', '#38BDF8', '#A78BFA', '#F59E0B', '#EC4899'];
-
-const FALLBACK_DEFAULT_BRAIN: BrainSummaryRecord = {
-  id: 'brain-default',
-  name: 'Primary Brain',
-  description: 'Default semantic vision graph and 64D spatial memory substrate.',
-  kind: 'long_term',
-  scopeKey: 'visions:root',
-  color: '#E04819',
-  tags: [],
-  isDefault: true,
-  createdAt: new Date(0).toISOString(),
-  updatedAt: new Date(0).toISOString(),
-};
 
 function workingBrainIcon(brain: BrainSummaryRecord, index: number) {
   const haystack = `${brain.name} ${brain.description || ''} ${(brain.tags || []).join(' ')}`.toLowerCase();
@@ -87,7 +74,7 @@ export interface BrainsViewProps {
 }
 
 export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetPx = 114 }: BrainsViewProps) {
-  const [brains, setBrains] = useState<BrainSummaryRecord[]>([FALLBACK_DEFAULT_BRAIN]);
+  const [brains, setBrains] = useState<BrainSummaryRecord[]>([]);
   const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord | null>(null);
   const [workingBrains, setWorkingBrains] = useState<BrainSummaryRecord[]>([]);
   const [workingBrainsLoading, setWorkingBrainsLoading] = useState(false);
@@ -142,27 +129,25 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
     setWorkingBrainsLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/domain-space/brains');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (Array.isArray(data?.brains) && data.brains.length > 0) {
-        setBrains(data.brains);
-      } else {
-        setBrains([FALLBACK_DEFAULT_BRAIN]);
+      const res = await fetch('/api/domain-space/brains', { cache: 'no-store' });
+      const rawData = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(rawData?.error || `HTTP ${res.status}`);
       }
-      const nextWorkingList: BrainSummaryRecord[] = Array.isArray(data?.workingBrains)
-        ? (data.workingBrains.length ? data.workingBrains : (data?.workingBrain ? [data.workingBrain] : []))
-        : (data?.workingBrain ? [data.workingBrain] : []);
-      setWorkingBrains(nextWorkingList);
+      const normalized = normalizeBrainsResponse(rawData);
+      if (!normalized.valid) {
+        throw new Error(
+          normalized.error || 'Brains endpoint returned an invalid payload.',
+        );
+      }
+      setBrains(normalized.brains);
+      setWorkingBrains(normalized.workingBrains);
       setWorkingBrain((prev) => {
         if (!prev) return null;
-        return nextWorkingList.find((brain) => brain.id === prev.id) || null;
+        return normalized.workingBrains.find((brain) => brain.id === prev.id) || null;
       });
-      if (Array.isArray(data?.history)) {
-        setHistory(data.history);
-      }
+      setHistory(normalized.history);
     } catch (err) {
-      setBrains((prev) => (prev.length > 0 ? prev : [FALLBACK_DEFAULT_BRAIN]));
       setError(err instanceof Error ? err.message : 'Unable to load Brains');
     } finally {
       setWorkingBrainsLoading(false);
@@ -217,10 +202,22 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
           select: false,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Failed to create Working Brain');
-      if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
-      else await loadBrains();
+      const createdWorking = normalizeBrainRecord(data?.workingBrain);
+      const nextWorkingList = Array.isArray(data?.workingBrains)
+        ? data.workingBrains.map(normalizeBrainRecord).filter((b: BrainSummaryRecord | null): b is BrainSummaryRecord => Boolean(b))
+        : null;
+      if (!createdWorking && !nextWorkingList) {
+        throw new Error(
+          'Working Brain was not persisted: backend /api/domain-space/brains/working/create did not return the created Working Brain.',
+        );
+      }
+      if (nextWorkingList) {
+        setWorkingBrains(nextWorkingList);
+      } else if (createdWorking) {
+        syncUpdatedWorkingBrain(createdWorking);
+      }
       setWbName('');
       setWbDescription('');
       setWbTags('');
@@ -256,11 +253,20 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
           tags: parseTags(editWbTags),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Failed to update Working Brain');
-      if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
-      if (data?.workingBrain && data.workingBrain.id === workingBrain?.id) {
-        setWorkingBrain(data.workingBrain);
+      const updatedWorking = normalizeBrainRecord(data?.workingBrain);
+      const nextWorkingList = Array.isArray(data?.workingBrains)
+        ? data.workingBrains.map(normalizeBrainRecord).filter((b: BrainSummaryRecord | null): b is BrainSummaryRecord => Boolean(b))
+        : null;
+      if (!updatedWorking && !nextWorkingList) {
+        throw new Error(
+          'Working Brain update was not persisted: backend did not return updated Working Brain data.',
+        );
+      }
+      if (nextWorkingList) setWorkingBrains(nextWorkingList);
+      if (updatedWorking) {
+        syncUpdatedWorkingBrain(updatedWorking);
       }
       setEditingWorkingId(null);
     } catch (err) {
@@ -287,19 +293,28 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
           tags: parsedTags,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Failed to create Brain');
-      if (Array.isArray(data?.brains)) {
-        setBrains(data.brains);
-      } else if (data?.brain) {
-        setBrains((prev) => [...prev, data.brain]);
+      const createdBrain = normalizeBrainRecord(data?.brain);
+      const nextBrains = Array.isArray(data?.brains)
+        ? data.brains.map(normalizeBrainRecord).filter((b: BrainSummaryRecord | null): b is BrainSummaryRecord => Boolean(b))
+        : null;
+      if (!createdBrain && !nextBrains) {
+        throw new Error(
+          'Brain was not persisted: backend /api/domain-space/brains did not return the created Brain.',
+        );
+      }
+      if (nextBrains) {
+        setBrains(nextBrains);
+      } else if (createdBrain) {
+        setBrains((prev) => [...prev, createdBrain]);
       }
       setNewName('');
       setNewDescription('');
       setNewTags('');
       setIsCreating(false);
-      if (data?.brain) {
-        setActiveBrain(data.brain);
+      if (createdBrain) {
+        setActiveBrain(createdBrain);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create Brain');
@@ -779,6 +794,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange, overlayTopOffsetP
           }
         }}
         hoverHint="Click to center · Double-click for details"
+        emptyText="No brains found in the backend state yet."
         headerActions={
           <div
             data-testid="working-brains-collection"

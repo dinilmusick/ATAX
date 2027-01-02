@@ -22,6 +22,9 @@ test('shortConstellationLabel removes parenthetical repo suffix and truncates cl
   assert.equal(shortConstellationLabel('ATAX v2 Integration'), 'ATAX v2');
   assert.equal(shortConstellationLabel('Hydra / Hydrive', 14), 'Hydra Hydrive');
   assert.equal(shortConstellationLabel('Primary Brain'), 'Primary Brain');
+  assert.equal(shortConstellationLabel(undefined), '');
+  assert.equal(shortConstellationLabel(null), '');
+  assert.equal(shortConstellationLabel('   '), '');
 });
 
 test('proportional shares keep two groups almost equal while weighting by count', () => {
