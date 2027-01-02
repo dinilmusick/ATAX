@@ -97,6 +97,17 @@ export const GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS = Object.freeze([
   'github_codespaces',
 ]);
 
+/**
+ * Object-storage-only providers. They can never execute workflow nodes,
+ * sandboxes, CI jobs, or hosting workloads — only storage/backup operations.
+ */
+export const GRAVITY_STORAGE_ONLY_PROVIDERS = Object.freeze([
+  'backblaze_b2',
+  'tigris',
+  'r2',
+  's3',
+]);
+
 export const GRAVITY_GENERAL_CI_COMPUTE_PROVIDERS = Object.freeze([
   'circleci',
   'buildkite',
@@ -201,7 +212,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     cloudSandboxProviders: GRAVITY_CLOUD_SANDBOX_PROVIDERS,
     databaseEdgeFunctionProviders: GRAVITY_DATABASE_EDGE_FUNCTION_PROVIDERS,
     lowResourceEdgeFallbackPolicy: GRAVITY_LOW_RESOURCE_EDGE_FALLBACK_POLICY,
-    excludedProviders: Object.freeze([...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS]),
+    excludedProviders: Object.freeze([...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS, ...GRAVITY_STORAGE_ONLY_PROVIDERS]),
     fmrlFallbackPolicy: Object.freeze({
       retiredAsGeneralRouter: true,
       allowedOnlyAsLastResortFurnaceFallback: true,
@@ -281,6 +292,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ...GRAVITY_STORAGE_ONLY_PROVIDERS,
     ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
@@ -309,6 +321,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ...GRAVITY_STORAGE_ONLY_PROVIDERS,
     ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
@@ -336,6 +349,7 @@ export const GRAVITY_DOMAIN_PROFILES = Object.freeze({
     excludedProviders: Object.freeze([
       ...GRAVITY_REPO_HOST_CI_PROVIDERS,
       ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+      ...GRAVITY_STORAGE_ONLY_PROVIDERS,
     ]),
     accountDistribution: 'weighted_multi_account_rotation',
   }),
@@ -441,6 +455,11 @@ export function normalizeGravityProviderKey(raw) {
 export function isForbiddenComputeProvider(provider) {
   const key = normalizeGravityProviderKey(provider);
   return Boolean(key) && (GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS.includes(key) || key === 'gh_codespaces');
+}
+
+export function isStorageOnlyProvider(provider) {
+  const key = normalizeGravityProviderKey(provider);
+  return Boolean(key) && GRAVITY_STORAGE_ONLY_PROVIDERS.includes(key);
 }
 
 export function isRepoHostCiProvider(provider) {
@@ -676,15 +695,23 @@ export function createAtaxGravityProfileRegistry() {
     predicate: (resource) => isForbiddenComputeProvider(resource?.provider),
   };
 
+  const storageOnlyHardRule = {
+    id: 'forbid-storage-only-compute-global',
+    code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
+    reason: 'Object-storage-only providers (Backblaze B2, Tigris, R2, S3) can never execute compute, sandbox, CI, or workflow workloads.',
+    predicate: (resource) => isStorageOnlyProvider(resource?.provider),
+  };
+
   registry.extend('compute.default', {
     id: GRAVITY_DOMAIN_PROFILE_IDS.ferna_furnace,
     version: GRAVITY_ENGINE_VERSION,
     description:
       'Ferna Furnace profile loaded on Gravity Engine: ATAX Remote, eligible non-repository CI, dual-use cloud sandboxes (Daytona, E2B, SnapDeploy, Modal, Docker), and explicitly lightweight database edge functions, with fenced last-resort FMRL.',
     hardExclusions: {
-      excludedProviders: [...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS],
+      excludedProviders: [...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS, ...GRAVITY_STORAGE_ONLY_PROVIDERS],
       rules: [
         codespacesHardRule,
+        storageOnlyHardRule,
         {
           id: 'atax-policy-rule-1',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
@@ -788,9 +815,11 @@ export function createAtaxGravityProfileRegistry() {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
         ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+        ...GRAVITY_STORAGE_ONLY_PROVIDERS,
       ],
       rules: [
         codespacesHardRule,
+        storageOnlyHardRule,
         {
           id: 'atax-policy-rule-4',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
@@ -827,11 +856,13 @@ export function createAtaxGravityProfileRegistry() {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
         ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+        ...GRAVITY_STORAGE_ONLY_PROVIDERS,
         'fmrl',
         'github_fmrl',
       ],
       rules: [
         codespacesHardRule,
+        storageOnlyHardRule,
         {
           id: 'atax-policy-rule-6',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,
@@ -908,11 +939,13 @@ export function createAtaxGravityProfileRegistry() {
       excludedProviders: [
         ...GRAVITY_REPO_HOST_CI_PROVIDERS,
         ...GRAVITY_FORBIDDEN_COMPUTE_PROVIDERS,
+        ...GRAVITY_STORAGE_ONLY_PROVIDERS,
         'fmrl',
         'github_fmrl',
       ],
       rules: [
         codespacesHardRule,
+        storageOnlyHardRule,
         {
           id: 'atax-policy-rule-10',
           code: EXCLUSION_CODES.CUSTOM_EXCLUSION,

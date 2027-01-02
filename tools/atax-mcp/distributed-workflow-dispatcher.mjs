@@ -57,6 +57,7 @@ import {
   isAtaxRemoteProvider,
   isForbiddenComputeProvider,
   isGeneralCiComputeProvider,
+  isStorageOnlyProvider,
 } from '../../shared/gravity-policy.mjs';
 import { routeUnifiedComputeViaGravity } from './gravity-resource-sources.mjs';
 import { NON_REPO_CI_PROVIDERS, dispatchCapabilityArtifactToCi } from './capability-artifact-dispatcher.mjs';
@@ -1563,6 +1564,12 @@ export function mapGravityResourceToTargetClass(resource = null) {
     err.code = 'FORBIDDEN_PROVIDER';
     throw err;
   }
+  if (isStorageOnlyProvider(provider)) {
+    const err = new Error(`Provider "${provider}" is object-storage-only and cannot execute workflow nodes.`);
+    err.code = 'STORAGE_PROVIDER_NOT_COMPUTE';
+    err.retryable = false;
+    throw err;
+  }
   const metaTargetClass = String(resource.targetClass || resource.metadata?.targetClass || '').trim();
   const cloudflareHostingTarget = provider === 'cloudflare' && (
     metaTargetClass === 'persistent_hosting' ||
@@ -2054,6 +2061,7 @@ export function createGenericComputeTargetAdapter({
 } = {}) {
   return {
     targetClass,
+    executorConfigured: typeof executor === 'function',
 
     async execute({ db, target, dispatch, envelope, nowProvider = () => Date.now() }) {
       const selectedProvider = String(
@@ -2403,7 +2411,13 @@ export function createDistributedWorkflowDispatcher({
       let gravityMeta = null;
       let gravityTargetOverride = null;
       if (gravityPool || typeof routeCompute === 'function') {
-        let gDecision = await selectComputeViaGravity({
+        const deterministicRoutingCodes = new Set([
+          'TARGET_EXECUTOR_MISSING',
+          'STORAGE_PROVIDER_NOT_COMPUTE',
+          'FORBIDDEN_PROVIDER',
+          'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN',
+        ]);
+        let gDecision = await selectExecutableGravityTarget({
           node: { ...node, placement: effectivePlacement },
           workflow,
           policy: workflow?.definition?.policy || {},
@@ -2411,7 +2425,9 @@ export function createDistributedWorkflowDispatcher({
           excludeProviders: Array.from(failedProviders),
           estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
         });
-        if (!gDecision?.ok && failedProviders.size > 0) {
+        for (const p of gDecision?.quarantinedProviders || []) failedProviders.add(p);
+        for (const r of gDecision?.quarantinedResourceIds || []) failedResourceIds.add(r);
+        if (!gDecision?.ok && failedProviders.size > 0 && !deterministicRoutingCodes.has(lastFailure?.code)) {
           gDecision = await selectComputeViaGravity({
             node: { ...node, placement: effectivePlacement },
             workflow,
@@ -2770,6 +2786,61 @@ export function createDistributedWorkflowDispatcher({
       request,
       nowMs: nowProvider(),
     });
+  }
+
+  /**
+   * Gravity selection filtered to target classes whose registered adapter can
+   * actually execute. Selections that map to an executor-less target class
+   * (e.g. the default cloud_sandbox/persistent_hosting adapters) or that fail
+   * target-class mapping (forbidden or storage-only providers) are quarantined:
+   * their provider and resource are excluded and Gravity re-queries, so retries
+   * fail over to an executable candidate instead of looping on TARGET_EXECUTOR_MISSING.
+   */
+  async function selectExecutableGravityTarget({
+    node,
+    workflow = null,
+    policy = {},
+    excludeResourceIds = [],
+    excludeProviders = [],
+    estimatedDurationSeconds = null,
+    maxRounds = 6,
+  } = {}) {
+    const quarantinedProviders = new Set();
+    const quarantinedResourceIds = new Set();
+    let lastDecision = null;
+    for (let round = 0; round < maxRounds; round += 1) {
+      const decision = await selectComputeViaGravity({
+        node,
+        workflow,
+        policy,
+        excludeResourceIds: [...excludeResourceIds, ...quarantinedResourceIds],
+        excludeProviders: [...excludeProviders, ...quarantinedProviders],
+        estimatedDurationSeconds,
+      });
+      lastDecision = decision;
+      if (!decision?.ok || !decision.selected) break;
+      const selected = decision.selected;
+      let targetClass = null;
+      try {
+        targetClass = mapGravityResourceToTargetClass(selected);
+      } catch {
+        targetClass = null;
+      }
+      const adapter = targetClass ? adapterByClass.get(targetClass) : null;
+      if (targetClass && adapter && adapter.executorConfigured !== false) {
+        return { ...decision, quarantinedProviders: [...quarantinedProviders], quarantinedResourceIds: [...quarantinedResourceIds] };
+      }
+      if (selected.provider) quarantinedProviders.add(String(selected.provider).toLowerCase());
+      const resourceId = selected.resourceId || selected.id;
+      if (resourceId) quarantinedResourceIds.add(resourceId);
+    }
+    return {
+      ok: false,
+      selected: null,
+      reason: lastDecision?.reason || 'no_executable_gravity_target',
+      quarantinedProviders: [...quarantinedProviders],
+      quarantinedResourceIds: [...quarantinedResourceIds],
+    };
   }
 
   /**
@@ -3206,15 +3277,24 @@ export function createDistributedWorkflowDispatcher({
         new Set(nodeAttempts.map((d) => d.selectedProvider).filter(Boolean))
       );
 
-      let gravityDecision = await selectComputeViaGravity({
+      let gravityDecision = await selectExecutableGravityTarget({
         node: failedNode,
         workflow,
         policy,
         excludeResourceIds,
         excludeProviders,
       });
-      // If excluding providers leaves no candidate, re-evaluate excluding only the failed resource ID
-      if (!gravityDecision?.ok && excludeProviders.length > 0) {
+      // If excluding providers leaves no executable candidate, re-evaluate excluding
+      // only the failed resource IDs — unless the failure was a deterministic routing
+      // error (missing executor / storage-only or forbidden provider), where retrying
+      // the same provider class is guaranteed to fail again.
+      const deterministicRoutingCodes = new Set([
+        'TARGET_EXECUTOR_MISSING',
+        'STORAGE_PROVIDER_NOT_COMPUTE',
+        'FORBIDDEN_PROVIDER',
+        'CONTROL_PLANE_WORKLOAD_EXECUTION_FORBIDDEN',
+      ]);
+      if (!gravityDecision?.ok && excludeProviders.length > 0 && !deterministicRoutingCodes.has(committed.receipt?.error?.code)) {
         gravityDecision = await selectComputeViaGravity({
           node: failedNode,
           workflow,
@@ -3840,6 +3920,7 @@ export function createDistributedWorkflowDispatcher({
     dispatchStore,
     resolveTargets,
     selectComputeViaGravity,
+    selectExecutableGravityTarget,
     dispatchNode,
     admitAndDecomposeRun,
     claimAndExecuteNextDispatch,

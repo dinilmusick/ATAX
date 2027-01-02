@@ -23,6 +23,7 @@ import {
   isForbiddenComputeProvider,
   isGeneralCiComputeProvider,
   isRepoHostCiProvider,
+  isStorageOnlyProvider,
   normalizeGravityProviderKey,
 } from '../../shared/gravity-policy.mjs';
 import { getAccountUsage } from './resource-telemetry.mjs';
@@ -826,6 +827,8 @@ export function createUnifiedComputePoolResourceSource({
         if (!provider || !alias || acc.enabled === false) continue;
         // Categorically exclude Codespaces from even entering the pool (Gravity also hard-excludes at final eligibility)
         if (isForbiddenComputeProvider(provider)) continue;
+        // Object-storage-only providers never enter the compute/hosting pool
+        if (isStorageOnlyProvider(provider)) continue;
 
         const manifest = getProviderManifest(providerRaw) || getProviderManifest(provider);
         const caps = Array.isArray(acc.capabilities)
